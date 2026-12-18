@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Stylized "P" whose bowl is an open ring: full circle of understanding, still open. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="M38,82 L38,28 L56,28 A17,17 0 1,1 56,62 L46,62 L46,82 Z M46,36 L46,54 L56,54 A9,9 0 1,0 56,36 Z"
+        android:fillColor="#F2B33D"
+        android:fillType="evenOdd" />
+    <path
+        android:pathData="M74,74 m-4,0 a4,4 0 1,1 8,0 a4,4 0 1,1 -8,0"
+        android:fillColor="#7FD1C0" />
+</vector>
