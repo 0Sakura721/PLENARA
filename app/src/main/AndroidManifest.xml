@@ -2,6 +2,16 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Reminder notifications (runtime grant requested by the UI;
+         without it reminders stay silent). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Direct microphone capture for voice input. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Exact reminder alarms; no maxSdkVersion: on Android 12+ the
+         runtime check degrades to inexact alarms when not granted. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- Restore the daily reminder after reboot. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Voice input via the system speech recognizer; TTS for audio lessons. -->
     <queries>
@@ -20,15 +30,77 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Plenara">
+        <!-- singleTop so widget / notification / share intents reach
+             the running instance via onNewIntent. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Shared text from other apps. -->
+            <intent-filter android:label="用 PLENARA 学习">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <!-- Shared images from other apps. -->
+            <intent-filter android:label="用 PLENARA 学习">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <!-- "用 PLENARA 学习" in the text-selection toolbar. -->
+            <intent-filter android:label="用 PLENARA 学习">
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
+
+        <!-- Reminder alarms fire here; only this app's PendingIntents. -->
+        <receiver
+            android:name=".agent.ReminderReceiver"
+            android:exported="false" />
+
+        <!-- Re-arm the daily reminder after reboot / timezone change.
+             Protected system broadcasts reach exported=false receivers. -->
+        <receiver
+            android:name=".agent.BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Home-screen widget. -->
+        <receiver
+            android:name=".widget.PlenaraWidgetProvider"
+            android:exported="true"
+            android:label="PLENARA 学习">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/plenara_widget_info" />
+        </receiver>
+
+        <!-- Shares app files (exports, images) with other apps. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>
