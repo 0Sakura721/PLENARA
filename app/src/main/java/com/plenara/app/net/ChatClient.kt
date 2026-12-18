@@ -27,6 +27,8 @@ data class ModelParams(
     /** 0 = unlimited (field omitted). */
     val maxTokens: Int = 0,
     val streaming: Boolean = true,
+    /** v3: "low"/"medium"/"high"; null omits the field entirely. */
+    val reasoningEffort: String? = null,
 )
 
 class ChatException(message: String) : Exception(message)
@@ -72,6 +74,8 @@ class ChatClient(
             put("temperature", params.temperature)
             put("top_p", params.topP)
             if (params.maxTokens > 0) put("max_tokens", params.maxTokens)
+            params.reasoningEffort?.takeIf { it.isNotBlank() }
+                ?.let { put("reasoning_effort", it) }
             put(
                 "messages",
                 JSONArray().apply {
