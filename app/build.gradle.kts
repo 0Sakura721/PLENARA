@@ -47,6 +47,8 @@ android {
     }
     lint {
         abortOnError = true
+        // Compose stability lint: Map state holders are read-only snapshots here.
+        disable += "UnstableCollections"
         warningsAsErrors = false
         checkReleaseBuilds = false
         // Baseline only when present: generate it once with
