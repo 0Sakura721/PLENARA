@@ -73,20 +73,17 @@ internal fun PlenaraEntrance(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
+    // v0.10.1 zero-latency: no stagger delay; content starts mostly
+    // visible and clickable, settling in <=150ms.
     val animate = motionLevel != "off"
     var shown by remember { mutableStateOf(!animate) }
-    LaunchedEffect(Unit) {
-        if (animate && !shown) {
-            delay((index.coerceIn(0, 8) * 45).toLong())
-            shown = true
-        }
-    }
+    LaunchedEffect(Unit) { shown = true }
     val progress by animateFloatAsState(
-        targetValue = if (shown) 1f else 0f,
-        animationSpec = tween(durationMillis = if (motionLevel == "light") 160 else 260),
+        targetValue = if (shown) 1f else 0.55f,
+        animationSpec = tween(durationMillis = if (motionLevel == "light") 100 else 150),
         label = "entrance",
     )
-    val risePx = with(LocalDensity.current) { 18.dp.toPx() }
+    val risePx = with(LocalDensity.current) { 8.dp.toPx() }
     Box(
         modifier = modifier.graphicsLayer {
             alpha = progress
@@ -110,7 +107,7 @@ internal fun Modifier.plenaraPressScaleClickable(
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed && motionLevel != "off") 0.97f else 1f,
-        animationSpec = tween(durationMillis = 110),
+        animationSpec = tween(durationMillis = 70),
         label = "pressScale",
     )
     return this

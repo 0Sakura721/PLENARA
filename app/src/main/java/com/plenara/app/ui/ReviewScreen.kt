@@ -1,6 +1,7 @@
 package com.plenara.app.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -96,10 +97,19 @@ fun ReviewScreen(
     val gridColumns = if (adaptive.isWide) minOf(adaptive.gridColumns, 3) else 1
 
     val now = remember(concepts, flashcards) { System.currentTimeMillis() }
-    val dueCards = flashcards
-        .filter { it.nextReviewAt <= now }
-        .sortedBy { it.nextReviewAt }
-    val dueConcepts = concepts.filter { it.nextReviewAt in 1..now }
+    val dueCards = remember(flashcards, now) {
+        flashcards.filter { it.nextReviewAt <= now }
+            .sortedBy { it.nextReviewAt }
+    }
+    val dueConcepts = remember(concepts, now) {
+        concepts.filter { it.nextReviewAt in 1..now }
+    }
+    val allCardsSorted = remember(flashcards) {
+        flashcards.sortedBy { it.nextReviewAt }
+    }
+    val conceptsByMastery = remember(concepts) {
+        concepts.sortedBy { it.mastery }
+    }
     val averageMastery = if (concepts.isEmpty()) {
         0
     } else {
@@ -399,12 +409,15 @@ fun ReviewScreen(
                                     AnimatedContent(
                                         targetState = flipped,
                                         transitionSpec = {
-                                            if (prefs.motionLevel == "off") {
-                                                fadeIn() togetherWith fadeOut()
-                                            } else {
-                                                fadeIn() + expandVertically() togetherWith
-                                                    fadeOut() + shrinkVertically()
+                                            val ms = when (prefs.motionLevel) {
+                                                "off" -> 0
+                                                "light" -> 110
+                                                else -> 160
                                             }
+                                            (fadeIn(tween(ms)) +
+                                                expandVertically(tween(ms))) togetherWith
+                                                (fadeOut(tween(ms)) +
+                                                    shrinkVertically(tween(ms)))
                                         },
                                         label = "cardFlip",
                                     ) { showingBack ->
@@ -433,8 +446,10 @@ fun ReviewScreen(
                             }
                             AnimatedVisibility(
                                 visible = flipped,
-                                enter = fadeIn() + expandVertically(),
-                                exit = fadeOut() + shrinkVertically(),
+                                enter = fadeIn(tween(120)) +
+                                    expandVertically(tween(160)),
+                                exit = fadeOut(tween(90)) +
+                                    shrinkVertically(tween(130)),
                             ) {
                                 val gradeLabels = listOf("忘了", "模糊", "记得", "熟练")
                                 val gradeColumns = if (adaptive.widthDp < 420f) 2 else 4
@@ -551,7 +566,7 @@ fun ReviewScreen(
                     }
                 } else {
                     items(
-                        flashcards.sortedBy { it.nextReviewAt }.chunked(gridColumns),
+                        allCardsSorted.chunked(gridColumns),
                         key = { row -> "cards-" + row.joinToString("-") { it.id.toString() } },
                         contentType = { "cardRow" },
                     ) { rowCards ->
@@ -629,7 +644,7 @@ fun ReviewScreen(
             if (concepts.isNotEmpty()) {
                 item { ReviewSectionTitle("全部概念") }
                 items(
-                    concepts.sortedBy { it.mastery }.chunked(gridColumns),
+                    conceptsByMastery.chunked(gridColumns),
                     key = { row -> "all-" + row.joinToString("-") { it.name } },
                     contentType = { "conceptRow" },
                 ) { rowConcepts ->

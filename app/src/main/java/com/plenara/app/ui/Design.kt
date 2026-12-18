@@ -438,7 +438,7 @@ fun PNavRow(
         } else {
             Color.Transparent
         },
-        animationSpec = tween(180),
+        animationSpec = tween(120),
         label = "navRowBg",
     )
     Row(
@@ -515,7 +515,7 @@ fun PSegmented(
             val isSelected = value == selected
             val bg by animateColorAsState(
                 targetValue = if (isSelected) scheme.surface else Color.Transparent,
-                animationSpec = tween(180),
+                animationSpec = tween(120),
                 label = "segmentBg",
             )
             Box(

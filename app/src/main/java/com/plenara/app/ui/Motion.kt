@@ -126,7 +126,7 @@ fun Modifier.pressScale(
         targetValue = target,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMedium,
+            stiffness = Spring.StiffnessHigh,
         ),
         label = "pressScale",
     )
@@ -148,22 +148,22 @@ fun Modifier.entrance(index: Int = 0, enabled: Boolean = true): Modifier {
     val level = LocalMotionLevel.current
     val visible = LocalPageVisible.current
     if (!enabled || level == "off") return this
-    val progress = remember { Animatable(0f) }
+    // v0.10.1 zero-latency: no stagger delay, content is mostly
+    // visible (and clickable) from the first frame.
+    val progress = remember { Animatable(0.55f) }
     LaunchedEffect(visible, level) {
         if (visible && progress.value < 1f) {
-            val stepMillis = if (level == "light") 25 else 45
-            delay(index.coerceIn(0, 10) * stepMillis.toLong())
             progress.animateTo(
                 targetValue = 1f,
                 animationSpec = tween(
-                    durationMillis = if (level == "light") 180 else 280,
+                    durationMillis = if (level == "light") 100 else 150,
                     easing = FastOutSlowInEasing,
                 ),
             )
         }
     }
     val risePx = with(LocalDensity.current) {
-        (if (level == "light") 8.dp else 14.dp).toPx()
+        (if (level == "light") 4.dp else 7.dp).toPx()
     }
     return this.graphicsLayer {
         val value = progress.value

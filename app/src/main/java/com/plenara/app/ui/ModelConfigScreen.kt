@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -45,6 +46,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -167,6 +171,13 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
     var paramsExpanded by rememberSaveable { mutableStateOf(false) }
     var headersExpanded by rememberSaveable { mutableStateOf(false) }
     var advancedExpanded by rememberSaveable { mutableStateOf(false) }
+    // v0.10.1: below-fold cards compose one frame after entry so the
+    // tap that opened this page is never blocked by the whole form.
+    var belowFoldReady by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        androidx.compose.runtime.withFrameNanos { }
+        belowFoldReady = true
+    }
 
     val dirty = baseline == null || draft != baseline ||
         apiKeyInput.isNotBlank() ||
@@ -304,6 +315,7 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
         }
     }
 
+    val ioScope = rememberCoroutineScope()
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri: Uri? ->
@@ -311,6 +323,7 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
         pendingFileExport.value = null
         if (uri != null && pending != null) {
             viewModel.exportConfigs(pending.first, pending.second) { json ->
+              ioScope.launch(Dispatchers.IO) {
                 importExportMessage = try {
                     context.contentResolver.openOutputStream(uri)?.use { output ->
                         output.write(json.toByteArray(Charsets.UTF_8))
@@ -319,6 +332,7 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
                 } catch (e: Exception) {
                     "导出失败：${e.message ?: e.javaClass.simpleName}"
                 }
+              }
             }
         }
     }
@@ -327,6 +341,7 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         if (uri != null) {
+          ioScope.launch(Dispatchers.IO) {
             val text = try {
                 context.contentResolver.openInputStream(uri)
                     ?.bufferedReader()?.use { it.readText() }
@@ -340,6 +355,7 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
                     importExportMessage = message
                 }
             }
+          }
         }
     }
 
@@ -940,6 +956,9 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
             }
         }
 
+        if (!belowFoldReady) {
+            Spacer(Modifier.height(720.dp))
+        } else {
         // ---- DeepSeek 余额（提供商为 DeepSeek 时） ----
         if (draft.providerId == "deepseek") {
             McCard(title = "DeepSeek 账户余额") {
@@ -2150,6 +2169,7 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
                 Text(if (dirty) "保存配置 ● 有未保存修改" else "保存配置")
             }
         }
+        }
     }
 
     // ---- Dialogs ----
@@ -2407,8 +2427,8 @@ private fun McCard(
         }
         AnimatedVisibility(
             visible = expanded != false,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically(),
+            enter = fadeIn(tween(120)) + expandVertically(tween(160)),
+            exit = fadeOut(tween(90)) + shrinkVertically(tween(130)),
         ) {
             Column(
                 modifier = Modifier

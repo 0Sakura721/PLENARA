@@ -116,7 +116,9 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
@@ -340,12 +342,18 @@ fun copyPickedFile(uri: Uri, dirName: String): Triple<String, String, Long>? {
     }
 }
 
+val ioScope = rememberCoroutineScope()
 val imageLauncher = rememberLauncherForActivityResult(
 ActivityResultContracts.GetContent(),
 ) { uri: Uri? ->
     if (uri != null) {
-        copyPickedFile(uri, "images")?.let { (path, name, size) ->
-            onAttachmentPicked("image", path, name, size)
+        ioScope.launch(Dispatchers.IO) {
+            val picked = copyPickedFile(uri, "images")
+            withContext(Dispatchers.Main) {
+                picked?.let { (path, name, size) ->
+                    onAttachmentPicked("image", path, name, size)
+                }
+            }
         }
     }
 }
@@ -354,8 +362,13 @@ val audioLauncher = rememberLauncherForActivityResult(
 ActivityResultContracts.GetContent(),
 ) { uri: Uri? ->
     if (uri != null) {
-        copyPickedFile(uri, "attachments")?.let { (path, name, size) ->
-            onAttachmentPicked("audio", path, name, size)
+        ioScope.launch(Dispatchers.IO) {
+            val picked = copyPickedFile(uri, "attachments")
+            withContext(Dispatchers.Main) {
+                picked?.let { (path, name, size) ->
+                    onAttachmentPicked("audio", path, name, size)
+                }
+            }
         }
     }
 }
@@ -364,8 +377,13 @@ val videoLauncher = rememberLauncherForActivityResult(
 ActivityResultContracts.GetContent(),
 ) { uri: Uri? ->
     if (uri != null) {
-        copyPickedFile(uri, "attachments")?.let { (path, name, size) ->
-            onAttachmentPicked("video", path, name, size)
+        ioScope.launch(Dispatchers.IO) {
+            val picked = copyPickedFile(uri, "attachments")
+            withContext(Dispatchers.Main) {
+                picked?.let { (path, name, size) ->
+                    onAttachmentPicked("video", path, name, size)
+                }
+            }
         }
     }
 }
@@ -374,15 +392,20 @@ val fileLauncher = rememberLauncherForActivityResult(
 ActivityResultContracts.OpenDocument(),
 ) { uri: Uri? ->
 if (uri!= null) {
+ioScope.launch(Dispatchers.IO) {
 try {
 val text = context.contentResolver.openInputStream(uri)
 ?.bufferedReader()?.use { it.readText()}
 if (text!= null) {
-pendingAttachmentName = queryDisplayName(context, uri)?: "附件"
+val displayName = queryDisplayName(context, uri)?: "附件"
+withContext(Dispatchers.Main) {
+pendingAttachmentName = displayName
 pendingAttachmentText = text.take(20000)
+}
 }
 } catch (e: Exception) {
 // 读取失败则忽略
+}
 }
 }
 }
@@ -391,6 +414,7 @@ val saveMarkdownLauncher = rememberLauncherForActivityResult(
 ActivityResultContracts.CreateDocument("text/markdown"),
 ) { uri: Uri? ->
 if (uri!= null) {
+ioScope.launch(Dispatchers.IO) {
 val markdown = viewModel.currentSessionMarkdown()?: ""
 try {
 context.contentResolver.openOutputStream(uri)?.use { output ->
@@ -398,6 +422,7 @@ output.write(markdown.toByteArray(Charsets.UTF_8))
 }
 } catch (e: Exception) {
 // 写入失败则忽略
+}
 }
 }
 }
@@ -1301,12 +1326,15 @@ color = MaterialTheme.colorScheme.primary,
                             else -> "mic"
                         },
                         transitionSpec = {
-                            if (prefs.motionLevel == "off") {
-                                fadeIn() togetherWith fadeOut()
-                            } else {
-                                (fadeIn() + scaleIn(initialScale = 0.8f)) togetherWith
-                                    (fadeOut() + scaleOut(targetScale = 0.8f))
+                            val ms = when (prefs.motionLevel) {
+                                "off" -> 0
+                                "light" -> 90
+                                else -> 130
                             }
+                            (fadeIn(tween(ms)) +
+                                scaleIn(tween(ms), initialScale = 0.85f)) togetherWith
+                                (fadeOut(tween(ms)) +
+                                    scaleOut(tween(ms), targetScale = 0.85f))
                         },
                         label = "sendMorph",
                     ) { mode ->
@@ -2971,7 +2999,7 @@ private fun GradientRingAvatar(
 @Composable
 private fun TypingDots(motionLevel: String) {
     val color = MaterialTheme.colorScheme.primary
-    if (motionLevel == "off") {
+    if (motionLevel == "off" || !LocalPageVisible.current) {
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             repeat(3) {
                 Box(

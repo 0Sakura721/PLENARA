@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -13,6 +14,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -71,6 +73,7 @@ import com.plenara.app.agent.Growth
 import com.plenara.app.agent.SystemPrompt
 import com.plenara.app.data.modelList
 import com.plenara.app.data.TutorProfile
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -244,6 +247,7 @@ fun SettingsScreen(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri: Uri? ->
         if (uri != null && pendingToolsExport.isNotEmpty()) {
+          settingsScope.launch(Dispatchers.IO) {
             try {
                 context.contentResolver.openOutputStream(uri)?.use { output ->
                     output.write(pendingToolsExport.toByteArray(Charsets.UTF_8))
@@ -252,6 +256,7 @@ fun SettingsScreen(
             } catch (e: Exception) {
                 toolsMessage = "导出失败，请换个位置再试。"
             }
+          }
         }
     }
 
@@ -259,6 +264,7 @@ fun SettingsScreen(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         if (uri != null) {
+          settingsScope.launch(Dispatchers.IO) {
             try {
                 val text = context.contentResolver.openInputStream(uri)
                     ?.bufferedReader()?.use { it.readText() }
@@ -288,6 +294,7 @@ fun SettingsScreen(
             } catch (e: Exception) {
                 toolsMessage = "导入失败，请确认文件可读且是工具 JSON。"
             }
+          }
         }
     }
 
@@ -296,6 +303,7 @@ fun SettingsScreen(
     ) { uri: Uri? ->
         if (uri != null) {
             viewModel.exportJson { json ->
+              settingsScope.launch(Dispatchers.IO) {
                 try {
                     context.contentResolver.openOutputStream(uri)?.use { output ->
                         output.write(json.toByteArray(Charsets.UTF_8))
@@ -303,6 +311,7 @@ fun SettingsScreen(
                 } catch (e: Exception) {
                     // 写入失败则忽略
                 }
+              }
             }
         }
     }
@@ -311,6 +320,7 @@ fun SettingsScreen(
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         if (uri != null) {
+          settingsScope.launch(Dispatchers.IO) {
             try {
                 val text = context.contentResolver.openInputStream(uri)
                     ?.bufferedReader()?.use { it.readText() }
@@ -318,6 +328,7 @@ fun SettingsScreen(
             } catch (e: Exception) {
                 // 读取失败则忽略
             }
+          }
         }
     }
 
@@ -366,7 +377,7 @@ fun SettingsScreen(
             }"
         }
         SettingsCategory.DATA -> "资料库 · 导出 / 导入 / 清空"
-        SettingsCategory.ABOUT -> "PLENARA 0.10.0 · 新手引导"
+        SettingsCategory.ABOUT -> "PLENARA 0.10.1 · 新手引导"
     }
 
     @Composable
@@ -598,12 +609,15 @@ fun SettingsScreen(
 
     @Composable
     fun SettingsDetail(cat: SettingsCategory, showBack: Boolean) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(bottom = 24.dp + bottomBarInset),
+        // v0.10.1: LazyColumn so only on-screen sections compose on
+        // entry (the MODEL page alone is thousands of lines of UI).
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                bottom = 24.dp + bottomBarInset,
+            ),
         ) {
+          item(key = "detail-topbar") {
             PTopBar(
                 title = cat.title,
                 subtitle = categorySummary(cat),
@@ -613,11 +627,15 @@ fun SettingsScreen(
                     null
                 },
             )
+          }
+          item(key = "detail-section-0") {
         // 1. 模型配置（Operit 式配置预设，见 ModelConfigScreen.kt）
         if (cat == SettingsCategory.MODEL) {
             ModelConfigSection(viewModel = viewModel, prefs = prefs)
         }
 
+          }
+          item(key = "detail-section-1") {
         // 1.5 DeepSeek 全局项（当前配置为 DeepSeek 时显示；余额查询在
         // 上方模型配置的 DeepSeek 卡片里）
         if (cat == SettingsCategory.MODEL && activeIsDeepSeek && activeProfile != null) {
@@ -725,6 +743,8 @@ fun SettingsScreen(
             }
         }
 
+          }
+          item(key = "detail-section-2") {
         // 2. 外观
         if (cat == SettingsCategory.APPEARANCE) {
         SettingsSection(title = "外观", glyph = "观", motionLevel = prefs.motionLevel) {
@@ -993,6 +1013,8 @@ fun SettingsScreen(
         }
 
         }
+          }
+          item(key = "detail-section-3") {
         // 3. 导师人格
         if (cat == SettingsCategory.LEARN) {
         SettingsSection(
@@ -1088,6 +1110,8 @@ fun SettingsScreen(
             )
         }
 
+          }
+          item(key = "detail-section-4") {
         // 5. 快捷指令
         }
         if (cat == SettingsCategory.LEARN) {
@@ -1204,6 +1228,8 @@ fun SettingsScreen(
         }
 
         }
+          }
+          item(key = "detail-section-5") {
         // 6. 功能开关
         if (cat == SettingsCategory.LEARN) {
         SettingsSection(title = "功能开关", glyph = "开", motionLevel = prefs.motionLevel) {
@@ -1276,6 +1302,8 @@ fun SettingsScreen(
         }
 
         }
+          }
+          item(key = "detail-section-6") {
         // 7. 多导师圆桌
         if (cat == SettingsCategory.LEARN) {
         SettingsSection(
@@ -1411,6 +1439,8 @@ fun SettingsScreen(
         }
 
         }
+          }
+          item(key = "detail-section-7") {
         // 9. 联网搜索
         if (cat == SettingsCategory.MODEL) {
         SettingsSection(
@@ -1498,6 +1528,8 @@ fun SettingsScreen(
         }
 
         }
+          }
+          item(key = "detail-section-8") {
         // 9.5 Agent 工具（模型满血包）
         if (cat == SettingsCategory.MODEL) {
         SettingsSection(
@@ -1615,6 +1647,8 @@ fun SettingsScreen(
         }
 
         }
+          }
+          item(key = "detail-section-9") {
         // 9.6 向量与生图（v0.10.0）
         if (cat == SettingsCategory.MODEL) {
         SettingsSection(
@@ -1674,6 +1708,8 @@ fun SettingsScreen(
         }
 
         }
+          }
+          item(key = "detail-section-10") {
         // 9.7 自定义 HTTP 工具（v0.10.0）
         if (cat == SettingsCategory.MODEL) {
         SettingsSection(
@@ -1871,6 +1907,8 @@ fun SettingsScreen(
         }
 
         }
+          }
+          item(key = "detail-section-11") {
         // 10. 新手引导
         if (cat == SettingsCategory.ABOUT) {
         SettingsSection(
@@ -1910,6 +1948,8 @@ fun SettingsScreen(
                 )
             }
         }
+          }
+          item(key = "detail-section-12") {
         // 10.5 每日复习提醒 + 资料向量化状态（v0.10.0）
         if (cat == SettingsCategory.DATA) {
         SettingsSection(
@@ -2047,6 +2087,8 @@ fun SettingsScreen(
         }
 
         }
+          }
+          item(key = "detail-section-13") {
         // 11. 数据
         if (cat == SettingsCategory.DATA) {
         SettingsSection(
@@ -2082,6 +2124,8 @@ fun SettingsScreen(
         }
 
         }
+          }
+          item(key = "detail-section-14") {
         // 12. 关于
         if (cat == SettingsCategory.ABOUT) {
         SettingsSection(
@@ -2098,7 +2142,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(top = 4.dp),
             )
             Text(
-                "版本 0.10.0",
+                "版本 0.10.1",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 8.dp),
             )
@@ -2116,6 +2160,7 @@ fun SettingsScreen(
             )
         }
         }
+          }
         }
     }
 
@@ -2148,14 +2193,21 @@ fun SettingsScreen(
             AnimatedContent(
                 targetState = category,
                 transitionSpec = {
-                    if (prefs.motionLevel == "off") {
-                        fadeIn() togetherWith fadeOut()
-                    } else if (targetState != null) {
-                        (slideInHorizontally { it / 3 } + fadeIn()) togetherWith
-                            (slideOutHorizontally { -it / 4 } + fadeOut())
+                    val ms = when (prefs.motionLevel) {
+                        "off" -> 0
+                        "light" -> 110
+                        else -> 160
+                    }
+                    if (targetState != null) {
+                        (slideInHorizontally(tween(ms)) { it / 5 } +
+                            fadeIn(tween(ms))) togetherWith
+                            (slideOutHorizontally(tween(ms)) { -it / 6 } +
+                                fadeOut(tween(ms)))
                     } else {
-                        (slideInHorizontally { -it / 3 } + fadeIn()) togetherWith
-                            (slideOutHorizontally { it / 4 } + fadeOut())
+                        (slideInHorizontally(tween(ms)) { -it / 5 } +
+                            fadeIn(tween(ms))) togetherWith
+                            (slideOutHorizontally(tween(ms)) { it / 6 } +
+                                fadeOut(tween(ms)))
                     }
                 },
                 label = "settingsCategory",
@@ -2706,14 +2758,16 @@ internal fun SettingsSection(
         AnimatedVisibility(
             visible = !collapsible || expanded,
             enter = if (motionLevel == "off") {
-                fadeIn()
+                fadeIn(tween(0))
             } else {
-                fadeIn() + expandVertically()
+                fadeIn(tween(120)) +
+                    expandVertically(tween(if (motionLevel == "light") 110 else 160))
             },
             exit = if (motionLevel == "off") {
-                fadeOut()
+                fadeOut(tween(0))
             } else {
-                fadeOut() + shrinkVertically()
+                fadeOut(tween(90)) +
+                    shrinkVertically(tween(if (motionLevel == "light") 90 else 130))
             },
         ) {
             Column(

@@ -99,11 +99,13 @@ fun HomeScreen(
     var deleteGoalTarget by remember { mutableStateOf<GoalEntity?>(null) }
 
     val todayKey = remember { Growth.todayKey() }
-    val activeGoals = goals.filter { !it.archived }
+    val activeGoals = remember(goals) { goals.filter { !it.archived } }
     val goalTitleById = remember(goals) { goals.associate { it.id to it.title } }
-    val todayTasks = goalTasks
-        .filter { it.dateKey == todayKey || (it.dateKey < todayKey && !it.done) }
-        .sortedWith(compareBy({ it.done }, { it.dateKey }, { it.createdAt }))
+    val todayTasks = remember(goalTasks, todayKey) {
+        goalTasks
+            .filter { it.dateKey == todayKey || (it.dateKey < todayKey && !it.done) }
+            .sortedWith(compareBy({ it.done }, { it.dateKey }, { it.createdAt }))
+    }
     val unmasteredWrong = wrongAnswers.count { !it.mastered }
 
     val now = remember(sessions, concepts, flashcards) { System.currentTimeMillis() }
@@ -134,7 +136,9 @@ fun HomeScreen(
     val dateLine = remember {
         SimpleDateFormat("yyyy年M月d日 EEEE", Locale.CHINA).format(Date())
     }
-    val recent = sessions.sortedByDescending { it.updatedAt }.take(5)
+    val recent = remember(sessions) {
+        sessions.sortedByDescending { it.updatedAt }.take(5)
+    }
     val lastSession = sessions.maxByOrNull { it.updatedAt }
 
     AdaptiveCenter(maxWidth = 980.dp, modifier = modifier) {

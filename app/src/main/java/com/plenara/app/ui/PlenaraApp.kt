@@ -160,6 +160,14 @@ private fun PlenaraAppContent(
     LaunchedEffect(showSources) {
         if (showSources) sourcesVisited = true
     }
+    // v0.10.1: idle-prewarm the settings page (heaviest first
+    // composition) so the first tap on 我的 never waits for it.
+    LaunchedEffect(Unit) {
+        delay(1500)
+        if (Tab.SETTINGS !in visitedTabs) {
+            visitedTabs = visitedTabs + Tab.SETTINGS
+        }
+    }
     val mountedTabs = visitedTabs + tab
     val mountedSources = sourcesVisited || showSources
     // Slide direction of the latest navigation (+1 = new page from the
@@ -550,10 +558,10 @@ private fun KeepAlivePage(
                     targetValue = targetAlpha,
                     animationSpec = tween(
                         durationMillis = when {
-                            selected && light -> 110
-                            selected -> 150
-                            light -> 60
-                            else -> 85
+                            selected && light -> 90
+                            selected -> 120
+                            light -> 50
+                            else -> 70
                         },
                     ),
                 )
@@ -563,10 +571,10 @@ private fun KeepAlivePage(
                     targetValue = targetTranslationX,
                     animationSpec = tween(
                         durationMillis = when {
-                            selected && light -> 150
-                            selected -> 210
-                            light -> 120
-                            else -> 170
+                            selected && light -> 110
+                            selected -> 160
+                            light -> 90
+                            else -> 130
                         },
                         easing = FastOutSlowInEasing,
                     ),
@@ -757,7 +765,7 @@ private fun SidePanelItem(
     )
     val highlightState = animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
-        animationSpec = tween(motionMillisFor(level, 200, 130)),
+        animationSpec = tween(motionMillisFor(level, 160, 110)),
         label = "sidePanelHighlight",
     )
     val interactionSource = remember { MutableInteractionSource() }
@@ -905,7 +913,7 @@ private fun FloatingBottomBar(
             .navigationBarsPadding()
             .padding(horizontal = 16.dp)
             .padding(bottom = 10.dp)
-            .shadow(elevation = 10.dp, shape = shape, clip = false)
+            .shadow(elevation = 6.dp, shape = shape, clip = false)
             .clip(shape)
             .background(
                 Brush.verticalGradient(
