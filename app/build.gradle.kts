@@ -13,11 +13,23 @@ android {
         applicationId = "com.plenara.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.6.0"
+        versionCode = 7
+        versionName = "0.7.0"
     }
 
     buildTypes {
+        // v0.7.0 PERF: the shipped debug APK is R8-minified + resource-shrunk
+        // (still debuggable / debug-signed, signing unchanged). Rules are
+        // deliberately conservative; see proguard-rules.pro.
+        debug {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            isDebuggable = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+        }
         release {
             isMinifyEnabled = false
         }
