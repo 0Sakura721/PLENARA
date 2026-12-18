@@ -102,7 +102,10 @@ class MainActivity : ComponentActivity() {
                     ?: return null
             }
         }
-        val quickAsk = intent.getBooleanExtra("quick_ask", false)
+        // 小部件快捷提问带 focus_input：打开学习页并聚焦输入框弹键盘
+        // （冷启动走 onCreate、热启动走 onNewIntent，同一解析路径）。
+        val quickAsk = intent.getBooleanExtra("quick_ask", false) ||
+            intent.getBooleanExtra("focus_input", false)
         val openTab = intent.getStringExtra("open_tab")
         if (sharedText == null && sharedImageUri == null && !quickAsk && openTab == null) {
             return null

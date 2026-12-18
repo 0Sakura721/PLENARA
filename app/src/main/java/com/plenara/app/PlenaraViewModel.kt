@@ -87,6 +87,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.ceil
 import org.json.JSONArray
@@ -353,9 +354,13 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             var lastStreak = -1
             while (true) {
                 val now = System.currentTimeMillis()
-                val due = flashcards.value.count { it.nextReviewAt <= now } +
-                    concepts.value.count { it.nextReviewAt in 1..now }
-                val streak = growth.value.streakDays
+                val due = runCatching {
+                    dao.allCardsOnce().count { it.nextReviewAt <= now } +
+                        dao.allConceptsOnce().count { it.nextReviewAt in 1..now }
+                }.getOrDefault(0)
+                val streak = runCatching {
+                    dao.growthOnce()?.streakDays ?: 0
+                }.getOrDefault(0)
                 if (due != lastDue || streak != lastStreak) {
                     lastDue = due
                     lastStreak = streak
@@ -505,6 +510,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     private val toolFallbackConfigs = mutableSetOf<String>()
 
     private var generationJob: Job? = null
+    @Volatile private var generationStarting = false
     @Volatile private var stopRequested = false
 
     fun dismissError() { _error.value = null }
@@ -513,13 +519,19 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     // ---------- Sessions ----------
 
     fun newSession() {
-        if (_isStreaming.value) return
+        if (_isStreaming.value) {
+            _notice.value = "正在生成中，先停止或等回复完成再切换会话"
+            return
+        }
         _currentSessionId.value = null
         _error.value = null
     }
 
     fun openSession(sessionId: Long) {
-        if (_isStreaming.value) return
+        if (_isStreaming.value) {
+            _notice.value = "正在生成中，先停止或等回复完成再切换会话"
+            return
+        }
         _currentSessionId.value = sessionId
         _error.value = null
         sessions.value.firstOrNull { it.id == sessionId }?.let { session ->
@@ -533,6 +545,10 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun deleteSession(sessionId: Long) {
+        if (_isStreaming.value && _currentSessionId.value == sessionId) {
+            _notice.value = "生成中不能删除当前会话，先停止生成"
+            return
+        }
         viewModelScope.launch {
             dao.deleteSession(sessionId)
             if (_currentSessionId.value == sessionId) _currentSessionId.value = null
@@ -616,11 +632,13 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     ) {
         val trimmed = text.trim()
         if ((trimmed.isEmpty() && imagePath == null && attachmentPath == null) ||
-            _isStreaming.value
+            _isStreaming.value || generationStarting
         ) {
             return
         }
+        generationStarting = true
         generationJob = viewModelScope.launch {
+          try {
             val currentPrefs = settingsStore.currentPrefs()
             val existingSession = _currentSessionId.value
                 ?.let { dao.sessionById(it) }
@@ -669,6 +687,9 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             awardXp(2)
 
             runGeneration(sessionId, config, currentPrefs, trimmed, imagePath)
+          } finally {
+            generationStarting = false
+          }
         }
     }
 
@@ -693,9 +714,15 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     fun retryLast() = regenerateInternal(forcePro = false)
 
     private fun regenerateInternal(forcePro: Boolean) {
-        if (_isStreaming.value) return
-        val sessionId = _currentSessionId.value ?: return
+        if (_isStreaming.value || generationStarting) return
+        generationStarting = true
+        val sessionId = _currentSessionId.value
+        if (sessionId == null) {
+            generationStarting = false
+            return
+        }
         generationJob = viewModelScope.launch {
+          try {
             val currentPrefs = settingsStore.currentPrefs()
             val session = dao.sessionById(sessionId)
             val config = resolveConfig(currentPrefs, session)
@@ -724,6 +751,9 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 onlySpeakerId = onlySpeakerId,
                 forcePro = forcePro,
             )
+          } finally {
+            generationStarting = false
+          }
         }
     }
 
@@ -1763,7 +1793,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                         includeAskUser = currentPrefs.askUserEnabled,
                         includeDelegate = currentPrefs.delegateEnabled,
                         includeImageGen = currentPrefs.imageGenEnabled,
-                        customToolSchemas = customToolSchemas(currentPrefs),
+                        customToolSchemas = customToolSchemas(currentPrefs) + mcpToolSchemas(currentPrefs),
                     )
                 } else if (toolsEnabled && maxRounds == 1) {
                     // Single-round budget: still offer tools once; calls
@@ -1775,7 +1805,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                         includeAskUser = currentPrefs.askUserEnabled,
                         includeDelegate = currentPrefs.delegateEnabled,
                         includeImageGen = currentPrefs.imageGenEnabled,
-                        customToolSchemas = customToolSchemas(currentPrefs),
+                        customToolSchemas = customToolSchemas(currentPrefs) + mcpToolSchemas(currentPrefs),
                     )
                 } else {
                     // Final round: tools withdrawn so the model must
@@ -1830,6 +1860,11 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             // for the tool-result turns.
             val outcomes = executeToolCalls(
                 result.toolCalls, config, currentPrefs,
+                allowedNames = if (lastRound && maxRounds > 1) {
+                    emptySet()
+                } else {
+                    null
+                },
             )
             outcomes.forEach { outcome ->
                 outcome.block?.let { blocks += it }
@@ -1918,17 +1953,39 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         calls: List<ToolCallData>,
         config: ProviderProfile,
         currentPrefs: AppPreferences,
+        allowedNames: Set<String>? = null,
     ): List<ToolOutcome> = coroutineScope {
-        val deferred = calls.map { call ->
-            if (LearningTools.isReadTool(call.name)) {
+        // v0.11.0 bugfix: execution-side allowlist. Delegate sub-agents
+        // and the final round (tools withdrawn) must not execute write
+        // tools even if the model emits them anyway.
+        val capped = calls.take(8)
+        val deferred = capped.map { call ->
+            if (LearningTools.isReadTool(call.name) &&
+                (allowedNames == null || call.name in allowedNames)
+            ) {
                 async { executeOneTool(call, config, currentPrefs) }
             } else {
                 null
             }
         }
-        calls.mapIndexed { index, call ->
-            deferred[index]?.await()
-                ?: executeOneTool(call, config, currentPrefs)
+        capped.mapIndexed { index, call ->
+            if (allowedNames != null && call.name !in allowedNames &&
+                !call.name.startsWith("mcp__")
+            ) {
+                ToolOutcome(
+                    resultText = "工具执行失败：当前不允许调用 ${call.name}。",
+                    block = null,
+                    timeline = ToolTimelineItem(
+                        name = call.name,
+                        label = LearningTools.label(call.name),
+                        resultSummary = "不允许调用",
+                        ok = false,
+                    ),
+                )
+            } else {
+                deferred[index]?.await()
+                    ?: executeOneTool(call, config, currentPrefs)
+            }
         }
     }
 
@@ -1970,6 +2027,8 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 "search_long_memory" -> toolSearchLongMemory(call)
                 else -> if (call.name.startsWith("custom_")) {
                     toolCustom(call, currentPrefs)
+                } else if (call.name.startsWith("mcp__")) {
+                    toolMcp(call, currentPrefs)
                 } else {
                     block = LearningTools.blockFor(call)
                     ok = block != null
@@ -2511,34 +2570,31 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         }
         val mastery = args.optDouble("mastery", 0.5).coerceIn(0.0, 1.0)
         val confidence = args.optDouble("confidence", 0.7).coerceIn(0.0, 1.0)
-        val now = System.currentTimeMillis()
-        val existing = dao.conceptByName(concept)
-        dao.upsertConcept(
-            (existing ?: ConceptEntity(name = concept, mastery = mastery)).copy(
-                mastery = mastery,
-                misconception = args.optString("misconception").trim()
-                    .ifEmpty { existing?.misconception },
-                lastReviewedAt = now,
-                updatedAt = now,
-            ),
+        // v0.11.0: model estimate is a low-weight signal only; real
+        // answers drive mastery (see MasteryCalibrator).
+        val misconception = args.optString("misconception").trim()
+        if (misconception.isNotEmpty()) {
+            val existing = dao.conceptByName(concept)
+            if (existing != null) {
+                dao.upsertConcept(existing.copy(misconception = misconception))
+            }
+        }
+        applyEvidence(
+            concept = concept,
+            kind = com.plenara.app.agent.MasteryEvidenceKind.MODEL,
+            outcome = mastery,
+            evidenceText = evidence,
+            modelConfidence = confidence,
         )
-        dao.insertEvidence(
-            ConceptEvidenceEntity(
-                concept = concept,
-                evidence = evidence,
-                confidence = confidence,
-                masteryAfter = mastery,
-                createdAt = now,
-            ),
-        )
-        return "概念「$concept」掌握度已更新为 " +
-            "${(mastery * 100).toInt()}%，证据已记录。"
+        val after = dao.conceptByName(concept)?.mastery ?: mastery
+        return "概念「$concept」证据已记录，校准后掌握度 " +
+            "${(after * 100).toInt()}%（模型估计只占低权重，真实答题才定数）。"
     }
 
     private suspend fun toolSetReminder(call: ToolCallData): String {
         val args = toolArgs(call)
         val title = args.optString("title").trim()
-        val minutes = args.optInt("minutesFromNow", 0)
+        val minutes = args.optInt("minutesFromNow", 0).coerceIn(1, 43_200)
         if (title.isEmpty() || minutes < 1) {
             return "工具执行失败：title/minutesFromNow 不正确。"
         }
@@ -2888,6 +2944,7 @@ body.toRequestBody("application/json".toMediaType()),
                             if (result.toolCalls.isEmpty()) break
                             val outcomes = executeToolCalls(
                                 result.toolCalls, config, currentPrefs,
+                                allowedNames = LearningTools.READ_TOOLS + "run_js",
                             )
                             turns = turns + ChatTurn(
                                 role = "assistant",
@@ -3190,7 +3247,17 @@ body.toRequestBody("application/json".toMediaType()),
     fun saveGeneratedToSources(name: String, path: String) {
         viewModelScope.launch {
             val text = withContext(Dispatchers.IO) {
-                runCatching { File(path).readText() }.getOrNull()
+                runCatching {
+                    val file = File(path).canonicalFile
+                    val root = generatedDir().canonicalFile
+                    if (!file.path.startsWith(root.path + File.separator) ||
+                        file.length() > 2_000_000L
+                    ) {
+                        null
+                    } else {
+                        file.readText()
+                    }
+                }.getOrNull()
             }
             if (text.isNullOrBlank()) {
                 _notice.value = "该文件无法以文本存入资料库"
@@ -4046,25 +4113,23 @@ body.toRequestBody("application/json".toMediaType()),
         concept: String?,
     ) {
         val now = System.currentTimeMillis()
-        dao.upsertQuizAttempt(QuizAttemptEntity(messageId, selected, correct, now))
+        dao.upsertQuizAttempt(
+            QuizAttemptEntity(
+                messageId, selected, correct, now,
+                concept = concept, source = "quiz",
+            ),
+        )
         if (correct) {
             awardXp(10) { it.copy(totalQuizCorrect = it.totalQuizCorrect + 1) }
         } else {
             awardXp(2)
         }
-        if (!concept.isNullOrBlank() && prefs.value.memoryEnabled) {
-            val existing = dao.conceptByName(concept)
-            val base = existing?.mastery ?: 0.3
-            dao.upsertConcept(
-                ConceptEntity(
-                    name = concept,
-                    mastery = (base + if (correct) 0.15 else -0.12).coerceIn(0.0, 1.0),
-                    misconception = existing?.misconception,
-                    lastReviewedAt = now,
-                    nextReviewAt = now + (if (correct) 3 else 1) * DAY_MS,
-                    updatedAt = now,
-                    relationsJson = existing?.relationsJson ?: "[]",
-                ),
+        if (!concept.isNullOrBlank()) {
+            applyEvidence(
+                concept = concept,
+                kind = com.plenara.app.agent.MasteryEvidenceKind.QUIZ,
+                outcome = if (correct) 1.0 else 0.0,
+                evidenceText = if (correct) "答题答对" else "答题答错",
             )
         }
     }
@@ -4072,16 +4137,15 @@ body.toRequestBody("application/json".toMediaType()),
     fun redoWrongAnswer(item: WrongAnswerEntity, selected: Int) {
         viewModelScope.launch {
             val correct = selected == item.answerIndex
+            val fresh = dao.wrongAnswerById(item.id) ?: item
             dao.updateWrongAnswer(
-                item.copy(
-                    selectedIndex = selected,
-                    redoCount = item.redoCount + 1,
-                    mastered = if (correct) true else item.mastered,
+                com.plenara.app.agent.WrongConquest.onRedoAnswered(
+                    fresh, correct, selected, System.currentTimeMillis(),
                 ),
             )
             if (correct) {
                 awardXp(8) { it.copy(totalQuizCorrect = it.totalQuizCorrect + 1) }
-                _notice.value = "答对了，这道错题已掌握"
+                _notice.value = "原题答对，进入复测中——变式题答对才算攻克"
             } else {
                 _notice.value = "还是不对，已更新错题记录"
             }
@@ -4090,8 +4154,13 @@ body.toRequestBody("application/json".toMediaType()),
 
     fun markWrongMastered(item: WrongAnswerEntity) {
         viewModelScope.launch {
-            dao.updateWrongAnswer(item.copy(mastered = true))
-            _notice.value = "已标记掌握"
+            val fresh = dao.wrongAnswerById(item.id) ?: item
+            dao.updateWrongAnswer(
+                com.plenara.app.agent.WrongConquest.markConquered(
+                    fresh, System.currentTimeMillis(),
+                ),
+            )
+            _notice.value = "已标记攻克，之后会间隔复测验证"
         }
     }
 
@@ -4106,7 +4175,9 @@ body.toRequestBody("application/json".toMediaType()),
             dao.upsertPlanState(
                 PlanStateEntity(messageId, JSONArray(current.sorted()).toString()),
             )
-            if (checked) awardXp(3)
+            if (checked && index !in planStates.value[messageId].orEmpty()) {
+                awardXp(3)
+            }
         }
     }
 
@@ -4117,6 +4188,15 @@ body.toRequestBody("application/json".toMediaType()),
             dao.updateCard(Fsrs.schedule(card, grade, now))
             awardXp(if (grade >= 3) 5 else 3) {
                 it.copy(totalReviews = it.totalReviews + 1)
+            }
+            card.concept?.takeIf { it.isNotBlank() }?.let { concept ->
+                applyEvidence(
+                    concept = concept,
+                    kind = com.plenara.app.agent.MasteryEvidenceKind.REVIEW,
+                    outcome = com.plenara.app.agent.MasteryCalibrator
+                        .reviewOutcome(grade),
+                    evidenceText = "闪卡复习评分 $grade",
+                )
             }
         }
     }
@@ -4156,6 +4236,7 @@ body.toRequestBody("application/json".toMediaType()),
                     nextReviewAt = existing?.nextReviewAt ?: (now + DAY_MS),
                     updatedAt = now,
                     relationsJson = existing?.relationsJson ?: "[]",
+                    createdAt = existing?.createdAt?.takeIf { it > 0 } ?: now,
                 ),
             )
         }
@@ -4163,15 +4244,11 @@ body.toRequestBody("application/json".toMediaType()),
 
     fun reviewConcept(concept: ConceptEntity, remembered: Boolean) {
         viewModelScope.launch {
-            val now = System.currentTimeMillis()
-            dao.upsertConcept(
-                concept.copy(
-                    mastery = (concept.mastery + if (remembered) 0.12 else -0.15)
-                        .coerceIn(0.0, 1.0),
-                    lastReviewedAt = now,
-                    nextReviewAt = now + (if (remembered) 4 else 1) * DAY_MS,
-                    updatedAt = now,
-                ),
+            applyEvidence(
+                concept = concept.name,
+                kind = com.plenara.app.agent.MasteryEvidenceKind.REVIEW,
+                outcome = if (remembered) 0.85 else 0.1,
+                evidenceText = if (remembered) "概念复习记得" else "概念复习忘了",
             )
             awardXp(3) { it.copy(totalReviews = it.totalReviews + 1) }
         }
@@ -4321,10 +4398,12 @@ body.toRequestBody("application/json".toMediaType()),
      * Awards XP, touches the streak, grants a freeze card on level-up,
      * and unlocks any newly-earned badges (with a notice).
      */
+    private val awardXpMutex = kotlinx.coroutines.sync.Mutex()
+
     private suspend fun awardXp(
         amount: Int,
         counters: (GrowthEntity) -> GrowthEntity = { it },
-    ) {
+    ) = awardXpMutex.withLock {
         val current = dao.growthOnce() ?: GrowthEntity()
         val (touched, freezeUsed) = Growth.touchStreak(current)
         var next = counters(touched).copy(xp = touched.xp + amount)
@@ -4411,6 +4490,10 @@ body.toRequestBody("application/json".toMediaType()),
     }
 
     fun deleteTutor(id: String) {
+        if (prefs.value.tutors.size <= 1) {
+            _notice.value = "至少保留一位导师"
+            return
+        }
         updatePrefs { current ->
             current.copy(tutors = current.tutors.filterNot { it.id == id })
         }
@@ -4780,7 +4863,7 @@ body.toRequestBody("application/json".toMediaType()),
             val exported = withContext(Dispatchers.Default) {
                 JSONObject().apply {
                 put("app", "PLENARA")
-                put("version", 5)
+                put("version", 7)
                 put("exportedAt", System.currentTimeMillis())
                 put("sessions", JSONArray().apply {
                     dao.allSessionsOnce().forEach { s ->
@@ -4833,6 +4916,7 @@ body.toRequestBody("application/json".toMediaType()),
                             put("lastReviewedAt", c.lastReviewedAt)
                             put("nextReviewAt", c.nextReviewAt); put("updatedAt", c.updatedAt)
                             put("relationsJson", c.relationsJson)
+                            put("createdAt", c.createdAt)
                         })
                     }
                 })
@@ -4871,6 +4955,13 @@ body.toRequestBody("application/json".toMediaType()),
                             put("concept", w.concept ?: JSONObject.NULL)
                             put("createdAt", w.createdAt)
                             put("mastered", w.mastered); put("redoCount", w.redoCount)
+                            put("state", w.state)
+                            put("variantCount", w.variantCount)
+                            put("variantCorrectCount", w.variantCorrectCount)
+                            put("lastVariantAt", w.lastVariantAt)
+                            put("nextRetestAt", w.nextRetestAt)
+                            put("conqueredAt", w.conqueredAt)
+                            put("lastAttemptAt", w.lastAttemptAt)
                         })
                     }
                 })
@@ -4905,6 +4996,85 @@ body.toRequestBody("application/json".toMediaType()),
                         put("totalTasksDone", g.totalTasksDone)
                     })
                 }
+                put("evidence", JSONArray().apply {
+                    dao.allEvidenceOnce().forEach { e ->
+                        put(JSONObject().apply {
+                            put("id", e.id); put("concept", e.concept)
+                            put("evidence", e.evidence)
+                            put("confidence", e.confidence)
+                            put("masteryAfter", e.masteryAfter)
+                            put("createdAt", e.createdAt)
+                            put("kind", e.kind); put("weight", e.weight)
+                        })
+                    }
+                })
+                put("longMemory", JSONArray().apply {
+                    dao.allLongMemoryOnce().forEach { e ->
+                        put(JSONObject().apply {
+                            put("id", e.id); put("text", e.text)
+                            put("kind", e.kind)
+                            put("createdAt", e.createdAt)
+                            put("updatedAt", e.updatedAt)
+                        })
+                    }
+                })
+                put("reminders", JSONArray().apply {
+                    dao.allRemindersOnce().forEach { e ->
+                        put(JSONObject().apply {
+                            put("id", e.id); put("title", e.title)
+                            put("triggerAt", e.triggerAt)
+                            put("done", e.done); put("createdAt", e.createdAt)
+                        })
+                    }
+                })
+                put("diagnosisRecords", JSONArray().apply {
+                    dao.allDiagnosisOnce().forEach { e ->
+                        put(JSONObject().apply {
+                            put("id", e.id); put("topic", e.topic)
+                            put("createdAt", e.createdAt)
+                            put("questionCount", e.questionCount)
+                            put("correctCount", e.correctCount)
+                            put("masteredConceptsJson", e.masteredConceptsJson)
+                            put("gapConceptsJson", e.gapConceptsJson)
+                            put("pathJson", e.pathJson)
+                            put("summary", e.summary)
+                        })
+                    }
+                })
+                put("weeklyReports", JSONArray().apply {
+                    dao.allWeeklyReportsOnce().forEach { e ->
+                        put(JSONObject().apply {
+                            put("id", e.id)
+                            put("weekStartKey", e.weekStartKey)
+                            put("weekEndKey", e.weekEndKey)
+                            put("createdAt", e.createdAt)
+                            put("updatedAt", e.updatedAt)
+                            put("statsJson", e.statsJson)
+                            put("reportText", e.reportText)
+                            put("modelComment", e.modelComment ?: JSONObject.NULL)
+                        })
+                    }
+                })
+                put("quizAttempts", JSONArray().apply {
+                    dao.allQuizAttemptsOnce().forEach { e ->
+                        put(JSONObject().apply {
+                            put("messageId", e.messageId)
+                            put("selectedIndex", e.selectedIndex)
+                            put("correct", e.correct)
+                            put("createdAt", e.createdAt)
+                            put("concept", e.concept ?: JSONObject.NULL)
+                            put("source", e.source)
+                        })
+                    }
+                })
+                put("planStates", JSONArray().apply {
+                    dao.allPlanStatesOnce().forEach { e ->
+                        put(JSONObject().apply {
+                            put("messageId", e.messageId)
+                            put("checkedJson", e.checkedJson)
+                        })
+                    }
+                })
                 // Preferences without any API keys.
                 val safePrefs = prefs.value.copy(
                     profiles = prefs.value.profiles.map { profile ->
@@ -4920,6 +5090,15 @@ body.toRequestBody("application/json".toMediaType()),
                         )
                     },
                     searchEncryptedKey = "",
+                    customToolsJson = CustomTools.toJson(
+                        CustomTools.parse(prefs.value.customToolsJson),
+                        includeHeaderValues = false,
+                    ),
+                    mcpServersJson = com.plenara.app.agent.McpServers.toJson(
+                        com.plenara.app.agent.McpServers
+                            .parse(prefs.value.mcpServersJson),
+                        includeHeaderValues = false,
+                    ),
                 )
                     put("prefs", JSONObject(safePrefs.toJson()))
                 }.toString(2)
@@ -4932,6 +5111,22 @@ body.toRequestBody("application/json".toMediaType()),
         viewModelScope.launch(Dispatchers.Default) {
             try {
                 val root = JSONObject(json)
+                // v0.11.0 bugfix: validate FK closure BEFORE deleting
+                // anything, so a malformed backup cannot wipe live data.
+                val sessionIds = mutableSetOf<Long>()
+                root.optJSONArray("sessions")?.let { array ->
+                    for (i in 0 until array.length()) {
+                        array.optJSONObject(i)?.let { sessionIds += it.optLong("id") }
+                    }
+                }
+                root.optJSONArray("messages")?.let { array ->
+                    for (i in 0 until array.length()) {
+                        val o = array.optJSONObject(i) ?: continue
+                        require(o.optLong("sessionId") in sessionIds) {
+                            "消息引用了不存在的会话"
+                        }
+                    }
+                }
                 dao.deleteAllQuizAttempts()
                 dao.deleteAllPlanStates()
                 dao.deleteAllMessages()
@@ -4943,14 +5138,12 @@ body.toRequestBody("application/json".toMediaType()),
                 dao.deleteAllGoalTasks()
                 dao.deleteAllGoals()
                 dao.deleteAllGrowth()
-            runCatching { dao.deleteAllEmbeddings() }
-            runCatching { dao.deleteAllLongMemory() }
-            runCatching { dao.deleteAllEvidence() }
-            runCatching { dao.deleteAllReminders() }
                 runCatching { dao.deleteAllEmbeddings() }
                 runCatching { dao.deleteAllLongMemory() }
                 runCatching { dao.deleteAllEvidence() }
                 runCatching { dao.deleteAllReminders() }
+                runCatching { dao.deleteAllDiagnosisRecords() }
+                runCatching { dao.deleteAllWeeklyReports() }
                 root.optJSONArray("sessions")?.let { array ->
                     for (i in 0 until array.length()) {
                         val o = array.optJSONObject(i) ?: continue
@@ -5002,8 +5195,9 @@ body.toRequestBody("application/json".toMediaType()),
                                 cacheMissTokens = o.optInt("cacheMissTokens"),
                                 toolCallsJson = o.optString("toolCallsJson")
                                     .takeIf { it.isNotBlank() && it != "null" },
-                                attachmentPath = o.optString("attachmentPath")
-                                    .takeIf { it.isNotBlank() && it != "null" },
+                                // Imported paths are never trusted:
+                                // they could point at private files.
+                                attachmentPath = null,
                                 attachmentKind = o.optString("attachmentKind")
                                     .takeIf { it.isNotBlank() && it != "null" },
                             ),
@@ -5016,13 +5210,15 @@ body.toRequestBody("application/json".toMediaType()),
                         dao.upsertConcept(
                             ConceptEntity(
                                 name = o.optString("name"),
-                                mastery = o.optDouble("mastery", 0.0),
+                                mastery = o.optDouble("mastery", 0.0)
+                                    .takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0,
                                 misconception = o.optString("misconception")
                                     .takeIf { it.isNotBlank() && it != "null" },
                                 lastReviewedAt = o.optLong("lastReviewedAt"),
                                 nextReviewAt = o.optLong("nextReviewAt"),
                                 updatedAt = o.optLong("updatedAt"),
                                 relationsJson = o.optString("relationsJson", "[]"),
+                                createdAt = o.optLong("createdAt"),
                             ),
                         )
                     }
@@ -5039,13 +5235,17 @@ body.toRequestBody("application/json".toMediaType()),
                                     .takeIf { it.isNotBlank() && it != "null" },
                                 createdAt = o.optLong("createdAt"),
                                 nextReviewAt = o.optLong("nextReviewAt"),
-                                intervalDays = o.optDouble("intervalDays", 1.0),
-                                ease = o.optDouble("ease", 2.5),
+                                intervalDays = o.optDouble("intervalDays", 1.0)
+                                    .takeIf { it.isFinite() }?.coerceIn(0.01, 3650.0) ?: 1.0,
+                                ease = o.optDouble("ease", 2.5)
+                                    .takeIf { it.isFinite() }?.coerceIn(1.0, 5.0) ?: 2.5,
                                 repetitions = o.optInt("repetitions"),
                                 lapses = o.optInt("lapses"),
                                 lastReviewedAt = o.optLong("lastReviewedAt"),
-                                stability = o.optDouble("stability", 0.0),
-                                difficulty = o.optDouble("difficulty", 5.0),
+                                stability = o.optDouble("stability", 0.0)
+                                    .takeIf { it.isFinite() }?.coerceIn(0.0, 36500.0) ?: 0.0,
+                                difficulty = o.optDouble("difficulty", 5.0)
+                                    .takeIf { it.isFinite() }?.coerceIn(1.0, 10.0) ?: 5.0,
                                 fsrsState = o.optInt("fsrsState"),
                             ),
                         )
@@ -5082,6 +5282,13 @@ body.toRequestBody("application/json".toMediaType()),
                                 createdAt = o.optLong("createdAt"),
                                 mastered = o.optBoolean("mastered"),
                                 redoCount = o.optInt("redoCount"),
+                                state = o.optString("state", "pending"),
+                                variantCount = o.optInt("variantCount"),
+                                variantCorrectCount = o.optInt("variantCorrectCount"),
+                                lastVariantAt = o.optLong("lastVariantAt"),
+                                nextRetestAt = o.optLong("nextRetestAt"),
+                                conqueredAt = o.optLong("conqueredAt"),
+                                lastAttemptAt = o.optLong("lastAttemptAt"),
                             ),
                         )
                     }
@@ -5120,7 +5327,7 @@ body.toRequestBody("application/json".toMediaType()),
                 root.optJSONObject("growth")?.let { o ->
                     dao.upsertGrowth(
                         GrowthEntity(
-                            xp = o.optInt("xp"),
+                            xp = o.optInt("xp").coerceIn(0, 10_000_000),
                             streakDays = o.optInt("streakDays"),
                             freezeCount = o.optInt("freezeCount", 1),
                             lastActiveDateKey = o.optString("lastActiveDateKey"),
@@ -5130,6 +5337,117 @@ body.toRequestBody("application/json".toMediaType()),
                             totalTasksDone = o.optInt("totalTasksDone"),
                         ),
                     )
+                }
+                root.optJSONArray("evidence")?.let { array ->
+                    for (i in 0 until array.length()) {
+                        val o = array.optJSONObject(i) ?: continue
+                        dao.insertEvidenceWithId(
+                            ConceptEvidenceEntity(
+                                id = o.optLong("id"),
+                                concept = o.optString("concept"),
+                                evidence = o.optString("evidence"),
+                                confidence = o.optDouble("confidence", 0.5)
+                                    .takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.5,
+                                masteryAfter = o.optDouble("masteryAfter", 0.0)
+                                    .takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.0,
+                                createdAt = o.optLong("createdAt"),
+                                kind = o.optString("kind", "model"),
+                                weight = o.optDouble("weight", 0.0)
+                                    .takeIf { it.isFinite() } ?: 0.0,
+                            ),
+                        )
+                    }
+                }
+                root.optJSONArray("longMemory")?.let { array ->
+                    for (i in 0 until array.length()) {
+                        val o = array.optJSONObject(i) ?: continue
+                        dao.insertLongMemoryWithId(
+                            LongMemoryEntity(
+                                id = o.optLong("id"),
+                                text = o.optString("text"),
+                                kind = o.optString("kind", "fact"),
+                                createdAt = o.optLong("createdAt"),
+                                updatedAt = o.optLong("updatedAt"),
+                            ),
+                        )
+                    }
+                }
+                root.optJSONArray("reminders")?.let { array ->
+                    for (i in 0 until array.length()) {
+                        val o = array.optJSONObject(i) ?: continue
+                        dao.insertReminderWithId(
+                            ReminderEntity(
+                                id = o.optLong("id"),
+                                title = o.optString("title"),
+                                triggerAt = o.optLong("triggerAt"),
+                                done = o.optBoolean("done"),
+                                createdAt = o.optLong("createdAt"),
+                            ),
+                        )
+                    }
+                }
+                root.optJSONArray("diagnosisRecords")?.let { array ->
+                    for (i in 0 until array.length()) {
+                        val o = array.optJSONObject(i) ?: continue
+                        dao.insertDiagnosisWithId(
+                            com.plenara.app.data.DiagnosisRecordEntity(
+                                id = o.optLong("id"),
+                                topic = o.optString("topic"),
+                                createdAt = o.optLong("createdAt"),
+                                questionCount = o.optInt("questionCount"),
+                                correctCount = o.optInt("correctCount"),
+                                masteredConceptsJson = o.optString("masteredConceptsJson", "[]"),
+                                gapConceptsJson = o.optString("gapConceptsJson", "[]"),
+                                pathJson = o.optString("pathJson", "[]"),
+                                summary = o.optString("summary"),
+                            ),
+                        )
+                    }
+                }
+                root.optJSONArray("weeklyReports")?.let { array ->
+                    for (i in 0 until array.length()) {
+                        val o = array.optJSONObject(i) ?: continue
+                        dao.insertWeeklyReportWithId(
+                            com.plenara.app.data.WeeklyReportEntity(
+                                id = o.optLong("id"),
+                                weekStartKey = o.optString("weekStartKey"),
+                                weekEndKey = o.optString("weekEndKey"),
+                                createdAt = o.optLong("createdAt"),
+                                updatedAt = o.optLong("updatedAt"),
+                                statsJson = o.optString("statsJson", "{}"),
+                                reportText = o.optString("reportText"),
+                                modelComment = o.optString("modelComment")
+                                    .takeIf { it.isNotBlank() && it != "null" },
+                            ),
+                        )
+                    }
+                }
+                root.optJSONArray("quizAttempts")?.let { array ->
+                    for (i in 0 until array.length()) {
+                        val o = array.optJSONObject(i) ?: continue
+                        dao.upsertQuizAttempt(
+                            QuizAttemptEntity(
+                                messageId = o.optLong("messageId"),
+                                selectedIndex = o.optInt("selectedIndex"),
+                                correct = o.optBoolean("correct"),
+                                createdAt = o.optLong("createdAt"),
+                                concept = o.optString("concept")
+                                    .takeIf { it.isNotBlank() && it != "null" },
+                                source = o.optString("source", "quiz"),
+                            ),
+                        )
+                    }
+                }
+                root.optJSONArray("planStates")?.let { array ->
+                    for (i in 0 until array.length()) {
+                        val o = array.optJSONObject(i) ?: continue
+                        dao.upsertPlanState(
+                            PlanStateEntity(
+                                o.optLong("messageId"),
+                                o.optString("checkedJson", "[]"),
+                            ),
+                        )
+                    }
                 }
                 root.optJSONObject("prefs")?.let { prefsJson ->
                     val imported = appPreferencesFromJson(prefsJson.toString())
@@ -5167,10 +5485,621 @@ body.toRequestBody("application/json".toMediaType()),
             runCatching { dao.deleteAllLongMemory() }
             runCatching { dao.deleteAllEvidence() }
             runCatching { dao.deleteAllReminders() }
+            runCatching { dao.deleteAllDiagnosisRecords() }
+            runCatching { dao.deleteAllWeeklyReports() }
             settingsStore.resetAll()
             _currentSessionId.value = null
             _selectedSourceIds.value = emptySet()
             _notice.value = "全部数据已清空"
+        }
+    }
+
+    // ---------- v0.11.0 学习闭环 / MCP / 更新 ----------
+
+    val evidenceCounts: StateFlow<Map<String, com.plenara.app.data.ConceptEvidenceCount>> =
+        dao.observeEvidenceCounts()
+            .map { rows -> rows.associateBy { it.concept } }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    private val _diagnosisPlan = MutableStateFlow<com.plenara.app.agent.DiagnosisPlan?>(null)
+    val diagnosisPlan: StateFlow<com.plenara.app.agent.DiagnosisPlan?> = _diagnosisPlan.asStateFlow()
+    private val _diagnosisAnswers = MutableStateFlow<List<Int?>>(emptyList())
+    val diagnosisAnswers: StateFlow<List<Int?>> = _diagnosisAnswers.asStateFlow()
+    private val _diagnosisResult = MutableStateFlow<com.plenara.app.agent.DiagnosisResult?>(null)
+    val diagnosisResult: StateFlow<com.plenara.app.agent.DiagnosisResult?> = _diagnosisResult.asStateFlow()
+    private val _diagnosisLoadingTopic = MutableStateFlow<String?>(null)
+    val diagnosisLoadingTopic: StateFlow<String?> = _diagnosisLoadingTopic.asStateFlow()
+    val diagnosisRecords: StateFlow<List<com.plenara.app.data.DiagnosisRecordEntity>> =
+        dao.observeDiagnosisRecords()
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _variantQuizFor = MutableStateFlow<Pair<Long, QuizData>?>(null)
+    val variantQuizFor: StateFlow<Pair<Long, QuizData>?> = _variantQuizFor.asStateFlow()
+    private val _variantGeneratingId = MutableStateFlow<Long?>(null)
+    val variantGeneratingId: StateFlow<Long?> = _variantGeneratingId.asStateFlow()
+    private val variantAnsweredIds = mutableSetOf<Long>()
+
+    private val _weeklyReport = MutableStateFlow<com.plenara.app.agent.WeeklyReportData?>(null)
+    val weeklyReport: StateFlow<com.plenara.app.agent.WeeklyReportData?> = _weeklyReport.asStateFlow()
+    private val _weeklyGenerating = MutableStateFlow(false)
+    val weeklyGenerating: StateFlow<Boolean> = _weeklyGenerating.asStateFlow()
+
+    val weeklyMondayHint: StateFlow<Boolean> = combine(
+        prefs, dao.observeWeeklyReports(),
+    ) { p, reports ->
+        if (!p.weeklyReportMondayHint) {
+            false
+        } else {
+            val now = System.currentTimeMillis()
+            val lastWeekStart = com.plenara.app.agent.WeeklyReports.addDays(
+                com.plenara.app.agent.WeeklyReports.weekStartMillis(now), -7,
+            )
+            val lastKey = com.plenara.app.agent.WeeklyReports.dateKey(lastWeekStart)
+            com.plenara.app.agent.WeeklyReports.shouldHintMonday(
+                now, true,
+                if (reports.any { it.weekStartKey == lastKey }) lastKey else null,
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    /** One-shot non-streaming completion with the active config. */
+    private suspend fun oneShotCompletion(prompt: String): String {
+        val currentPrefs = settingsStore.currentPrefs()
+        val config = currentPrefs.activeProfile()
+            ?: throw ChatException("还没有配置模型")
+        if (!configIsConfigured(config)) throw ChatException("还没有配置模型或 API Key")
+        val model = primaryModel(config, currentPrefs, forcePro = false)
+        if (model.isBlank()) throw ChatException("没有可用模型")
+        val key = keyChoices(config).firstOrNull()
+            ?: throw ChatException("没有可用 API Key")
+        val result = chatClient.streamCompletion(
+            settings = ProviderSettings(
+                baseUrl = normalizeBaseUrl(config.baseUrl),
+                model = model,
+                apiKey = key.plain,
+            ),
+            turns = listOf(ChatTurn(role = "user", content = prompt)),
+            params = buildParams(
+                config, currentPrefs, model, forcePro = false,
+                toolsJson = null, thinkingOff = true, streaming = false,
+            ),
+            options = requestOptions(config),
+        ) { }
+        return result.text.trim()
+    }
+
+    private suspend fun applyEvidence(
+        concept: String,
+        kind: com.plenara.app.agent.MasteryEvidenceKind,
+        outcome: Double,
+        evidenceText: String,
+        modelConfidence: Double? = null,
+        weightScale: Double = 1.0,
+    ) {
+        val name = concept.trim()
+        if (name.isEmpty() || !prefs.value.memoryEnabled) return
+        val now = System.currentTimeMillis()
+        val existing = dao.conceptByName(name)
+        val priorCount = dao.evidenceCountFor(name)
+        val update = com.plenara.app.agent.MasteryCalibrator.apply(
+            currentMastery = existing?.mastery,
+            priorEvidenceCount = priorCount,
+            kind = kind,
+            outcome = outcome,
+            modelConfidence = modelConfidence,
+            weightScale = weightScale,
+            now = now,
+        )
+        dao.upsertConcept(
+            ConceptEntity(
+                name = name,
+                mastery = update.mastery,
+                misconception = existing?.misconception,
+                lastReviewedAt = now,
+                nextReviewAt = now +
+                    com.plenara.app.agent.MasteryCalibrator
+                        .nextReviewDays(update.mastery, outcome) * DAY_MS,
+                updatedAt = now,
+                relationsJson = existing?.relationsJson ?: "[]",
+                createdAt = existing?.createdAt?.takeIf { it > 0 } ?: now,
+            ),
+        )
+        dao.insertEvidence(
+            ConceptEvidenceEntity(
+                concept = name,
+                evidence = evidenceText.take(300),
+                confidence = update.confidence,
+                masteryAfter = update.mastery,
+                createdAt = now,
+                kind = kind.id,
+                weight = update.weight,
+            ),
+        )
+    }
+
+    fun startDiagnosis(topic: String) {
+        val trimmed = topic.trim()
+        if (trimmed.isEmpty() || _diagnosisLoadingTopic.value != null) return
+        _diagnosisLoadingTopic.value = trimmed
+        _diagnosisResult.value = null
+        viewModelScope.launch {
+            try {
+                val known = concepts.value.map { it.name }
+                val raw = oneShotCompletion(
+                    com.plenara.app.agent.DiagnosisEngine.buildPrompt(trimmed, known),
+                )
+                val plan = com.plenara.app.agent.DiagnosisEngine
+                    .parsePlan(raw, trimmed)
+                if (plan == null) {
+                    _error.value = "诊断题生成失败，换个说法再试，或直接开始学习。"
+                } else {
+                    _diagnosisPlan.value = plan
+                    _diagnosisAnswers.value = List(plan.questions.size) { null }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _error.value = "诊断失败：${e.message ?: "请检查模型配置"}"
+            } finally {
+                _diagnosisLoadingTopic.value = null
+            }
+        }
+    }
+
+    fun answerDiagnosis(index: Int, selected: Int) {
+        val answers = _diagnosisAnswers.value.toMutableList()
+        if (index in answers.indices) {
+            answers[index] = selected
+            _diagnosisAnswers.value = answers
+        }
+    }
+
+    fun submitDiagnosis() {
+        val plan = _diagnosisPlan.value ?: return
+        val answers = _diagnosisAnswers.value
+        if (answers.any { it == null }) return
+        viewModelScope.launch {
+            val result = com.plenara.app.agent.DiagnosisEngine.evaluate(plan, answers)
+            com.plenara.app.agent.DiagnosisEngine.evidenceSignals(plan, answers)
+                .forEach { signal ->
+                    applyEvidence(
+                        concept = signal.concept,
+                        kind = com.plenara.app.agent.MasteryEvidenceKind.DIAGNOSIS,
+                        outcome = if (signal.correct) 1.0 else 0.0,
+                        evidenceText = signal.evidenceText,
+                        weightScale = com.plenara.app.agent.MasteryCalibrator
+                            .difficultyFactor(signal.difficulty),
+                    )
+                }
+            dao.insertDiagnosisRecord(result.toRecordEntity(System.currentTimeMillis()))
+            awardXp(15)
+            _diagnosisResult.value = result
+            _diagnosisPlan.value = null
+        }
+    }
+
+    fun cancelDiagnosis() {
+        _diagnosisPlan.value = null
+        _diagnosisResult.value = null
+        _diagnosisAnswers.value = emptyList()
+    }
+
+    fun startLearningFromDiagnosis(result: com.plenara.app.agent.DiagnosisResult) {
+        cancelDiagnosis()
+        newSession()
+        send(com.plenara.app.agent.DiagnosisEngine.learningPrompt(result))
+    }
+
+    fun requestVariant(item: WrongAnswerEntity) {
+        if (_variantGeneratingId.value != null) return
+        _variantGeneratingId.value = item.id
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val started = com.plenara.app.agent.WrongConquest.startVariant(item, now)
+            dao.updateWrongAnswer(started)
+            try {
+                val raw = oneShotCompletion(
+                    com.plenara.app.agent.DiagnosisEngine.buildVariantPrompt(item),
+                )
+                val quiz = com.plenara.app.agent.DiagnosisEngine
+                    .parseVariant(raw, item.concept)
+                if (quiz == null) {
+                    dao.updateWrongAnswer(
+                        com.plenara.app.agent.WrongConquest.reopen(started),
+                    )
+                    _error.value = "变式题生成失败，已恢复待攻克状态，请重试。"
+                } else {
+                    variantAnsweredIds.remove(item.id)
+                    _variantQuizFor.value = item.id to quiz
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                dao.updateWrongAnswer(
+                    com.plenara.app.agent.WrongConquest.reopen(started),
+                )
+                _error.value = "变式题生成失败：${e.message ?: "请检查模型配置"}"
+            } finally {
+                _variantGeneratingId.value = null
+            }
+        }
+    }
+
+    fun answerVariant(item: WrongAnswerEntity, quiz: QuizData, selected: Int) {
+        if (!variantAnsweredIds.add(item.id)) return
+        viewModelScope.launch {
+            val correct = selected == quiz.answerIndex
+            val now = System.currentTimeMillis()
+            val fresh = dao.wrongAnswerById(item.id) ?: item
+            dao.updateWrongAnswer(
+                com.plenara.app.agent.WrongConquest.onVariantAnswered(
+                    fresh, correct, selected, now,
+                ),
+            )
+            quiz.concept?.takeIf { it.isNotBlank() }?.let { concept ->
+                applyEvidence(
+                    concept = concept,
+                    kind = com.plenara.app.agent.MasteryEvidenceKind.VARIANT,
+                    outcome = if (correct) 1.0 else 0.0,
+                    evidenceText = if (correct) "错题变式答对，已攻克" else "错题变式答错",
+                )
+            }
+            if (correct) {
+                awardXp(12) { it.copy(totalQuizCorrect = it.totalQuizCorrect + 1) }
+                _notice.value = "变式答对，这道错题已攻克，之后会间隔复测"
+            } else {
+                _notice.value = "变式答错，已保留在待攻克"
+            }
+        }
+    }
+
+    fun startVariantQueue(items: List<WrongAnswerEntity>) {
+        val first = items.firstOrNull() ?: return
+        _notice.value = "今日变式队列共 ${items.size} 题，先从第一道开始"
+        requestVariant(first)
+    }
+
+    fun generateWeeklyReport(withModelComment: Boolean) {
+        if (_weeklyGenerating.value) return
+        _weeklyGenerating.value = true
+        viewModelScope.launch {
+            try {
+                val now = System.currentTimeMillis()
+                val range = com.plenara.app.agent.WeeklyReports.reportRange(now)
+                val input = com.plenara.app.agent.WeeklyInput(
+                    messageTimestamps = dao.messageTimestampsOnce(),
+                    quizAttempts = dao.allQuizAttemptsOnce(),
+                    flashcards = flashcards.value,
+                    concepts = concepts.value,
+                    wrongAnswers = wrongAnswers.value,
+                    evidence = dao.evidenceSince(range.first),
+                    streakDays = growth.value.streakDays,
+                )
+                val stats = withContext(Dispatchers.Default) {
+                    com.plenara.app.agent.WeeklyReports.aggregate(input, now)
+                }
+                var comment: String? = null
+                if (withModelComment) {
+                    comment = runCatching {
+                        oneShotCompletion(
+                            com.plenara.app.agent.WeeklyReports
+                                .modelCommentPrompt(stats),
+                        )
+                    }.getOrNull()?.takeIf { it.isNotBlank() }
+                }
+                val report = com.plenara.app.agent.WeeklyReports
+                    .buildReport(stats, comment)
+                dao.upsertWeeklyReport(report.toEntity(now))
+                _weeklyReport.value = report
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _error.value = "周报生成失败：${e.message ?: "未知错误"}"
+            } finally {
+                _weeklyGenerating.value = false
+            }
+        }
+    }
+
+    fun loadCachedWeeklyReport() {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val range = com.plenara.app.agent.WeeklyReports.reportRange(now)
+            val key = com.plenara.app.agent.WeeklyReports.dateKey(range.first)
+            val entity = dao.weeklyReportForWeek(key)
+                ?: dao.allWeeklyReportsOnce().maxByOrNull { it.createdAt }
+            _weeklyReport.value = entity?.let {
+                com.plenara.app.agent.WeeklyReports.reportFromEntity(it)
+            }
+        }
+    }
+
+    fun saveWeeklyReportToNotes(text: String) {
+        addSource("学习周报", text, "周报")
+        _notice.value = "周报已存入资料库"
+    }
+
+    // ---------- MCP ----------
+
+    private val _mcpTestStates = MutableStateFlow<Map<String, com.plenara.app.ui.McpTestState>>(emptyMap())
+    val mcpTestStates: StateFlow<Map<String, com.plenara.app.ui.McpTestState>> = _mcpTestStates.asStateFlow()
+    private val _mcpToolsByServer = MutableStateFlow<Map<String, List<com.plenara.app.agent.McpToolInfo>>>(emptyMap())
+    val mcpToolsByServer: StateFlow<Map<String, List<com.plenara.app.agent.McpToolInfo>>> = _mcpToolsByServer.asStateFlow()
+    private val _mcpEditingDraft = MutableStateFlow<com.plenara.app.ui.McpServerDraft?>(null)
+    val mcpEditingDraft: StateFlow<com.plenara.app.ui.McpServerDraft?> = _mcpEditingDraft.asStateFlow()
+    private val mcpClients = mutableMapOf<String, com.plenara.app.agent.McpClient>()
+
+    fun mcpServers(): List<com.plenara.app.agent.McpServerConfig> =
+        com.plenara.app.agent.McpServers.parse(prefs.value.mcpServersJson)
+
+    private fun saveMcpServers(list: List<com.plenara.app.agent.McpServerConfig>) {
+        updatePrefs { it.copy(mcpServersJson = com.plenara.app.agent.McpServers.toJson(list)) }
+    }
+
+    private fun dropMcpClient(id: String) {
+        val client = mcpClients.remove(id) ?: return
+        viewModelScope.launch { runCatching { client.close() } }
+    }
+
+    fun setMcpMasterEnabled(enabled: Boolean) {
+        updatePrefs { it.copy(mcpEnabled = enabled) }
+        if (enabled) prewarmMcp()
+    }
+
+    fun prewarmMcp() {
+        if (!prefs.value.mcpEnabled) return
+        mcpServers().filter { it.enabled }.forEach { testMcpServer(it.id, quiet = true) }
+    }
+
+    fun testMcpServer(id: String, quiet: Boolean = false) {
+        val config = mcpServers().firstOrNull { it.id == id } ?: return
+        if (!quiet) {
+            _mcpTestStates.value = _mcpTestStates.value +
+                (id to com.plenara.app.ui.McpTestState.Running)
+        }
+        viewModelScope.launch {
+            val client = com.plenara.app.agent.McpClient(config)
+            val result = client.probe()
+            result.onSuccess { probe ->
+                mcpClients[id] = client
+                _mcpToolsByServer.value = _mcpToolsByServer.value + (id to probe.tools)
+                _mcpTestStates.value = _mcpTestStates.value + (id to
+                    com.plenara.app.ui.McpTestState.Success(
+                        "已连接 · ${probe.serverInfo.name} ${probe.serverInfo.version} · ${probe.tools.size} 个工具",
+                    ))
+            }.onFailure { e ->
+                runCatching { client.close() }
+                if (!quiet) {
+                    _mcpTestStates.value = _mcpTestStates.value +
+                        (id to com.plenara.app.ui.McpTestState.Failure(
+                            e.message ?: "连接失败",
+                        ))
+                }
+            }
+        }
+    }
+
+    fun addMcpServer() {
+        _mcpEditingDraft.value = com.plenara.app.ui.McpServerDraft(id = null)
+    }
+
+    fun editMcpServer(id: String) {
+        val config = mcpServers().firstOrNull { it.id == id } ?: return
+        viewModelScope.launch {
+            val plain = withContext(Dispatchers.IO) {
+                com.plenara.app.agent.McpServers.decryptHeaders(config.headers)
+            }
+            _mcpEditingDraft.value = com.plenara.app.ui.McpServerDraft(
+                id = config.id,
+                name = config.name,
+                url = config.url,
+                headersText = com.plenara.app.agent.McpServers.formatHeaderLines(plain),
+                enabled = config.enabled,
+                allowIntranet = config.allowIntranet,
+            )
+        }
+    }
+
+    fun dismissMcpEditor() {
+        _mcpEditingDraft.value = null
+    }
+
+    fun saveMcpServer(draft: com.plenara.app.ui.McpServerDraft) {
+        viewModelScope.launch {
+            val parsed = com.plenara.app.agent.McpServers
+                .parseHeaderLines(draft.headersText)
+            val plain = parsed.getOrElse {
+                _error.value = "请求头格式有误：${it.message}"
+                return@launch
+            }
+            val headers = withContext(Dispatchers.IO) {
+                com.plenara.app.agent.McpServers.encryptHeaders(plain)
+            }
+            val existing = mcpServers()
+            val id = draft.id ?: com.plenara.app.agent.McpServers.newId()
+            val old = existing.firstOrNull { it.id == id }
+            val config = com.plenara.app.agent.McpServerConfig(
+                id = id,
+                name = draft.name.trim().ifBlank { "MCP 服务器" },
+                url = draft.url.trim(),
+                headers = headers,
+                enabled = draft.enabled,
+                allowIntranet = draft.allowIntranet,
+                disabledTools = old?.disabledTools ?: emptySet(),
+            )
+            saveMcpServers(
+                if (old == null) existing + config
+                else existing.map { if (it.id == id) config else it },
+            )
+            dropMcpClient(id)
+            _mcpEditingDraft.value = null
+            _notice.value = "MCP 服务器已保存"
+            if (config.enabled && prefs.value.mcpEnabled) {
+                testMcpServer(id, quiet = true)
+            }
+        }
+    }
+
+    fun deleteMcpServer(id: String) {
+        saveMcpServers(mcpServers().filterNot { it.id == id })
+        dropMcpClient(id)
+        _mcpToolsByServer.value = _mcpToolsByServer.value - id
+        _mcpTestStates.value = _mcpTestStates.value - id
+    }
+
+    fun setMcpServerEnabled(id: String, enabled: Boolean) {
+        saveMcpServers(mcpServers().map {
+            if (it.id == id) it.copy(enabled = enabled) else it
+        })
+        if (!enabled) dropMcpClient(id)
+        else if (prefs.value.mcpEnabled) testMcpServer(id, quiet = true)
+    }
+
+    fun setMcpToolEnabled(serverId: String, toolName: String, enabled: Boolean) {
+        saveMcpServers(mcpServers().map { config ->
+            if (config.id != serverId) {
+                config
+            } else {
+                config.copy(
+                    disabledTools = if (enabled) {
+                        config.disabledTools - toolName
+                    } else {
+                        config.disabledTools + toolName
+                    },
+                )
+            }
+        })
+    }
+
+    private fun mcpToolSchemas(currentPrefs: AppPreferences): List<JSONObject> =
+        if (!currentPrefs.mcpEnabled) {
+            emptyList()
+        } else {
+            com.plenara.app.agent.McpServers.parse(currentPrefs.mcpServersJson)
+                .filter { it.enabled }
+                .flatMap { config ->
+                    com.plenara.app.agent.McpServers.schemasFor(
+                        config, _mcpToolsByServer.value[config.id].orEmpty(),
+                    )
+                }
+        }
+
+    private suspend fun toolMcp(
+        call: ToolCallData,
+        currentPrefs: AppPreferences,
+    ): String {
+        if (!currentPrefs.mcpEnabled) return "工具执行失败：用户未开启 MCP。"
+        val servers = com.plenara.app.agent.McpServers
+            .parse(currentPrefs.mcpServersJson).filter { it.enabled }
+        for (config in servers) {
+            val tools = _mcpToolsByServer.value[config.id].orEmpty()
+            val tool = tools.firstOrNull {
+                com.plenara.app.agent.McpServers.toolName(config, it.name) == call.name &&
+                    com.plenara.app.agent.McpServers.isToolEnabled(config, it.name)
+            } ?: continue
+            val client = mcpClients[config.id]
+                ?: com.plenara.app.agent.McpClient(config)
+                    .also { mcpClients[config.id] = it }
+            return client.callTool(tool.name, toolArgs(call))
+                .getOrElse { "工具执行失败：${it.message ?: "MCP 调用失败"}" }
+        }
+        return "工具执行失败：MCP 工具不存在或服务器未连接（先在设置里测试连接）。"
+    }
+
+    // ---------- 应用内更新 ----------
+
+    private val _updateState = MutableStateFlow<com.plenara.app.ui.UpdateUiState>(
+        com.plenara.app.ui.UpdateUiState.Idle,
+    )
+    val updateState: StateFlow<com.plenara.app.ui.UpdateUiState> = _updateState.asStateFlow()
+    private var downloadedApkFile: File? = null
+    private var updateDownloadJob: Job? = null
+
+    fun checkUpdate(manual: Boolean) {
+        if (_updateState.value is com.plenara.app.ui.UpdateUiState.Checking ||
+            _updateState.value is com.plenara.app.ui.UpdateUiState.Downloading
+        ) {
+            return
+        }
+        _updateState.value = com.plenara.app.ui.UpdateUiState.Checking
+        viewModelScope.launch {
+            val context = getApplication<Application>()
+            val current = com.plenara.app.net.UpdateChecker.currentVersionName(context)
+            val result = com.plenara.app.net.UpdateChecker.check(current)
+            updatePrefs {
+                it.copy(lastUpdateCheckAt = System.currentTimeMillis())
+            }
+            result.onSuccess { info ->
+                _updateState.value = if (info.hasUpdate) {
+                    com.plenara.app.ui.UpdateUiState.Available(info)
+                } else {
+                    com.plenara.app.ui.UpdateUiState.UpToDate(info.versionName)
+                }
+            }.onFailure { e ->
+                _updateState.value = if (manual) {
+                    com.plenara.app.ui.UpdateUiState.Failed(
+                        e.message ?: "检查更新失败",
+                    )
+                } else {
+                    com.plenara.app.ui.UpdateUiState.Idle
+                }
+            }
+        }
+    }
+
+    fun maybeAutoCheckUpdate() {
+        val p = prefs.value
+        if (!p.updateCheckEnabled) return
+        val now = System.currentTimeMillis()
+        if (now - p.lastUpdateCheckAt < 24L * 60 * 60 * 1000) return
+        checkUpdate(manual = false)
+    }
+
+    fun downloadAndInstallUpdate() {
+        val info = when (val state = _updateState.value) {
+            is com.plenara.app.ui.UpdateUiState.Available -> state.info
+            is com.plenara.app.ui.UpdateUiState.Failed -> state.info
+            else -> null
+        } ?: return
+        if (updateDownloadJob?.isActive == true) return
+        _updateState.value = com.plenara.app.ui.UpdateUiState.Downloading(
+            info, 0L, info.apkSizeBytes,
+        )
+        updateDownloadJob = viewModelScope.launch {
+            val context = getApplication<Application>()
+            val result = com.plenara.app.net.UpdateChecker.downloadApk(
+                context, info,
+            ) { downloaded, total ->
+                _updateState.value = com.plenara.app.ui.UpdateUiState.Downloading(
+                    info, downloaded, total,
+                )
+            }
+            result.onSuccess { file ->
+                downloadedApkFile = file
+                _updateState.value = com.plenara.app.ui.UpdateUiState.Downloaded(info)
+                installDownloadedUpdate()
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
+                _updateState.value = com.plenara.app.ui.UpdateUiState.Failed(
+                    e.message ?: "下载失败", info,
+                )
+            }
+        }
+    }
+
+    fun installDownloadedUpdate() {
+        val file = downloadedApkFile ?: return
+        val context = getApplication<Application>()
+        com.plenara.app.net.UpdateChecker.installApk(context, file)
+            .onFailure {
+                _notice.value = "无法调起安装器，可用浏览器直链下载"
+            }
+    }
+
+    fun dismissUpdate() {
+        val state = _updateState.value
+        if (state is com.plenara.app.ui.UpdateUiState.Available) {
+            _updateState.value = com.plenara.app.ui.UpdateUiState.Idle
         }
     }
 
