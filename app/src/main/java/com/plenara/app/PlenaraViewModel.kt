@@ -53,14 +53,17 @@ import com.plenara.app.net.SearchClient
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -109,7 +112,8 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 },
             )
         }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, ProviderSettings(apiKey = ""))
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ProviderSettings(apiKey = ""))
 
     val sessions: StateFlow<List<SessionEntity>> = dao.observeSessions().stateIn(
         viewModelScope, SharingStarted.Eagerly, emptyList(),
@@ -118,10 +122,10 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope, SharingStarted.Eagerly, emptyList(),
     )
     val flashcards: StateFlow<List<FlashcardEntity>> = dao.observeFlashcards().stateIn(
-        viewModelScope, SharingStarted.Eagerly, emptyList(),
+        viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList(),
     )
     val messageTimestamps: StateFlow<List<Long>> = dao.observeMessageTimestamps().stateIn(
-        viewModelScope, SharingStarted.Eagerly, emptyList(),
+        viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList(),
     )
     val sources: StateFlow<List<SourceEntity>> = dao.observeSources().stateIn(
         viewModelScope, SharingStarted.Eagerly, emptyList(),
@@ -133,15 +137,17 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope, SharingStarted.Eagerly, emptyList(),
     )
     val goalTasks: StateFlow<List<GoalTaskEntity>> = dao.observeGoalTasks().stateIn(
-        viewModelScope, SharingStarted.Eagerly, emptyList(),
+        viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList(),
     )
     val growth: StateFlow<GrowthEntity> = dao.observeGrowth()
         .map { it ?: GrowthEntity() }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, GrowthEntity())
+        .stateIn(
+            viewModelScope, SharingStarted.WhileSubscribed(5_000), GrowthEntity(),
+        )
 
     /** v5: per-reply token usage for 今日 / 我的 stats. */
     val usageRows: StateFlow<List<UsageRow>> = dao.observeUsageRows().stateIn(
-        viewModelScope, SharingStarted.Eagerly, emptyList(),
+        viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList(),
     )
 
     private val _currentSessionId = MutableStateFlow<Long?>(null)
@@ -160,11 +166,14 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 }.getOrDefault(emptySet())
             }
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     val quizAttempts: StateFlow<Map<Long, QuizAttemptEntity>> = dao.observeQuizAttempts()
         .map { list -> list.associateBy { it.messageId } }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+        .stateIn(
+            viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap(),
+        )
 
     private val _streamingText = MutableStateFlow("")
     val streamingText: StateFlow<String> = _streamingText.asStateFlow()
@@ -228,6 +237,112 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     private val _streamingToolNames = MutableStateFlow<List<String>>(emptyList())
     val streamingToolNames: StateFlow<List<String>> =
         _streamingToolNames.asStateFlow()
+
+    /**
+     * v0.7.0 PERF: streaming UI batching. Token/reasoning deltas arrive on a
+     * background thread per fragment; publishing every fragment recomposes
+     * the bubble (and re-parses Markdown) far faster than the display can
+     * show. Deltas accumulate in full here and are published to the
+     * StateFlows at most once per [STREAM_PUBLISH_INTERVAL_MS]; the first
+     * fragment of a reply publishes immediately. [flushNow] is called on
+     * round/tool boundaries, completion, error and stop, and
+     * [snapshot] always returns the complete accumulated text, so no tail
+     * is ever lost to conflation.
+     */
+    private inner class StreamBatcher {
+        private val lock = Any()
+        private val text = StringBuilder()
+        private val reasoning = StringBuilder()
+        private var lastPublishNanos = 0L
+        private var flushJob: Job? = null
+        private var generation = 0
+
+        fun appendText(delta: String) {
+            synchronized(lock) {
+                text.append(delta)
+                maybePublishLocked()
+            }
+        }
+
+        fun appendReasoning(delta: String) {
+            synchronized(lock) {
+                reasoning.append(delta)
+                maybePublishLocked()
+            }
+        }
+
+        /** Publishes the complete accumulated text/reasoning immediately. */
+        fun flushNow() {
+            synchronized(lock) {
+                flushJob?.cancel()
+                flushJob = null
+                publishLocked(System.nanoTime())
+            }
+        }
+
+        /** Clears both streams and publishes the empty state immediately. */
+        fun reset() {
+            synchronized(lock) {
+                generation++
+                flushJob?.cancel()
+                flushJob = null
+                text.setLength(0)
+                reasoning.setLength(0)
+                lastPublishNanos = 0L
+                _streamingText.value = ""
+                _streamingReasoning.value = ""
+            }
+        }
+
+        /** Replaces the text stream (placeholder / final / clear) at once. */
+        fun setText(value: String) {
+            synchronized(lock) {
+                generation++
+                flushJob?.cancel()
+                flushJob = null
+                text.setLength(0)
+                text.append(value)
+                lastPublishNanos = System.nanoTime()
+                _streamingText.value = value
+                _streamingReasoning.value = reasoning.toString()
+            }
+        }
+
+        /** Complete accumulated (text, reasoning), published or not. */
+        fun snapshot(): Pair<String, String> = synchronized(lock) {
+            text.toString() to reasoning.toString()
+        }
+
+        private fun maybePublishLocked() {
+            val now = System.nanoTime()
+            val elapsedMs = (now - lastPublishNanos) / 1_000_000L
+            if (lastPublishNanos == 0L ||
+                elapsedMs >= STREAM_PUBLISH_INTERVAL_MS
+            ) {
+                publishLocked(now)
+            } else if (flushJob?.isActive != true) {
+                val scheduledGeneration = generation
+                val waitMs = STREAM_PUBLISH_INTERVAL_MS - elapsedMs
+                flushJob = viewModelScope.launch {
+                    delay(waitMs)
+                    synchronized(lock) {
+                        if (scheduledGeneration == generation) {
+                            flushJob = null
+                            publishLocked(System.nanoTime())
+                        }
+                    }
+                }
+            }
+        }
+
+        private fun publishLocked(nowNanos: Long) {
+            lastPublishNanos = nowNanos
+            _streamingText.value = text.toString()
+            _streamingReasoning.value = reasoning.toString()
+        }
+    }
+
+    private val streamBatcher = StreamBatcher()
 
     /** v0.6: a conversation summary is being generated. */
     private val _summarizing = MutableStateFlow(false)
@@ -429,6 +544,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
 
     fun stopGeneration() {
         stopRequested = true
+        streamBatcher.flushNow()
         chatClient.cancelCurrent()
         generationJob?.cancel()
     }
@@ -773,8 +889,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     ) {
         stopRequested = false
         _isStreaming.value = true
-        _streamingText.value = ""
-        _streamingReasoning.value = ""
+        streamBatcher.reset()
         _streamingSpeakerName.value = null
         _streamingToolNames.value = emptyList()
         var currentSpeaker: TutorProfile? = null
@@ -836,7 +951,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                     currentSpeaker = tutor
                     _streamingSpeakerName.value = "${tutor.name}（${tutor.role}）"
                     _streamingSpeakerColor.value = tutor.colorArgb
-                    _streamingText.value = ""
+                    streamBatcher.setText("")
                     val history = dao.messagesOnce(sessionId)
                     if (!gated) {
                         gateNotices(sessionId, config, history)
@@ -894,8 +1009,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             }
         } finally {
             _isStreaming.value = false
-            _streamingText.value = ""
-            _streamingReasoning.value = ""
+            streamBatcher.reset()
             _streamingSpeakerName.value = null
             _streamingSpeakerColor.value = 0
             _streamingModelName.value = null
@@ -903,12 +1017,21 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /** Snapshot of the in-flight reply for partial persistence. */
-    private fun partialResult(): CompletionResult = CompletionResult(
-        text = _streamingText.value,
-        reasoning = _streamingReasoning.value,
-        model = _streamingModelName.value.orEmpty(),
-    )
+    /**
+     * Snapshot of the in-flight reply for partial persistence. Reads the
+     * batcher's complete accumulated text (not the conflated StateFlow),
+     * so stopping/erroring mid-interval never loses the tail, and
+     * publishes it immediately for the UI.
+     */
+    private fun partialResult(): CompletionResult {
+        streamBatcher.flushNow()
+        val (text, reasoning) = streamBatcher.snapshot()
+        return CompletionResult(
+            text = text,
+            reasoning = reasoning,
+            model = _streamingModelName.value.orEmpty(),
+        )
+    }
 
     /**
      * Capability backstop notices for the last user message: image /
@@ -937,18 +1060,21 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             config.videoEnabled
         }
         val label = if (attKind == "audio") "音频解析" else "视频解析"
-        val file = File(attPath)
+        val fileState = withContext(Dispatchers.IO) {
+            val file = File(attPath)
+            file.exists() to file.length()
+        }
         when {
             !enabled -> insertSystemNotice(
                 sessionId,
                 "当前配置未启用$label，本轮只把附件文件名发给模型。" +
                     "可在「我的 → 模型配置」中开启。",
             )
-            !file.exists() -> insertSystemNotice(
+            !fileState.first -> insertSystemNotice(
                 sessionId,
                 "附件文件找不到了，本轮只发送文件名说明。",
             )
-            file.length() > MAX_MEDIA_BYTES -> insertSystemNotice(
+            fileState.second > MAX_MEDIA_BYTES -> insertSystemNotice(
                 sessionId,
                 "附件超过 10MB，无法发送给模型，本轮只发送文件名说明。",
             )
@@ -982,8 +1108,11 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     ): String {
         val selected = sources.value.filter { it.id in _selectedSourceIds.value }
         if (selected.isEmpty()) return ""
-        val excerpts = SourceRetrieval.retrieve(selected, userText)
-        return SourceRetrieval.contextSection(excerpts)
+        // v0.7.0: chunking + retrieval scoring over full source texts off main.
+        return withContext(Dispatchers.Default) {
+            val excerpts = SourceRetrieval.retrieve(selected, userText)
+            SourceRetrieval.contextSection(excerpts)
+        }
     }
 
     private suspend fun buildWebContext(
@@ -1331,8 +1460,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         forcePro: Boolean,
         sessionId: Long,
     ): CompletionResult {
-        _streamingText.value = ""
-        _streamingReasoning.value = ""
+        streamBatcher.reset()
         _streamingToolNames.value = emptyList()
         _streamingStartedAt.value = System.currentTimeMillis()
         val models = orderedModels(config, currentPrefs, forcePro)
@@ -1343,7 +1471,8 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         var toolMode = effectiveToolMode(config)
-        var turns = turnsFor(toolMode)
+        // v0.7.0: turn building (file read + Base64 + prompt assembly) off main.
+        var turns = withContext(Dispatchers.Default) { turnsFor(toolMode) }
         var lastError: ChatException? = null
         for (model in models) {
             _streamingModelName.value = model
@@ -1378,9 +1507,8 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                             "该服务商拒绝了原生工具调用，已自动回退到内置块解析机制。",
                         )
                         _streamingToolNames.value = emptyList()
-                        _streamingText.value = ""
-                        _streamingReasoning.value = ""
-                        turns = turnsFor(false)
+                        streamBatcher.reset()
+                        turns = withContext(Dispatchers.Default) { turnsFor(false) }
                         val retryState = AttemptState()
                         try {
                             val result = attemptCompletion(
@@ -1464,24 +1592,33 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                     null
                 },
             )
-            val result = chatClient.streamCompletion(
-                settings = settings,
-                turns = currentTurns,
-                params = params,
-                options = options,
-                onReasoning = { delta ->
+            val result = try {
+                chatClient.streamCompletion(
+                    settings = settings,
+                    turns = currentTurns,
+                    params = params,
+                    options = options,
+                    onReasoning = { delta ->
+                        if (delta.isNotEmpty()) {
+                            state.anyReceived = true
+                            streamBatcher.appendReasoning(delta)
+                        }
+                    },
+                ) { delta ->
                     if (delta.isNotEmpty()) {
+                        state.textReceived = true
                         state.anyReceived = true
-                        _streamingReasoning.value += delta
+                        streamBatcher.appendText(delta)
                     }
-                },
-            ) { delta ->
-                if (delta.isNotEmpty()) {
-                    state.textReceived = true
-                    state.anyReceived = true
-                    _streamingText.value += delta
                 }
+            } catch (e: Exception) {
+                // Error/stop: publish the complete tail immediately.
+                streamBatcher.flushNow()
+                throw e
             }
+            // Round finished (final answer or tool calls next): publish the
+            // complete text before tool chips / persistence proceed.
+            streamBatcher.flushNow()
             textAll.append(result.text)
             reasoningAll.append(result.reasoning)
             usage = sumUsage(usage, result.usage)
@@ -1575,11 +1712,13 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         val key = keyChoices(config).firstOrNull() ?: return false
         _streamingModelName.value = model
         _streamingStartedAt.value = System.currentTimeMillis()
-        _streamingText.value = SEARCH_PLACEHOLDER
+        streamBatcher.setText(SEARCH_PLACEHOLDER)
         val history = dao.messagesOnce(sessionId)
-        val input = buildSearchInput(
-            config, currentPrefs, session, history, userText, sourcesContext,
-        )
+        val input = withContext(Dispatchers.Default) {
+            buildSearchInput(
+                config, currentPrefs, session, history, userText, sourcesContext,
+            )
+        }
         return try {
             val result = chatClient.responsesSearch(
                 ProviderSettings(
@@ -1600,7 +1739,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             }.trim()
-            _streamingText.value = text
+            streamBatcher.setText(text)
             persistAssistantReply(
                 sessionId,
                 CompletionResult(
@@ -1617,7 +1756,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 config.id, key.entryId,
                 if (e.httpCode > 0) "HTTP ${e.httpCode}" else "失败",
             )
-            _streamingText.value = ""
+            streamBatcher.setText("")
             insertSystemNotice(
                 sessionId,
                 "DeepSeek 网络搜索失败（${e.message}），本轮已降级为普通生成。",
@@ -1730,7 +1869,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         force: Boolean,
         fromScratch: Boolean,
         notify: Boolean,
-    ): Boolean {
+    ): Boolean = withContext(Dispatchers.Default) {
         val messages = dao.messagesOnce(session.id)
         val upTo = if (fromScratch) 0L else session.summaryUpToMessageId
         val unsummarized = messages.filter { it.id > upTo }
@@ -1740,7 +1879,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 (settings.thresholdTokens > 0 &&
                     unsummarized.sumOf { estimateTokens(it.content) } >
                     settings.thresholdTokens)
-            if (!triggered) return false
+            if (!triggered) return@withContext false
         }
         val chunk = unsummarized.dropLast(
             config.summary.keepRecent.coerceAtLeast(0),
@@ -1750,7 +1889,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 _notice.value = "没有可总结的旧对话（最近 " +
                     "${config.summary.keepRecent} 条会保留原文）。"
             }
-            return false
+            return@withContext false
         }
         val summaryConfig = config.summary.summaryConfigId
             .takeIf { it.isNotBlank() }
@@ -1761,11 +1900,11 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 session.id,
                 "自动总结跳过：总结用的模型配置还没有填 API Key。",
             )
-            return false
+            return@withContext false
         }
         val model = summaryConfig.modelList().firstOrNull()
             ?: summaryConfig.model.trim()
-        val key = keyChoices(summaryConfig).firstOrNull() ?: return false
+        val key = keyChoices(summaryConfig).firstOrNull() ?: return@withContext false
         val existing = if (fromScratch) "" else session.summary.orEmpty()
         val transcript = chunk
             .filter { it.speakerName != "系统" }
@@ -1819,11 +1958,11 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                     session.id,
                     "总结生成了空内容，本轮继续使用完整上下文。",
                 )
-                return false
+                return@withContext false
             }
             dao.updateSessionSummary(session.id, summary, chunk.last().id)
             if (notify) _notice.value = "对话总结已更新"
-            return true
+            return@withContext true
         } catch (e: ChatException) {
             recordKeyStats(
                 summaryConfig.id, key.entryId,
@@ -1833,7 +1972,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 session.id,
                 "自动总结失败（${e.message}），本轮继续使用完整上下文。",
             )
-            return false
+            return@withContext false
         } finally {
             _summarizing.value = false
         }
@@ -1886,26 +2025,39 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         )
         dao.touchSession(sessionId, now)
 
+        // v0.7.0: regex block extraction + JSON block parsing off main;
+        // the DAO writes below stay sequential and unchanged.
+        val parsedCards = withContext(Dispatchers.Default) {
+            extractBlocks(reply, "plenara-cards")
+                .flatMap { body -> BlockParser.parseCards(body) }
+        }
+        val parsedTasks = withContext(Dispatchers.Default) {
+            extractBlocks(reply, "plenara-tasks")
+                .mapNotNull { body -> BlockParser.parseTasks(body) }
+        }
+        val memoryUpdates = if (currentPrefs.memoryEnabled) {
+            withContext(Dispatchers.Default) { MemoryParser.parse(reply) }
+        } else {
+            emptyList()
+        }
+
         // Flashcards the model generated become review cards.
-        for (body in extractBlocks(reply, "plenara-cards")) {
-            for (card in BlockParser.parseCards(body)) {
-                if (dao.cardByFront(card.front) == null) {
-                    dao.insertCard(
-                        FlashcardEntity(
-                            front = card.front,
-                            back = card.back,
-                            concept = card.concept,
-                            createdAt = now,
-                            nextReviewAt = now,
-                        ),
-                    )
-                }
+        for (card in parsedCards) {
+            if (dao.cardByFront(card.front) == null) {
+                dao.insertCard(
+                    FlashcardEntity(
+                        front = card.front,
+                        back = card.back,
+                        concept = card.concept,
+                        createdAt = now,
+                        nextReviewAt = now,
+                    ),
+                )
             }
         }
 
         // Goal tasks the model scheduled become dated 今日 tasks.
-        for (body in extractBlocks(reply, "plenara-tasks")) {
-            val parsed = BlockParser.parseTasks(body) ?: continue
+        for (parsed in parsedTasks) {
             val goal = goals.value.firstOrNull {
                 !it.archived && parsed.goal.isNotBlank() &&
                     (it.title.contains(parsed.goal) || parsed.goal.contains(it.title))
@@ -1933,7 +2085,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         }
 
         if (!currentPrefs.memoryEnabled) return
-        for (update in MemoryParser.parse(reply)) {
+        for (update in memoryUpdates) {
             val existing = dao.conceptByName(update.name)
             val mergedRelations = (
                 parseStringList(existing?.relationsJson) + update.relations
@@ -2166,12 +2318,13 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     // ---------- Sources （资料库） ----------
 
     fun addSource(title: String, content: String, origin: String) {
-        val trimmedContent = content.trim()
-        if (trimmedContent.isEmpty()) {
-            _error.value = "资料内容是空的"
-            return
-        }
-        viewModelScope.launch {
+        // v0.7.0: trimming/capping large pasted texts off the main thread.
+        viewModelScope.launch(Dispatchers.Default) {
+            val trimmedContent = content.trim()
+            if (trimmedContent.isEmpty()) {
+                _error.value = "资料内容是空的"
+                return@launch
+            }
             val now = System.currentTimeMillis()
             dao.insertSource(
                 SourceEntity(
@@ -2189,14 +2342,17 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
 
     /** Saves the current session transcript as a source document. */
     fun saveSessionAsSource() {
-        val markdown = currentSessionMarkdown()
-        if (markdown.isNullOrBlank()) {
-            _notice.value = "当前会话还没有内容"
-            return
+        viewModelScope.launch(Dispatchers.Default) {
+            val markdown = currentSessionMarkdown()
+            if (markdown.isNullOrBlank()) {
+                _notice.value = "当前会话还没有内容"
+                return@launch
+            }
+            val title = sessions.value
+                .firstOrNull { it.id == _currentSessionId.value }
+                ?.title ?: "学习会话"
+            addSource(title, markdown, "会话")
         }
-        val title = sessions.value.firstOrNull { it.id == _currentSessionId.value }
-            ?.title ?: "学习会话"
-        addSource(title, markdown, "会话")
     }
 
     fun deleteSource(source: SourceEntity) {
@@ -2446,22 +2602,26 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 current.profiles
             }
-            val root = JSONObject().apply {
-                put("plenaraConfigsVersion", 1)
-                put(
-                    "configs",
-                    JSONArray().apply {
-                        selected.forEach { profile ->
-                            put(
-                                profile.toConfigJson(includeKeys) { encrypted ->
-                                    decryptKey(encrypted)
-                                },
-                            )
-                        }
-                    },
-                )
+            // v0.7.0: JSON assembly + key decryption off main; onResult
+            // (Compose state / share intent) still runs on main.
+            val exported = withContext(Dispatchers.Default) {
+                JSONObject().apply {
+                    put("plenaraConfigsVersion", 1)
+                    put(
+                        "configs",
+                        JSONArray().apply {
+                            selected.forEach { profile ->
+                                put(
+                                    profile.toConfigJson(includeKeys) { encrypted ->
+                                        decryptKey(encrypted)
+                                    },
+                                )
+                            }
+                        },
+                    )
+                }.toString(2)
             }
-            onResult(root.toString(2))
+            onResult(exported)
         }
     }
 
@@ -2472,7 +2632,10 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
      */
     fun importConfigs(json: String, onResult: (String) -> Unit) {
         viewModelScope.launch {
-            val objects = runCatching {
+            // v0.7.0: JSON parsing + key encryption off main; the result
+            // callback below still runs on main.
+            val objects = withContext(Dispatchers.Default) {
+                runCatching {
                 val trimmed = json.trim()
                 when {
                     trimmed.startsWith("[") -> {
@@ -2491,14 +2654,17 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                         }
                     }
                 }
-            }.getOrNull()
+                }.getOrNull()
+            }
             if (objects.isNullOrEmpty()) {
                 onResult("导入失败：没有找到可导入的模型配置。")
                 return@launch
             }
-            val parsed = objects.mapNotNull { obj ->
-                providerProfileFromConfigJson(obj) { plain ->
-                    KeystoreCrypto.encrypt(plain)
+            val parsed = withContext(Dispatchers.Default) {
+                objects.mapNotNull { obj ->
+                    providerProfileFromConfigJson(obj) { plain ->
+                        KeystoreCrypto.encrypt(plain)
+                    }
                 }
             }
             if (parsed.isEmpty()) {
@@ -2715,7 +2881,10 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
 
     fun exportJson(onResult: (String) -> Unit) {
         viewModelScope.launch {
-            val root = JSONObject().apply {
+            // v0.7.0: full-database JSON assembly + pretty-printing off
+            // main; onResult (file write) still runs on main as before.
+            val exported = withContext(Dispatchers.Default) {
+                JSONObject().apply {
                 put("app", "PLENARA")
                 put("version", 5)
                 put("exportedAt", System.currentTimeMillis())
@@ -2858,14 +3027,15 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                     },
                     searchEncryptedKey = "",
                 )
-                put("prefs", JSONObject(safePrefs.toJson()))
+                    put("prefs", JSONObject(safePrefs.toJson()))
+                }.toString(2)
             }
-            onResult(root.toString(2))
+            onResult(exported)
         }
     }
 
     fun importJson(json: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.Default) {
             try {
                 val root = JSONObject(json)
                 dao.deleteAllQuizAttempts()
@@ -3100,6 +3270,9 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
 
     companion object {
         private const val DAY_MS = 24L * 60 * 60 * 1000
+
+        /** v0.7.0: max streaming StateFlow publish rate (~25 fps). */
+        private const val STREAM_PUBLISH_INTERVAL_MS = 40L
 
         /** Audio/video attachment cap for model payloads (10MB). */
         private const val MAX_MEDIA_BYTES = 10L * 1024 * 1024
