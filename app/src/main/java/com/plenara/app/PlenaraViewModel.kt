@@ -1,10 +1,16 @@
 package com.plenara.app
 
 import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.plenara.app.agent.BackupCrypto
 import com.plenara.app.agent.BlockParser
+import com.plenara.app.agent.DataPolicy
 import com.plenara.app.agent.DeepSeek
 import com.plenara.app.agent.Fsrs
 import com.plenara.app.agent.Growth
@@ -14,6 +20,8 @@ import com.plenara.app.agent.LearningTools
 import com.plenara.app.agent.MemoryParser
 import com.plenara.app.agent.QuizData
 import com.plenara.app.agent.SourceRetrieval
+import com.plenara.app.agent.StorageCategory
+import com.plenara.app.agent.StorageScanner
 import com.plenara.app.agent.CustomTools
 import com.plenara.app.agent.FileIngest
 import com.plenara.app.agent.ReminderScheduler
@@ -31,6 +39,7 @@ import com.plenara.app.data.ReminderEntity
 import com.plenara.app.data.SourceEmbeddingEntity
 import com.plenara.app.data.MessageEntity
 import com.plenara.app.data.PlanStateEntity
+import com.plenara.app.data.PinLock
 import com.plenara.app.data.PlenaraDatabase
 import com.plenara.app.data.ProviderProfile
 import com.plenara.app.data.ProviderSettings
@@ -62,9 +71,13 @@ import com.plenara.app.net.ModelParams
 import com.plenara.app.net.RequestOptions
 import com.plenara.app.net.ToolCallData
 import com.plenara.app.net.UsageInfo
+import com.plenara.app.net.WebDavClient
 import com.plenara.app.net.WebFetcher
 import com.plenara.app.net.SearchClient
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -81,12 +94,14 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.ceil
@@ -126,6 +141,29 @@ data class AgentPlanStep(val title: String, val status: String)
 data class ContextSnapshot(
     val text: String,
     val capturedAt: Long,
+)
+
+/** v0.11.1: one local (SAF) or remote backup, shown in backup history. */
+data class BackupRecord(
+    val uri: String,
+    val name: String,
+    val createdAt: Long,
+    val sizeBytes: Long,
+    val encrypted: Boolean,
+    val remote: Boolean = false,
+)
+
+/** v0.11.1: storage page state (file categories + live row counts). */
+data class StorageUiState(
+    val categories: List<StorageCategory> = emptyList(),
+    val liveSessions: Int = 0,
+    val messages: Int = 0,
+    val liveSources: Int = 0,
+    val liveCards: Int = 0,
+    val liveWrong: Int = 0,
+    val concepts: Int = 0,
+    val trashCount: Int = 0,
+    val loading: Boolean = false,
 )
 
 class PlenaraViewModel(application: Application) : AndroidViewModel(application) {
@@ -335,6 +373,74 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList(),
         )
 
+    // ---- v0.11.1: trash / backup / WebDAV / storage / app lock ----
+
+    val trashSessions: StateFlow<List<SessionEntity>> =
+        dao.observeTrashSessions().stateIn(
+            viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList(),
+        )
+    val trashSources: StateFlow<List<SourceEntity>> =
+        dao.observeTrashSources().stateIn(
+            viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList(),
+        )
+    val trashWrong: StateFlow<List<WrongAnswerEntity>> =
+        dao.observeTrashWrong().stateIn(
+            viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList(),
+        )
+    val trashCards: StateFlow<List<FlashcardEntity>> =
+        dao.observeTrashCards().stateIn(
+            viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList(),
+        )
+
+    /** Past backups, newest first, parsed from prefs.backupHistoryJson. */
+    val backupHistory: StateFlow<List<BackupRecord>> = prefs
+        .map { parseBackupHistory(it.backupHistoryJson) }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** True when a backup password is stored (Keystore-encrypted). */
+    val backupPasswordSet: StateFlow<Boolean> = prefs
+        .map { it.backupEncryptedPassword.isNotBlank() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    private val _dataBusy = MutableStateFlow(false)
+    val dataBusy: StateFlow<Boolean> = _dataBusy.asStateFlow()
+
+    private val _dataStatus = MutableStateFlow<String?>(null)
+    val dataStatus: StateFlow<String?> = _dataStatus.asStateFlow()
+
+    private val _storageState = MutableStateFlow(StorageUiState())
+    val storageState: StateFlow<StorageUiState> = _storageState.asStateFlow()
+
+    private val _webdavBusy = MutableStateFlow(false)
+    val webdavBusy: StateFlow<Boolean> = _webdavBusy.asStateFlow()
+
+    private val _webdavStatus = MutableStateFlow<String?>(null)
+    val webdavStatus: StateFlow<String?> = _webdavStatus.asStateFlow()
+
+    /** Remote mtime awaiting overwrite confirmation; 0 = no conflict. */
+    private val _webdavConflictAt = MutableStateFlow(0L)
+    val webdavConflictAt: StateFlow<Long> = _webdavConflictAt.asStateFlow()
+
+    private val _appLocked = MutableStateFlow(false)
+    val appLocked: StateFlow<Boolean> = _appLocked.asStateFlow()
+
+    /**
+     * False until the first stored prefs decide the initial lock
+     * state; UI gates its first frame on this to avoid showing
+     * unlocked content before a locked install is known.
+     */
+    private val _appLockReady = MutableStateFlow(false)
+    val appLockReady: StateFlow<Boolean> = _appLockReady.asStateFlow()
+
+    /** Serializes backup / restore / clear-all against each other. */
+    private val dataMutex = Mutex()
+    private var draftJob: Job? = null
+    private var draftSessionId: Long? = null
+    private var draftText: String = ""
+    private var backgroundedAt: Long = 0L
+    private var pendingWebdavRestoreName: String? = null
+
     init {
         // Re-arm one-time reminders (boot / process death recovery).
         viewModelScope.launch {
@@ -369,6 +475,32 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
                 delay(60_000)
+            }
+        }
+        // v0.11.1: initial app-lock decision, startup maintenance and
+        // due auto backup. Prefs are async, so the lock state is only
+        // decided after the first stored value (appLockReady gates UI).
+        viewModelScope.launch {
+            val first = runCatching { settingsStore.currentPrefs() }
+                .getOrNull()
+            if (first != null && first.appLockEnabled &&
+                first.appLockPinHash.isNotBlank()
+            ) {
+                _appLocked.value = true
+            }
+            _appLockReady.value = true
+            if (first == null) return@launch
+            val summary = runCatching {
+                DataPolicy.runStartupMaintenance(
+                    getApplication(), dao, settingsStore.currentPrefs(),
+                )
+            }.getOrDefault("")
+            val backupMessage = runCatching { maybeAutoBackup() }
+                .getOrNull()
+            val messages = listOf(summary, backupMessage.orEmpty())
+                .filter { it.isNotBlank() }
+            if (messages.isNotEmpty()) {
+                _notice.value = messages.joinToString("；")
             }
         }
     }
@@ -550,9 +682,9 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         viewModelScope.launch {
-            dao.deleteSession(sessionId)
+            dao.softDeleteSession(sessionId, System.currentTimeMillis())
             if (_currentSessionId.value == sessionId) _currentSessionId.value = null
-            _notice.value = "会话已删除"
+            _notice.value = "已移入回收站，可恢复"
         }
     }
 
@@ -669,6 +801,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                     sourceIdsJson = JSONArray(_selectedSourceIds.value.sorted()).toString(),
                     webSearch = _webSearchOn.value,
                     configId = _selectedConfigId.value,
+                    autoDeleteDays = currentPrefs.autoDeleteDefaultDays,
                 ),
             ).also { _currentSessionId.value = it }
 
@@ -684,6 +817,9 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 ),
             )
             dao.touchSession(sessionId, now)
+            // Sent successfully (new or existing session): the stored
+            // composer draft for this session is now obsolete.
+            clearDraft(sessionId)
             awardXp(2)
 
             runGeneration(sessionId, config, currentPrefs, trimmed, imagePath)
@@ -4140,7 +4276,7 @@ body.toRequestBody("application/json".toMediaType()),
             val fresh = dao.wrongAnswerById(item.id) ?: item
             dao.updateWrongAnswer(
                 com.plenara.app.agent.WrongConquest.onRedoAnswered(
-                    fresh, correct, selected, System.currentTimeMillis(),
+                    fresh, correct, System.currentTimeMillis(),
                 ),
             )
             if (correct) {
@@ -4165,7 +4301,10 @@ body.toRequestBody("application/json".toMediaType()),
     }
 
     fun deleteWrongAnswer(item: WrongAnswerEntity) {
-        viewModelScope.launch { dao.deleteWrongAnswer(item.id) }
+        viewModelScope.launch {
+            dao.softDeleteWrong(item.id, System.currentTimeMillis())
+            _notice.value = "已移入回收站，可恢复"
+        }
     }
 
     fun togglePlanStep(messageId: Long, index: Int, checked: Boolean) {
@@ -4219,7 +4358,10 @@ body.toRequestBody("application/json".toMediaType()),
     }
 
     fun deleteCard(card: FlashcardEntity) {
-        viewModelScope.launch { dao.deleteCard(card.id) }
+        viewModelScope.launch {
+            dao.softDeleteCard(card.id, System.currentTimeMillis())
+            _notice.value = "已移入回收站，可恢复"
+        }
     }
 
     fun saveConcept(name: String, mastery: Double, misconception: String?) {
@@ -4303,10 +4445,11 @@ body.toRequestBody("application/json".toMediaType()),
 
     fun deleteSource(source: SourceEntity) {
         viewModelScope.launch {
-            dao.deleteSource(source.id)
-            runCatching { dao.deleteEmbeddingsForSource(source.id) }
+            // Soft delete only: embeddings stay so a restore keeps
+            // hybrid retrieval (queries already exclude trash rows).
+            dao.softDeleteSource(source.id, System.currentTimeMillis())
             _selectedSourceIds.value = _selectedSourceIds.value - source.id
-            _notice.value = "资料已删除"
+            _notice.value = "已移入回收站，可恢复"
         }
     }
 
@@ -4860,13 +5003,34 @@ body.toRequestBody("application/json".toMediaType()),
         viewModelScope.launch {
             // v0.7.0: full-database JSON assembly + pretty-printing off
             // main; onResult (file write) still runs on main as before.
-            val exported = withContext(Dispatchers.Default) {
-                JSONObject().apply {
+            onResult(buildExportJson())
+        }
+    }
+
+    /**
+     * Full export payload shared by exportJson and backups. Trash rows
+     * (deletedAt > 0) and everything hanging off them are excluded, and
+     * prefs are stripped of every key / password / PIN hash / backup
+     * bookkeeping field.
+     */
+    private suspend fun buildExportJson(): String =
+        withContext(Dispatchers.Default) {
+            val liveSessions = dao.allSessionsOnce()
+                .filter { it.deletedAt == 0L }
+            val liveSessionIds = liveSessions.map { it.id }.toSet()
+            val liveMessages = dao.allMessagesOnce()
+                .filter { it.sessionId in liveSessionIds }
+            val liveMessageIds = liveMessages.map { it.id }.toSet()
+            val liveCards = dao.allCardsOnce().filter { it.deletedAt == 0L }
+            val liveSources = dao.allSourcesOnce()
+                .filter { it.deletedAt == 0L }
+            val liveWrong = dao.allWrongOnce().filter { it.deletedAt == 0L }
+            JSONObject().apply {
                 put("app", "PLENARA")
-                put("version", 7)
+                put("version", 8)
                 put("exportedAt", System.currentTimeMillis())
                 put("sessions", JSONArray().apply {
-                    dao.allSessionsOnce().forEach { s ->
+                    liveSessions.forEach { s ->
                         put(JSONObject().apply {
                             put("id", s.id); put("title", s.title)
                             put("createdAt", s.createdAt); put("updatedAt", s.updatedAt)
@@ -4877,11 +5041,13 @@ body.toRequestBody("application/json".toMediaType()),
                             put("summary", s.summary ?: JSONObject.NULL)
                             put("summaryUpToMessageId", s.summaryUpToMessageId)
                             put("configId", s.configId ?: JSONObject.NULL)
+                            put("autoDeleteDays", s.autoDeleteDays)
+                            put("draft", s.draft)
                         })
                     }
                 })
                 put("messages", JSONArray().apply {
-                    dao.allMessagesOnce().forEach { m ->
+                    liveMessages.forEach { m ->
                         put(JSONObject().apply {
                             put("id", m.id); put("sessionId", m.sessionId)
                             put("role", m.role); put("content", m.content)
@@ -4921,7 +5087,7 @@ body.toRequestBody("application/json".toMediaType()),
                     }
                 })
                 put("flashcards", JSONArray().apply {
-                    dao.allCardsOnce().forEach { c ->
+                    liveCards.forEach { c ->
                         put(JSONObject().apply {
                             put("id", c.id); put("front", c.front); put("back", c.back)
                             put("concept", c.concept ?: JSONObject.NULL)
@@ -4935,7 +5101,7 @@ body.toRequestBody("application/json".toMediaType()),
                     }
                 })
                 put("sources", JSONArray().apply {
-                    dao.allSourcesOnce().forEach { s ->
+                    liveSources.forEach { s ->
                         put(JSONObject().apply {
                             put("id", s.id); put("title", s.title)
                             put("content", s.content)
@@ -4945,7 +5111,7 @@ body.toRequestBody("application/json".toMediaType()),
                     }
                 })
                 put("wrongAnswers", JSONArray().apply {
-                    dao.allWrongOnce().forEach { w ->
+                    liveWrong.forEach { w ->
                         put(JSONObject().apply {
                             put("id", w.id); put("question", w.question)
                             put("optionsJson", w.optionsJson)
@@ -5056,7 +5222,9 @@ body.toRequestBody("application/json".toMediaType()),
                     }
                 })
                 put("quizAttempts", JSONArray().apply {
-                    dao.allQuizAttemptsOnce().forEach { e ->
+                    dao.allQuizAttemptsOnce()
+                        .filter { it.messageId in liveMessageIds }
+                        .forEach { e ->
                         put(JSONObject().apply {
                             put("messageId", e.messageId)
                             put("selectedIndex", e.selectedIndex)
@@ -5068,7 +5236,9 @@ body.toRequestBody("application/json".toMediaType()),
                     }
                 })
                 put("planStates", JSONArray().apply {
-                    dao.allPlanStatesOnce().forEach { e ->
+                    dao.allPlanStatesOnce()
+                        .filter { it.messageId in liveMessageIds }
+                        .forEach { e ->
                         put(JSONObject().apply {
                             put("messageId", e.messageId)
                             put("checkedJson", e.checkedJson)
@@ -5099,16 +5269,52 @@ body.toRequestBody("application/json".toMediaType()),
                             .parse(prefs.value.mcpServersJson),
                         includeHeaderValues = false,
                     ),
+                    // v0.11.1 secrets / device-local bookkeeping never
+                    // leave the device in an export or backup.
+                    backupEncryptedPassword = "",
+                    backupHistoryJson = "[]",
+                    backupTreeUri = "",
+                    webdavEncryptedPassword = "",
+                    appLockPinHash = "",
                 )
-                    put("prefs", JSONObject(safePrefs.toJson()))
-                }.toString(2)
+                put("prefs", JSONObject(safePrefs.toJson()))
+            }.toString(2)
+        }
+
+    fun importJson(json: String) {
+        if (_isStreaming.value) {
+            _notice.value = "正在生成中，先停止或等回复完成再导入"
+            return
+        }
+        if (_dataBusy.value) {
+            _notice.value = "正在处理数据，请稍候"
+            return
+        }
+        _dataBusy.value = true
+        _dataStatus.value = "正在导入…"
+        viewModelScope.launch {
+            try {
+                importJsonInternal(json, announce = true)
+            } finally {
+                _dataBusy.value = false
             }
-            onResult(exported)
         }
     }
 
-    fun importJson(json: String) {
-        viewModelScope.launch(Dispatchers.Default) {
+    /**
+     * Replaces all local data with [json] (export / backup payload).
+     * Sensitive prefs fields from the file are never trusted: backup /
+     * WebDAV passwords, the app-lock PIN hash, backup history and the
+     * SAF tree URI are forced empty, custom-tool / MCP header values
+     * are stripped, and trash markers are reset to live. Existing
+     * provider profiles and keys on this device are kept. Returns
+     * false without importing when validation fails.
+     */
+    private suspend fun importJsonInternal(
+        json: String,
+        announce: Boolean,
+    ): Boolean {
+        return withContext(Dispatchers.Default) {
             try {
                 val root = JSONObject(json)
                 // v0.11.0 bugfix: validate FK closure BEFORE deleting
@@ -5165,6 +5371,11 @@ body.toRequestBody("application/json".toMediaType()),
                                     o.optLong("summaryUpToMessageId"),
                                 configId = o.optString("configId")
                                     .takeIf { it.isNotBlank() && it != "null" },
+                                // deletedAt intentionally ignored:
+                                // imported rows are always live.
+                                autoDeleteDays = o.optInt("autoDeleteDays")
+                                    .takeIf { it in setOf(0, 1, 7, 30) } ?: 0,
+                                draft = o.optString("draft"),
                             ),
                         )
                     }
@@ -5452,45 +5663,1047 @@ body.toRequestBody("application/json".toMediaType()),
                 root.optJSONObject("prefs")?.let { prefsJson ->
                     val imported = appPreferencesFromJson(prefsJson.toString())
                     // Keep existing profiles/keys; import the rest.
+                    // Sensitive fields are forced empty so a crafted
+                    // backup cannot inject a PIN, passwords or a SAF
+                    // tree grant; the app lock turns off with its hash.
                     settingsStore.update { current ->
                         imported.copy(
                             profiles = current.profiles,
                             activeProfileId = current.activeProfileId,
                             searchEncryptedKey = current.searchEncryptedKey,
+                            customToolsJson = CustomTools.toJson(
+                                CustomTools.parse(imported.customToolsJson),
+                                includeHeaderValues = false,
+                            ),
+                            mcpServersJson =
+                                com.plenara.app.agent.McpServers.toJson(
+                                    com.plenara.app.agent.McpServers
+                                        .parse(imported.mcpServersJson),
+                                    includeHeaderValues = false,
+                                ),
+                            backupEncryptedPassword = "",
+                            backupHistoryJson = "[]",
+                            backupTreeUri = "",
+                            webdavEncryptedPassword = "",
+                            appLockPinHash = "",
+                            appLockEnabled = false,
                         )
                     }
                 }
                 _currentSessionId.value = null
-                _notice.value = "导入完成"
+                _appLocked.value = false
+                _webdavConflictAt.value = 0L
+                pendingWebdavRestoreName = null
+                _dataStatus.value = "导入完成"
+                if (announce) _notice.value = "导入完成"
+                true
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _error.value = "导入失败：文件格式不正确（${e.message ?: e.javaClass.simpleName}）"
+                _dataStatus.value = "导入失败：文件格式不正确"
+                if (announce) {
+                    _error.value =
+                        "导入失败：文件格式不正确（${e.message ?: e.javaClass.simpleName}）"
+                }
+                false
             }
         }
     }
 
+    /**
+     * Wipes everything: all tables, cache / generated / image and
+     * other app files, local backup documents (best effort via SAF),
+     * scheduled reminder alarms, and all prefs via resetAll (keys,
+     * PIN, WebDAV and backup passwords go with them; onboardingDone
+     * resets so the app returns to onboarding).
+     */
     fun clearAllData() {
+        if (_dataBusy.value) {
+            _notice.value = "正在处理数据，请稍候"
+            return
+        }
+        _dataBusy.value = true
+        _dataStatus.value = "正在清空全部数据…"
         viewModelScope.launch {
-            dao.deleteAllQuizAttempts()
-            dao.deleteAllPlanStates()
-            dao.deleteAllMessages()
-            dao.deleteAllSessions()
-            dao.deleteAllConcepts()
-            dao.deleteAllCards()
-            dao.deleteAllSources()
-            dao.deleteAllWrongAnswers()
-            dao.deleteAllGoalTasks()
-            dao.deleteAllGoals()
-            dao.deleteAllGrowth()
-            runCatching { dao.deleteAllEmbeddings() }
-            runCatching { dao.deleteAllLongMemory() }
-            runCatching { dao.deleteAllEvidence() }
-            runCatching { dao.deleteAllReminders() }
-            runCatching { dao.deleteAllDiagnosisRecords() }
-            runCatching { dao.deleteAllWeeklyReports() }
-            settingsStore.resetAll()
-            _currentSessionId.value = null
-            _selectedSourceIds.value = emptySet()
-            _notice.value = "全部数据已清空"
+            try {
+                dataMutex.withLock {
+                    if (_isStreaming.value) stopGeneration()
+                    val p = settingsStore.currentPrefs()
+                    val history = parseBackupHistory(p.backupHistoryJson)
+                    // Drop queued optimistic pref writes first, or the
+                    // coalesced flush would resurrect settings (and
+                    // onboardingDone) right after the reset.
+                    prefFlushJob?.cancel()
+                    synchronized(pendingPrefTransforms) {
+                        pendingPrefTransforms.clear()
+                    }
+                    optimisticPrefs.value = null
+                    runCatching {
+                        dao.allRemindersOnce().forEach { reminder ->
+                            ReminderScheduler.cancel(
+                                getApplication(), reminder.id,
+                            )
+                        }
+                        ReminderScheduler.cancelDailyReview(getApplication())
+                    }
+                    dao.deleteAllQuizAttempts()
+                    dao.deleteAllPlanStates()
+                    dao.deleteAllMessages()
+                    dao.deleteAllSessions()
+                    dao.deleteAllConcepts()
+                    dao.deleteAllCards()
+                    dao.deleteAllSources()
+                    dao.deleteAllWrongAnswers()
+                    dao.deleteAllGoalTasks()
+                    dao.deleteAllGoals()
+                    dao.deleteAllGrowth()
+                    runCatching { dao.deleteAllEmbeddings() }
+                    runCatching { dao.deleteAllLongMemory() }
+                    runCatching { dao.deleteAllEvidence() }
+                    runCatching { dao.deleteAllReminders() }
+                    runCatching { dao.deleteAllDiagnosisRecords() }
+                    runCatching { dao.deleteAllWeeklyReports() }
+                    withContext(Dispatchers.IO) {
+                        val app = getApplication<Application>()
+                        StorageScanner.clearCache(app)
+                        StorageScanner.clearGenerated(app)
+                        StorageScanner.clearImageAttachments(app)
+                        clearOtherAppFiles(app)
+                        history.filterNot { it.remote }
+                            .forEach { deleteDocumentQuiet(it.uri) }
+                        releaseBackupTreePermission(p.backupTreeUri)
+                    }
+                    settingsStore.resetAll()
+                    draftJob?.cancel()
+                    draftSessionId = null
+                    draftText = ""
+                    _currentSessionId.value = null
+                    _selectedSourceIds.value = emptySet()
+                    _selectedConfigId.value = null
+                    _appLocked.value = false
+                    _webdavConflictAt.value = 0L
+                    pendingWebdavRestoreName = null
+                    _webdavStatus.value = null
+                    _storageState.value = StorageUiState()
+                    _error.value = null
+                    _dataStatus.value = "全部数据已清空"
+                    _notice.value = "全部数据已清空"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val message =
+                    "清空失败：${e.message ?: e.javaClass.simpleName}"
+                _dataStatus.value = message
+                _notice.value = message
+            } finally {
+                _dataBusy.value = false
+            }
+        }
+    }
+
+    // ---------- v0.11.1 草稿 / 回收站 / 备份 / WebDAV / 存储 / 应用锁 ----------
+
+    // ---- 草稿 ----
+
+    /**
+     * Composer draft autosave: debounced 600ms per session. A null
+     * [sessionId] (brand-new session, no row yet) writes nothing; the
+     * UI holds that text locally and send() clears the stored draft.
+     */
+    fun onDraftChanged(sessionId: Long?, text: String) {
+        if (sessionId == null) return
+        val previousId = draftSessionId
+        if (previousId != null && previousId != sessionId) {
+            // Switching sessions inside the debounce window: flush the
+            // old draft at once instead of dropping its last keystrokes.
+            val previousText = draftText
+            viewModelScope.launch {
+                dao.updateSessionDraft(previousId, previousText)
+            }
+        }
+        draftSessionId = sessionId
+        draftText = text
+        draftJob?.cancel()
+        draftJob = viewModelScope.launch {
+            delay(600)
+            dao.updateSessionDraft(sessionId, text)
+            if (draftSessionId == sessionId && draftText == text) {
+                draftSessionId = null
+                draftText = ""
+            }
+        }
+    }
+
+    /** Writes the draft immediately (leaving the session / background). */
+    fun flushDraft(sessionId: Long?, text: String) {
+        if (sessionId == null) return
+        if (draftSessionId == sessionId) {
+            draftJob?.cancel()
+            draftSessionId = null
+            draftText = ""
+        }
+        viewModelScope.launch { dao.updateSessionDraft(sessionId, text) }
+    }
+
+    /** Cancels any pending autosave and clears the stored draft. */
+    private fun clearDraft(sessionId: Long) {
+        if (draftSessionId == sessionId) {
+            draftJob?.cancel()
+            draftSessionId = null
+            draftText = ""
+        }
+        viewModelScope.launch { dao.updateSessionDraft(sessionId, "") }
+    }
+
+    fun setSessionAutoDeleteDays(id: Long, days: Int) {
+        viewModelScope.launch {
+            dao.setSessionAutoDelete(id, days.coerceIn(0, 3650))
+        }
+    }
+
+    // ---- 回收站 ----
+
+    fun restoreTrashSession(id: Long) {
+        viewModelScope.launch {
+            dao.restoreSession(id)
+            _notice.value = "会话已恢复"
+        }
+    }
+
+    fun restoreTrashSource(id: Long) {
+        viewModelScope.launch {
+            dao.restoreSource(id)
+            _notice.value = "资料已恢复"
+        }
+    }
+
+    fun restoreTrashWrong(id: Long) {
+        viewModelScope.launch {
+            dao.restoreWrong(id)
+            _notice.value = "错题已恢复"
+        }
+    }
+
+    fun restoreTrashCard(id: Long) {
+        viewModelScope.launch {
+            dao.restoreCard(id)
+            _notice.value = "闪卡已恢复"
+        }
+    }
+
+    fun purgeTrashSession(id: Long) {
+        viewModelScope.launch {
+            // Messages / plan states / quiz attempts cascade or are
+            // keyed by message id and filtered out of every export.
+            dao.deleteSession(id)
+            if (_currentSessionId.value == id) _currentSessionId.value = null
+            _notice.value = "已彻底删除"
+        }
+    }
+
+    fun purgeTrashSource(id: Long) {
+        viewModelScope.launch {
+            dao.deleteSource(id)
+            runCatching { dao.deleteEmbeddingsForSource(id) }
+            _selectedSourceIds.value = _selectedSourceIds.value - id
+            _notice.value = "已彻底删除"
+        }
+    }
+
+    fun purgeTrashWrong(id: Long) {
+        viewModelScope.launch {
+            dao.deleteWrongAnswer(id)
+            _notice.value = "已彻底删除"
+        }
+    }
+
+    fun purgeTrashCard(id: Long) {
+        viewModelScope.launch {
+            dao.deleteCard(id)
+            _notice.value = "已彻底删除"
+        }
+    }
+
+    fun emptyTrash() {
+        viewModelScope.launch {
+            val trashedSourceIds =
+                dao.observeTrashSources().first().map { it.id }
+            val removed = dao.purgeExpiredTrashSessions(Long.MAX_VALUE) +
+                dao.purgeExpiredTrashSources(Long.MAX_VALUE) +
+                dao.purgeExpiredTrashWrong(Long.MAX_VALUE) +
+                dao.purgeExpiredTrashCards(Long.MAX_VALUE)
+            trashedSourceIds.forEach { sourceId ->
+                runCatching { dao.deleteEmbeddingsForSource(sourceId) }
+            }
+            _notice.value = if (removed > 0) {
+                "回收站已清空（$removed 项）"
+            } else {
+                "回收站已经是空的"
+            }
+        }
+    }
+
+    // ---- 本地备份 (SAF) ----
+
+    fun setBackupTreeUri(uri: String) {
+        updatePrefs { it.copy(backupTreeUri = uri) }
+        _notice.value = if (uri.isBlank()) {
+            "备份文件夹已清除"
+        } else {
+            "备份文件夹已设置"
+        }
+    }
+
+    /**
+     * Stores the backup password Keystore-encrypted in prefs (it is
+     * stripped from every export). An empty password clears it.
+     */
+    fun setBackupPassword(password: String) {
+        if (password.isEmpty()) {
+            updatePrefs { it.copy(backupEncryptedPassword = "") }
+            _notice.value = "备份密码已清除"
+            return
+        }
+        viewModelScope.launch {
+            val encrypted = withContext(Dispatchers.Default) {
+                runCatching { KeystoreCrypto.encrypt(password) }.getOrNull()
+            }
+            if (encrypted == null) {
+                _notice.value = "备份密码保存失败，请重试"
+            } else {
+                updatePrefs { it.copy(backupEncryptedPassword = encrypted) }
+                _notice.value = "备份密码已加密保存"
+            }
+        }
+    }
+
+    fun backupNow() {
+        if (_dataBusy.value) {
+            _notice.value = "正在处理数据，请稍候"
+            return
+        }
+        _dataBusy.value = true
+        _dataStatus.value = "正在备份…"
+        viewModelScope.launch {
+            try {
+                val message = performBackup(auto = false)
+                _dataStatus.value = message
+                _notice.value = message
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val message = "备份失败：${e.message ?: e.javaClass.simpleName}"
+                _dataStatus.value = message
+                _notice.value = message
+            } finally {
+                _dataBusy.value = false
+            }
+        }
+    }
+
+    fun restoreBackup(record: BackupRecord, password: String) {
+        if (_isStreaming.value) {
+            _notice.value = "正在生成中，先停止或等回复完成再恢复"
+            return
+        }
+        if (_dataBusy.value) {
+            _notice.value = "正在处理数据，请稍候"
+            return
+        }
+        _dataBusy.value = true
+        _dataStatus.value = "正在恢复备份…"
+        viewModelScope.launch {
+            try {
+                val message = dataMutex.withLock {
+                    val text = withContext(Dispatchers.IO) {
+                        readDocumentText(record.uri)
+                    }
+                    if (text == null) {
+                        "读取备份文件失败，文件可能已被移动或删除"
+                    } else {
+                        decryptAndImport(text, password, record.name)
+                    }
+                }
+                _dataStatus.value = message
+                _notice.value = message
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val message = "恢复失败：${e.message ?: e.javaClass.simpleName}"
+                _dataStatus.value = message
+                _notice.value = message
+            } finally {
+                _dataBusy.value = false
+            }
+        }
+    }
+
+    fun deleteBackup(record: BackupRecord) {
+        viewModelScope.launch {
+            val removedFile = if (record.remote) {
+                false
+            } else {
+                withContext(Dispatchers.IO) {
+                    deleteDocumentQuiet(record.uri)
+                }
+            }
+            updatePrefs { current ->
+                current.copy(
+                    backupHistoryJson = backupHistoryToJson(
+                        parseBackupHistory(current.backupHistoryJson)
+                            .filterNot { it.uri == record.uri },
+                    ),
+                )
+            }
+            val message = when {
+                record.remote -> "远端备份记录已移除（服务器上的文件未删除）"
+                removedFile -> "备份文件已删除"
+                else -> "备份记录已移除（文件可能已不存在）"
+            }
+            _dataStatus.value = message
+            _notice.value = message
+        }
+    }
+
+    /**
+     * Startup auto-backup check; returns a user-facing message when a
+     * backup was due (done or blocked), null when not due / disabled.
+     */
+    private suspend fun maybeAutoBackup(): String? {
+        val p = settingsStore.currentPrefs()
+        val intervalMs = when (p.autoBackupMode) {
+            "daily" -> DAY_MS
+            "weekly" -> 7 * DAY_MS
+            else -> return null
+        }
+        if (System.currentTimeMillis() - p.lastAutoBackupAt < intervalMs) {
+            return null
+        }
+        if (p.backupTreeUri.isBlank()) {
+            return "自动备份已到期，但还没有选择备份文件夹，请在设置中选择"
+        }
+        if (p.backupEncryptEnabled && p.backupEncryptedPassword.isBlank()) {
+            return "自动备份已到期，但加密备份还没有设置密码，请在设置中设置"
+        }
+        _dataBusy.value = true
+        _dataStatus.value = "正在自动备份…"
+        return try {
+            val message = performBackup(auto = true)
+            _dataStatus.value = message
+            message
+        } finally {
+            _dataBusy.value = false
+        }
+    }
+
+    /**
+     * Writes one backup document into the SAF tree, records it in
+     * prefs history, stamps lastAutoBackupAt and rotates local
+     * backups to the newest 7 (older documents are deleted).
+     * Returns a user-facing result message; never throws except
+     * cancellation.
+     */
+    private suspend fun performBackup(auto: Boolean): String =
+        dataMutex.withLock {
+            val p = settingsStore.currentPrefs()
+            if (p.backupTreeUri.isBlank()) {
+                return@withLock "还没有选择备份文件夹，请先选择备份位置"
+            }
+            val (content, encrypted) = buildBackupContent(p)
+                ?: return@withLock "加密备份还没有设置密码，请先设置备份密码"
+            val now = System.currentTimeMillis()
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
+                .format(Date(now))
+            val fileName = "plenara-backup-$stamp" +
+                if (encrypted) ".enc.json" else ".json"
+            val bytes = content.toByteArray(Charsets.UTF_8)
+            val documentUri = withContext(Dispatchers.IO) {
+                writeBackupDocument(p.backupTreeUri, fileName, bytes)
+            } ?: return@withLock "写入备份文件夹失败，请检查文件夹权限后重试"
+            val actualName = withContext(Dispatchers.IO) {
+                queryDocumentName(documentUri)
+            } ?: fileName
+            val record = BackupRecord(
+                uri = documentUri.toString(),
+                name = actualName,
+                createdAt = now,
+                sizeBytes = bytes.size.toLong(),
+                encrypted = encrypted,
+                remote = false,
+            )
+            val existing = parseBackupHistory(p.backupHistoryJson)
+            val local = listOf(record) + existing.filterNot { it.remote }
+            val keep = local.take(7)
+            val drop = local.drop(7)
+            if (drop.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    drop.forEach { deleteDocumentQuiet(it.uri) }
+                }
+            }
+            val history = (keep + existing.filter { it.remote })
+                .sortedByDescending { it.createdAt }
+            updatePrefs { current ->
+                current.copy(
+                    backupHistoryJson = backupHistoryToJson(history),
+                    lastAutoBackupAt = now,
+                )
+            }
+            if (auto) "已自动备份：$actualName" else "备份完成：$actualName"
+        }
+
+    /**
+     * Current backup payload as (content, encrypted); null only when
+     * encryption is on but no usable backup password is stored, so a
+     * backup never silently falls back to plaintext.
+     */
+    private suspend fun buildBackupContent(
+        p: AppPreferences,
+    ): Pair<String, Boolean>? {
+        val plain = buildExportJson()
+        if (!p.backupEncryptEnabled) return plain to false
+        val password = decryptStoredSecret(p.backupEncryptedPassword)
+        if (password.isNullOrEmpty()) return null
+        val encrypted = withContext(Dispatchers.Default) {
+            BackupCrypto.encrypt(plain, password)
+        }
+        return encrypted to true
+    }
+
+    /** Decrypts a Keystore-stored secret off the main thread. */
+    private suspend fun decryptStoredSecret(stored: String): String? =
+        if (stored.isBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                KeystoreCrypto.decrypt(stored)
+            }
+        }
+
+    /**
+     * Decrypts [text] when it is an encrypted envelope, then imports
+     * it. A wrong / missing password imports nothing.
+     */
+    private suspend fun decryptAndImport(
+        text: String,
+        password: String,
+        sourceName: String,
+    ): String {
+        val plain = withContext(Dispatchers.Default) {
+            when {
+                !BackupCrypto.isEncrypted(text) -> text
+                password.isEmpty() -> null
+                else -> BackupCrypto.decrypt(text, password)
+            }
+        } ?: return if (password.isEmpty()) {
+            "这是加密备份，请输入备份密码后恢复"
+        } else {
+            "备份密码不正确或文件已损坏，未恢复任何数据"
+        }
+        val ok = importJsonInternal(plain, announce = false)
+        return if (ok) {
+            "已从 $sourceName 恢复"
+        } else {
+            "恢复失败：备份内容格式不正确，未导入"
+        }
+    }
+
+    private fun parseBackupHistory(json: String): List<BackupRecord> =
+        runCatching {
+            val array = JSONArray(json)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val o = array.optJSONObject(i) ?: continue
+                    val uri = o.optString("uri")
+                    if (uri.isBlank()) continue
+                    add(
+                        BackupRecord(
+                            uri = uri,
+                            name = o.optString("name"),
+                            createdAt = o.optLong("createdAt"),
+                            sizeBytes = o.optLong("sizeBytes"),
+                            encrypted = o.optBoolean("encrypted"),
+                            remote = o.optBoolean("remote"),
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+            .sortedByDescending { it.createdAt }
+
+    private fun backupHistoryToJson(list: List<BackupRecord>): String =
+        JSONArray().apply {
+            list.forEach { record ->
+                put(
+                    JSONObject().apply {
+                        put("uri", record.uri)
+                        put("name", record.name)
+                        put("createdAt", record.createdAt)
+                        put("sizeBytes", record.sizeBytes)
+                        put("encrypted", record.encrypted)
+                        put("remote", record.remote)
+                    },
+                )
+            }
+        }.toString()
+
+    private fun contentResolver() =
+        getApplication<Application>().contentResolver
+
+    /** Creates and writes one document in the SAF tree; IO thread only. */
+    private fun writeBackupDocument(
+        treeUri: String,
+        fileName: String,
+        bytes: ByteArray,
+    ): Uri? {
+        return try {
+            val tree = Uri.parse(treeUri)
+            val parentUri = DocumentsContract.buildDocumentUriUsingTree(
+                tree, DocumentsContract.getTreeDocumentId(tree),
+            )
+            val documentUri = DocumentsContract.createDocument(
+                contentResolver(), parentUri, "application/json", fileName,
+            ) ?: return null
+            val written = runCatching {
+                contentResolver().openOutputStream(documentUri)?.use { output ->
+                    output.write(bytes)
+                    output.flush()
+                } != null
+            }.getOrDefault(false)
+            if (!written) {
+                deleteDocumentQuiet(documentUri.toString())
+                return null
+            }
+            documentUri
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** Reads a SAF document as UTF-8 text; IO thread only. */
+    private fun readDocumentText(uri: String): String? = try {
+        contentResolver().openInputStream(Uri.parse(uri))?.use { input ->
+            input.bufferedReader(Charsets.UTF_8).readText()
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    /** Best-effort SAF document delete; IO thread only. */
+    private fun deleteDocumentQuiet(uri: String): Boolean = try {
+        DocumentsContract.deleteDocument(contentResolver(), Uri.parse(uri))
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun queryDocumentName(uri: Uri): String? = runCatching {
+        contentResolver().query(
+            uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+
+    /** Deletes filesDir content except the DataStore directory. IO only. */
+    private fun clearOtherAppFiles(app: Application) {
+        runCatching {
+            app.filesDir.listFiles()?.forEach { child ->
+                if (child.name != "datastore") {
+                    runCatching { child.deleteRecursively() }
+                }
+            }
+        }
+    }
+
+    private fun releaseBackupTreePermission(treeUri: String) {
+        if (treeUri.isBlank()) return
+        runCatching {
+            contentResolver().releasePersistableUriPermission(
+                Uri.parse(treeUri),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }
+    }
+
+    // ---- WebDAV ----
+
+    /**
+     * Saves WebDAV settings. A null [password] keeps the stored one,
+     * an empty password clears it, otherwise it is Keystore-encrypted.
+     */
+    fun saveWebDav(
+        url: String,
+        user: String,
+        password: String?,
+        allowHttp: Boolean,
+        enabled: Boolean,
+    ) {
+        viewModelScope.launch {
+            val encryptedPassword: String? = when {
+                password == null -> null
+                password.isEmpty() -> ""
+                else -> withContext(Dispatchers.Default) {
+                    runCatching { KeystoreCrypto.encrypt(password) }
+                        .getOrNull()
+                }
+            }
+            if (password != null && password.isNotEmpty() &&
+                encryptedPassword == null
+            ) {
+                _webdavStatus.value = "WebDAV 密码保存失败，请重试"
+                return@launch
+            }
+            updatePrefs { current ->
+                current.copy(
+                    webdavUrl = url.trim(),
+                    webdavUser = user.trim(),
+                    webdavAllowHttp = allowHttp,
+                    webdavEnabled = enabled,
+                    webdavEncryptedPassword = encryptedPassword
+                        ?: current.webdavEncryptedPassword,
+                )
+            }
+            _webdavStatus.value = "WebDAV 设置已保存"
+            _notice.value = "WebDAV 设置已保存"
+        }
+    }
+
+    fun testWebDav() {
+        if (_webdavBusy.value) return
+        _webdavBusy.value = true
+        _webdavStatus.value = "正在测试连接…"
+        viewModelScope.launch {
+            try {
+                val p = settingsStore.currentPrefs()
+                _webdavStatus.value = webDavClient(p).test().message
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _webdavStatus.value =
+                    "连接测试失败：${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                _webdavBusy.value = false
+            }
+        }
+    }
+
+    fun uploadWebDavBackup() {
+        if (_webdavBusy.value) return
+        _webdavBusy.value = true
+        _webdavStatus.value = "正在上传备份…"
+        viewModelScope.launch {
+            try {
+                val p = settingsStore.currentPrefs()
+                val (content, encrypted) = buildBackupContent(p)
+                    ?: run {
+                        _webdavStatus.value =
+                            "加密备份还没有设置密码，请先设置备份密码"
+                        return@launch
+                    }
+                val fileName = if (encrypted) {
+                    "plenara-latest.enc.json"
+                } else {
+                    "plenara-latest.json"
+                }
+                val result = webDavClient(p).upload(
+                    fileName, content.toByteArray(Charsets.UTF_8),
+                )
+                if (result.ok) {
+                    val now = System.currentTimeMillis()
+                    updatePrefs { it.copy(lastWebdavSyncAt = now) }
+                }
+                _webdavStatus.value = result.message
+                _notice.value = result.message
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _webdavStatus.value =
+                    "上传失败：${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                _webdavBusy.value = false
+            }
+        }
+    }
+
+    /**
+     * Downloads the newest remote backup and restores it. When the
+     * remote copy is not newer than the local baseline (last sync /
+     * last local backup) and local sessions were touched after the
+     * remote mtime, nothing is restored: [webdavConflictAt] is set to
+     * the remote mtime for UI confirmation, and a second call with
+     * [force] = true overwrites. Encrypted remote backups decrypt
+     * with the stored backup password.
+     */
+    fun downloadWebDavRestore(force: Boolean = false) {
+        if (_isStreaming.value) {
+            _notice.value = "正在生成中，先停止或等回复完成再恢复"
+            return
+        }
+        if (_webdavBusy.value || _dataBusy.value) {
+            _notice.value = "正在处理数据，请稍候"
+            return
+        }
+        _webdavBusy.value = true
+        _dataBusy.value = true
+        _webdavStatus.value = "正在查找远端备份…"
+        viewModelScope.launch {
+            try {
+                val p = settingsStore.currentPrefs()
+                val client = webDavClient(p)
+                val backups = client.listBackups().filter { (name, _) ->
+                    name.startsWith("plenara-") && name.endsWith(".json")
+                }
+                if (backups.isEmpty()) {
+                    _webdavStatus.value = "远端没有找到备份，请先上传一次"
+                    return@launch
+                }
+                val pendingName = pendingWebdavRestoreName
+                val (fileName, remoteMtime) = if (force &&
+                    pendingName != null
+                ) {
+                    backups.firstOrNull { it.first == pendingName }
+                        ?: backups.first()
+                } else {
+                    backups.first()
+                }
+                if (!force && remoteMtime > 0L) {
+                    val localBaseline =
+                        maxOf(p.lastWebdavSyncAt, p.lastAutoBackupAt)
+                    val localDataAt = dao.allSessionsOnce()
+                        .fold(0L) { acc, session ->
+                            maxOf(acc, session.updatedAt)
+                        }
+                    if (remoteMtime <= localBaseline &&
+                        localDataAt > remoteMtime
+                    ) {
+                        pendingWebdavRestoreName = fileName
+                        _webdavConflictAt.value = remoteMtime
+                        val stamp = SimpleDateFormat(
+                            "yyyy-MM-dd HH:mm", Locale.US,
+                        ).format(Date(remoteMtime))
+                        _webdavStatus.value =
+                            "远端备份（$stamp）不比本地新，本地有更新的数据。" +
+                                "确认要用远端备份覆盖恢复吗？"
+                        return@launch
+                    }
+                }
+                _webdavStatus.value = "正在下载远端备份…"
+                val bytes = client.download(fileName)
+                if (bytes == null) {
+                    _webdavStatus.value = "下载远端备份失败，请检查网络后重试"
+                    return@launch
+                }
+                val text = withContext(Dispatchers.Default) {
+                    String(bytes, Charsets.UTF_8)
+                }
+                val password =
+                    decryptStoredSecret(p.backupEncryptedPassword) ?: ""
+                val message = dataMutex.withLock {
+                    decryptAndImport(text, password, fileName)
+                }
+                val restored = message.startsWith("已从")
+                if (restored) {
+                    val now = System.currentTimeMillis()
+                    updatePrefs { it.copy(lastWebdavSyncAt = now) }
+                    _webdavConflictAt.value = 0L
+                    pendingWebdavRestoreName = null
+                } else if (message.startsWith("这是加密备份")) {
+                    _webdavStatus.value =
+                        "远端备份已加密，请先把备份密码设为与该备份相同的密码后重试"
+                    _notice.value = _webdavStatus.value
+                    return@launch
+                }
+                _webdavStatus.value = message
+                _notice.value = message
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _webdavStatus.value =
+                    "恢复失败：${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                _webdavBusy.value = false
+                _dataBusy.value = false
+            }
+        }
+    }
+
+    fun dismissWebDavConflict() {
+        _webdavConflictAt.value = 0L
+        pendingWebdavRestoreName = null
+        _webdavStatus.value = null
+    }
+
+    private suspend fun webDavClient(p: AppPreferences): WebDavClient =
+        WebDavClient(
+            baseUrl = p.webdavUrl,
+            user = p.webdavUser,
+            password = decryptStoredSecret(p.webdavEncryptedPassword) ?: "",
+            allowHttp = p.webdavAllowHttp,
+        )
+
+    // ---- 存储 ----
+
+    fun refreshStorage() {
+        if (_storageState.value.loading) return
+        _storageState.value = _storageState.value.copy(loading = true)
+        viewModelScope.launch {
+            val state = runCatching {
+                withContext(Dispatchers.IO) {
+                    StorageUiState(
+                        categories = StorageScanner.scan(getApplication()),
+                        liveSessions = dao.countLiveSessions(),
+                        messages = dao.countMessages(),
+                        liveSources = dao.countLiveSources(),
+                        liveCards = dao.countLiveCards(),
+                        liveWrong = dao.countLiveWrong(),
+                        concepts = dao.countConcepts(),
+                        trashCount = dao.countTrash(),
+                        loading = false,
+                    )
+                }
+            }.getOrElse { _storageState.value.copy(loading = false) }
+            _storageState.value = state
+        }
+    }
+
+    fun clearStorageCategory(key: String) {
+        when (key) {
+            "cache", "generated", "images" -> {
+                viewModelScope.launch {
+                    val freed = withContext(Dispatchers.IO) {
+                        val app = getApplication<Application>()
+                        when (key) {
+                            "cache" -> StorageScanner.clearCache(app)
+                            "generated" -> StorageScanner.clearGenerated(app)
+                            else -> StorageScanner.clearImageAttachments(app)
+                        }
+                    }
+                    val label = when (key) {
+                        "cache" -> "缓存"
+                        "generated" -> "生成文件"
+                        else -> "图片附件"
+                    }
+                    val message = "已清理$label，释放 ${formatBytes(freed)}"
+                    _dataStatus.value = message
+                    _notice.value = message
+                    refreshStorage()
+                }
+            }
+            "database" -> {
+                val message = "数据库不能直接清理；删除会话、资料或清空全部数据后空间会回收"
+                _dataStatus.value = message
+                _notice.value = message
+            }
+            "other" -> {
+                val message = "其他文件包含资料库副本等内容，不能一键清理；清空全部数据时会一并删除"
+                _dataStatus.value = message
+                _notice.value = message
+            }
+            else -> {
+                _notice.value = "未知的存储类别"
+            }
+        }
+    }
+
+    private fun formatBytes(bytes: Long): String = when {
+        bytes >= 1024L * 1024L ->
+            "%.1f MB".format(Locale.US, bytes / (1024.0 * 1024.0))
+        bytes >= 1024L -> "%.1f KB".format(Locale.US, bytes / 1024.0)
+        else -> "$bytes B"
+    }
+
+    // ---- 应用锁 ----
+
+    /** Sets (or replaces) the app-lock PIN and enables the lock. */
+    fun setAppLockPin(pin: String, onDone: (Boolean) -> Unit) {
+        if (pin.length < 4) {
+            _notice.value = "PIN 至少需要 4 位"
+            onDone(false)
+            return
+        }
+        viewModelScope.launch {
+            val hash = withContext(Dispatchers.Default) {
+                runCatching { PinLock.hash(pin) }.getOrNull()
+            }
+            if (hash == null) {
+                _notice.value = "PIN 设置失败，请重试"
+                onDone(false)
+                return@launch
+            }
+            updatePrefs {
+                it.copy(appLockPinHash = hash, appLockEnabled = true)
+            }
+            _appLocked.value = false
+            _notice.value = "应用锁 PIN 已设置"
+            onDone(true)
+        }
+    }
+
+    /** Disables the app lock after verifying the current PIN. */
+    fun disableAppLock(pin: String, onDone: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val stored = settingsStore.currentPrefs().appLockPinHash
+            val ok = stored.isNotBlank() &&
+                withContext(Dispatchers.Default) {
+                    PinLock.verify(pin, stored)
+                }
+            if (!ok) {
+                _notice.value = "PIN 不正确"
+                onDone(false)
+                return@launch
+            }
+            updatePrefs {
+                it.copy(appLockEnabled = false, appLockPinHash = "")
+            }
+            _appLocked.value = false
+            _notice.value = "应用锁已关闭"
+            onDone(true)
+        }
+    }
+
+    fun unlockWithPin(pin: String, onDone: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val stored = settingsStore.currentPrefs().appLockPinHash
+            val ok = stored.isNotBlank() &&
+                withContext(Dispatchers.Default) {
+                    PinLock.verify(pin, stored)
+                }
+            if (ok) {
+                _appLocked.value = false
+            } else {
+                _notice.value = "PIN 不正确"
+            }
+            onDone(ok)
+        }
+    }
+
+    /**
+     * Unlocks after the UI completed a successful device-credential /
+     * biometric prompt. The UI must only call this on system-auth
+     * success; the ViewModel cannot verify it again.
+     */
+    fun unlockByDeviceCredential() {
+        _appLocked.value = false
+    }
+
+    fun onAppBackgrounded() {
+        backgroundedAt = System.currentTimeMillis()
+    }
+
+    /**
+     * Re-locks when the background stay exceeded
+     * appLockTimeoutMinutes (0 = lock on every return).
+     */
+    fun onAppForegrounded() {
+        val since = backgroundedAt
+        backgroundedAt = 0L
+        if (since == 0L) return
+        val p = prefs.value
+        if (!p.appLockEnabled || p.appLockPinHash.isBlank()) return
+        val timeoutMs = p.appLockTimeoutMinutes * 60_000L
+        if (System.currentTimeMillis() - since >= timeoutMs) {
+            _appLocked.value = true
         }
     }
 
@@ -5733,7 +6946,7 @@ body.toRequestBody("application/json".toMediaType()),
             val fresh = dao.wrongAnswerById(item.id) ?: item
             dao.updateWrongAnswer(
                 com.plenara.app.agent.WrongConquest.onVariantAnswered(
-                    fresh, correct, selected, now,
+                    fresh, correct, now,
                 ),
             )
             quiz.concept?.takeIf { it.isNotBlank() }?.let { concept ->
@@ -5887,7 +7100,7 @@ body.toRequestBody("application/json".toMediaType()),
         val config = mcpServers().firstOrNull { it.id == id } ?: return
         viewModelScope.launch {
             val plain = withContext(Dispatchers.IO) {
-                com.plenara.app.agent.McpServers.decryptHeaders(config.headers)
+                com.plenara.app.agent.McpServers.decryptHeaders(config)
             }
             _mcpEditingDraft.value = com.plenara.app.ui.McpServerDraft(
                 id = config.id,
