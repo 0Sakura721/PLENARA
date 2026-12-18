@@ -875,6 +875,8 @@ private fun rememberMessageBitmap(path: String, maxDim: Int): ImageBitmap? {
         key1 = path,
         key2 = maxDim,
     ) {
+        // Reset on key change so the previous bitmap isn't shown while loading.
+        value = null
         value = withContext(Dispatchers.IO) {
             runCatching {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -1057,6 +1059,9 @@ private fun GeneratedFileCard(
                                 initialValue = null,
                                 key1 = info.path,
                             ) {
+                                // Reset on key change so the previous file's text
+                                // isn't shown while loading.
+                                value = null
                                 value = withContext(Dispatchers.IO) {
                                     runCatching {
                                         File(info.path).bufferedReader().use { reader ->

@@ -3473,6 +3473,8 @@ private fun rememberDownsampledBitmap(path: String, maxDim: Int): ImageBitmap? {
         key1 = path,
         key2 = maxDim,
     ) {
+        // Reset on key change so the previous bitmap isn't shown while loading.
+        value = null
         value = withContext(Dispatchers.IO) {
             runCatching {
                 val bounds = BitmapFactory.Options().apply {
