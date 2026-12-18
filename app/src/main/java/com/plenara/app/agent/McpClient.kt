@@ -104,7 +104,7 @@ val tools: List<McpToolInfo>,
 )
 
 /** Failure with a user-readable Chinese message. */
-class McpException(message: String): Exception(message)
+open class McpException(message: String): Exception(message)
 
 /**
 * Config parsing / serialization, header crypto helpers, tool naming and

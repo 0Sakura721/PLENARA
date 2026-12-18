@@ -205,7 +205,7 @@ object CustomTools {
         withContext(Dispatchers.IO) {
             list.map { def ->
                 val plain = decryptHeadersJson(def.headersJson, keepOnFailure = true)
-                if (plain == def.headersJson) def else def.copy(headersJson = plain)
+                if (plain == null || plain == def.headersJson) def else def.copy(headersJson = plain)
             }
         }
 
