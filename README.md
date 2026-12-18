@@ -156,6 +156,20 @@ APK 由 GitHub Actions 构建（`.github/workflows/build.yml`）：JDK 17、Grad
 
 工具链：AGP 8.7.3、Kotlin 2.0.21、Compose BOM 2024.12.01、compile/target SDK 35、min SDK 26。无第三方 UI/Markdown 库，渲染与图表均为自研。
 
+## 测试
+
+[![Test](https://github.com/0Sakura721/PLENARA/actions/workflows/test.yml/badge.svg)](https://github.com/0Sakura721/PLENARA/actions/workflows/test.yml)
+
+每次 push（或手动触发）跑 `.github/workflows/test.yml`，工具链与构建一致（JDK 17、Gradle 8.9、SDK 35），依次执行：`scripts/perf-check.sh`（性能红线）、`scripts/quality-check.sh`（质量守卫：同包顶层重名、单字 IconChip、同行重复命名参数、嵌套块注释、invokeOnCancellation/CharSequence sumOf 误用、硬编码密钥）、`:app:lintDebug`、`:app:testDebugUnitTest`、`:app:assembleDebug`。每步都跑完再汇总：任一步失败 workflow 整体失败，报告（`app/build/reports/**`、`app/build/test-results/**`）与截图始终上传为 artifact，job summary 列各步结果、单测通过/失败计数与截图 PNG 数。发布 APK 仍由 `build.yml` 负责。
+
+本地跑法：两个守卫脚本是纯文本检查，不需要 Android SDK，直接 `bash scripts/perf-check.sh` 与 `bash scripts/quality-check.sh`（白名单在 `scripts/quality-allowlist.txt`，逐行 `文件:正则`，每条须注明理由）。Gradle 任务需要 JDK 17 + Android SDK 35 + Gradle 8.9：`gradle :app:lintDebug :app:testDebugUnitTest :app:assembleDebug`；没有本地工具链时以 CI 结果为准。lint 的 error 会让构建失败、warning 不会；存量问题可用 `gradle :app:updateLintBaseline` 生成 `app/lint-baseline.xml` 后提交，构建配置仅在该文件存在时启用 baseline。
+
+单测用 JUnit 4，放在 `app/src/test/`。纯逻辑优先写普通单测；注意 `isReturnDefaultValues` 只让 android stub 返回默认值，`org.json` 仍是 stub、不能真解析，依赖 JSON/Android 框架的逻辑用 Robolectric。
+
+Robolectric 4.14.1（兼容 AGP 8.7 / Kotlin 2.0 / SDK 35）在 JVM 上跑真实 Android 框架代码（含真 org.json）：测试类加 `@RunWith(RobolectricTestRunner::class)`，建议 `@Config(sdk = [35])` 固定版本；`includeAndroidResources` 已开启，资源与 Manifest 可用。首次运行会下载 android-all 到 `~/.m2`（CI 已缓存该目录），需要网络。
+
+截图测试基于 Compose `ui-test-junit4`（版本由 Compose BOM 对齐）+ Robolectric 原生图形模式（`@GraphicsMode(GraphicsMode.Mode.NATIVE)`），用 `captureToImage()` 把 PNG 写到 `app/build/screenshots/`，CI 会上传为 screenshots artifact 并在 summary 报 PNG 数。注意 Robolectric 用宿主字体渲染，与真机（OEM 字体、CJK/emoji 回退）有差异，截图适合看布局回归、不能当像素级真值；像素基线对比（基线目录 + diff 阈值）为 TODO，尚未接入，当前只上传截图供人工查看。
+
 ## 原创声明
 
 PLENARA 为原创设计与实现：可以借鉴公开产品的思路（如多智能体讨论、资料接地、间隔重复、游戏化），但代码、界面与提示词全部自研，不复制 OpenMAIC 或任何其他项目的内容。设计见 `PLAN.md`。

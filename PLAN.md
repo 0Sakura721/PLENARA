@@ -238,3 +238,29 @@ remember 缓存。无 DB/Preferences 变更。
    经典底栏冻结 windowInsets 高度；文本字段本地状态为源，
    写 prefs/DataStore 防抖，回流不覆盖编辑中状态；隐藏保活页
    不得抢焦点/弹键盘。
+
+## 测试制度（以后每个版本都必须守）
+
+1. CI 门禁：`.github/workflows/test.yml` 每次 push 必跑
+   perf-check、quality-check、lintDebug、testDebugUnitTest、
+   assembleDebug；任一步失败 workflow 失败（报告/截图 artifact
+   与 job summary 始终产出）。发布 APK 仍走 build.yml，不因
+   test.yml 失败自动拦截发布，但红灯必须修或明确豁免后才发版。
+2. 新纯逻辑须带单测：解析、评分、排期、格式化、状态机等不依赖
+   Android 框架的新逻辑，合并时同时在 app/src/test/ 加 JUnit
+   单测；修 bug 时先补能复现的回归单测（能写纯单测就不只靠手测）。
+3. 依赖 Android 框架/org.json 的逻辑用 Robolectric（4.14.1，
+   @Config(sdk=[35]) 固定）；记住 isReturnDefaultValues 下
+   org.json 仍是 stub，不能真解析，别写假绿的 JSON 单测。
+4. 守卫红线：scripts/perf-check.sh 与 scripts/quality-check.sh
+   不得为过 CI 而删规则/放宽阈值；quality 白名单
+   （scripts/quality-allowlist.txt）每条必须写明理由（有意重载、
+   已评审的 invokeOnCancellation 等），能改代码就不加白名单。
+   新增一类踩过的坑（编译错误/运行时误用）优先沉淀为守卫规则。
+5. lint：error 阻断、warning 不阻断；存量问题用
+   updateLintBaseline 生成 app/lint-baseline.xml 入库后只盯新增，
+   baseline 只减不增（修掉的条目随手删）。
+6. 截图测试：Compose ui-test-junit4 + Robolectric 原生图形模式，
+   PNG 写 app/build/screenshots/ 由 CI 上传人工查看；Robolectric
+   字体与真机有差异，不做像素级断言。像素基线对比为 TODO，
+   接入前截图只作布局回归参考。
