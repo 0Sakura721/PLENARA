@@ -1,19 +1,27 @@
 package com.plenara.app.data
 
 import android.content.Context
+import android.os.Looper
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.plenara.app.agent.DataPolicy
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 /**
@@ -43,6 +51,40 @@ class PlenaraDaoRobolectricTest {
     @After
     fun tearDown() {
         db.close()
+    }
+
+    /**
+     * observe*().first() 的抗挂死版：runBlocking 占住主线程时，若 Room
+     * Flow 的发射链路有任何一环要经主 looper 投递，裸 first() 会死锁
+     * 到 CI 任务超时、连带整套用例。这里在后台收集、主线程轮询泵送
+     * idle 并设上限，超时只挂当前用例且报错可定位。
+     */
+    private fun <T> Flow<T>.firstPumped(): T {
+        val result = AtomicReference<T?>()
+        val error = AtomicReference<Throwable?>()
+        val job = CoroutineScope(Dispatchers.Default).launch {
+            try {
+                result.set(first())
+            } catch (e: Throwable) {
+                error.set(e)
+            }
+        }
+        try {
+            val deadline = System.currentTimeMillis() + 15_000
+            while (System.currentTimeMillis() < deadline) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                error.get()?.let { throw it }
+                result.get()?.let { return it }
+                Thread.sleep(10)
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            error.get()?.let { throw it }
+            result.get()?.let { return it }
+            fail("等待 observe Flow 首个发射超时（15s）")
+            error("unreachable")
+        } finally {
+            job.cancel()
+        }
     }
 
     private fun session(
@@ -91,12 +133,12 @@ class PlenaraDaoRobolectricTest {
     @Test
     fun softDeleteAndRestoreSession() = runBlocking {
         val id = dao.insertSession(session())
-        assertEquals(listOf(id), dao.observeSessions().first().map { it.id })
-        assertTrue(dao.observeTrashSessions().first().isEmpty())
+        assertEquals(listOf(id), dao.observeSessions().firstPumped().map { it.id })
+        assertTrue(dao.observeTrashSessions().firstPumped().isEmpty())
 
         assertEquals(1, dao.softDeleteSession(id, now))
-        assertTrue(dao.observeSessions().first().isEmpty())
-        val trashed = dao.observeTrashSessions().first()
+        assertTrue(dao.observeSessions().firstPumped().isEmpty())
+        val trashed = dao.observeTrashSessions().firstPumped()
         assertEquals(listOf(id), trashed.map { it.id })
         assertEquals(now, trashed.single().deletedAt)
         // By-id 查找不过滤（回收站预览/恢复靠它）。
@@ -107,8 +149,8 @@ class PlenaraDaoRobolectricTest {
 
         assertEquals(1, dao.restoreSession(id))
         assertEquals(0L, dao.sessionById(id)!!.deletedAt)
-        assertEquals(listOf(id), dao.observeSessions().first().map { it.id })
-        assertTrue(dao.observeTrashSessions().first().isEmpty())
+        assertEquals(listOf(id), dao.observeSessions().firstPumped().map { it.id })
+        assertTrue(dao.observeTrashSessions().firstPumped().isEmpty())
     }
 
     @Test
@@ -122,12 +164,12 @@ class PlenaraDaoRobolectricTest {
         assertEquals(1, dao.softDeleteCard(cardId, now))
         assertEquals(0, dao.softDeleteSource(sourceId, now + 1))
 
-        assertTrue(dao.observeSources().first().isEmpty())
-        assertTrue(dao.observeWrongAnswers().first().isEmpty())
-        assertTrue(dao.observeFlashcards().first().isEmpty())
-        assertEquals(listOf(sourceId), dao.observeTrashSources().first().map { it.id })
-        assertEquals(listOf(wrongId), dao.observeTrashWrong().first().map { it.id })
-        assertEquals(listOf(cardId), dao.observeTrashCards().first().map { it.id })
+        assertTrue(dao.observeSources().firstPumped().isEmpty())
+        assertTrue(dao.observeWrongAnswers().firstPumped().isEmpty())
+        assertTrue(dao.observeFlashcards().firstPumped().isEmpty())
+        assertEquals(listOf(sourceId), dao.observeTrashSources().firstPumped().map { it.id })
+        assertEquals(listOf(wrongId), dao.observeTrashWrong().firstPumped().map { it.id })
+        assertEquals(listOf(cardId), dao.observeTrashCards().firstPumped().map { it.id })
         assertEquals(3, dao.countTrash())
         assertEquals(1, dao.countTrashSources())
         assertEquals(1, dao.countTrashWrong())
@@ -142,7 +184,7 @@ class PlenaraDaoRobolectricTest {
         assertEquals(1, dao.restoreWrong(wrongId))
         assertEquals(1, dao.restoreCard(cardId))
         assertEquals(0, dao.countTrash())
-        assertEquals(listOf(sourceId), dao.observeSources().first().map { it.id })
+        assertEquals(listOf(sourceId), dao.observeSources().firstPumped().map { it.id })
         assertEquals(wrongId, dao.openWrongByQuestion("错题")!!.id)
         assertEquals(cardId, dao.cardByFront("卡")!!.id)
     }
@@ -153,7 +195,7 @@ class PlenaraDaoRobolectricTest {
         val newer = dao.insertSession(session("新删", deletedAt = now))
         assertEquals(
             listOf(newer, older),
-            dao.observeTrashSessions().first().map { it.id },
+            dao.observeTrashSessions().firstPumped().map { it.id },
         )
     }
 
@@ -251,7 +293,7 @@ class PlenaraDaoRobolectricTest {
         )
         assertEquals(
             listOf(third, second, first),
-            dao.observeEvidence("函数").first().map { it.id },
+            dao.observeEvidence("函数").firstPumped().map { it.id },
         )
         assertEquals(listOf("quiz", "variant", "review"), dao.evidenceFor("函数").map { it.kind })
         assertEquals(0.5, dao.evidenceFor("函数").first().weight, 1e-9)
@@ -266,7 +308,7 @@ class PlenaraDaoRobolectricTest {
         assertEquals(4, dao.evidenceSince(now - 2 * day).size)
         assertTrue(dao.evidenceSince(now + 1).isEmpty())
 
-        val counts = dao.observeEvidenceCounts().first().associateBy { it.concept }
+        val counts = dao.observeEvidenceCounts().firstPumped().associateBy { it.concept }
         assertEquals(3, counts.getValue("函数").count)
         assertEquals(now, counts.getValue("函数").lastAt)
         assertEquals(1, counts.getValue("极限").count)
@@ -350,7 +392,7 @@ class PlenaraDaoRobolectricTest {
         assertEquals(1, dao.allWrongOnce().size)
         assertEquals(1, dao.allCardsOnce().size)
         // 活行观察流则过滤。
-        assertEquals(1, dao.observeSessions().first().size)
+        assertEquals(1, dao.observeSessions().firstPumped().size)
     }
 
     @Test
@@ -394,11 +436,16 @@ class PlenaraDaoRobolectricTest {
 
         val summary = DataPolicy.runStartupMaintenance(
             context, dao,
-            AppPreferences(trashRetentionDays = 30, autoDeleteHard = false),
+            AppPreferences(
+                trashRetentionDays = 30, autoDeleteHard = false,
+                // 显式关缓存清理：同 sandbox 其他用例可能留下旧缓存文件，
+                // 不能让 summary 断言依赖默认值/文件系统状态。
+                cacheAutoCleanDays = 0,
+            ),
         )
         assertTrue(summary.contains("回收站"))
         assertTrue(summary.contains("移入回收站"))
-        assertEquals(listOf(freshTrash, idle), dao.observeTrashSessions().first()
+        assertEquals(listOf(freshTrash, idle), dao.observeTrashSessions().firstPumped()
             .map { it.id }.sorted())
         assertTrue(dao.sessionById(idle)!!.deletedAt > 0)
         assertEquals(0L, dao.sessionById(active)!!.deletedAt)
@@ -417,7 +464,10 @@ class PlenaraDaoRobolectricTest {
         // retention = 0 永不清理回收站；autoDeleteHard 直接硬删。
         val summary = DataPolicy.runStartupMaintenance(
             context, dao,
-            AppPreferences(trashRetentionDays = 0, autoDeleteHard = true),
+            AppPreferences(
+                trashRetentionDays = 0, autoDeleteHard = true,
+                cacheAutoCleanDays = 0,
+            ),
         )
         assertTrue(summary.contains("删除"))
         assertNull(dao.sessionById(idle))
@@ -428,7 +478,11 @@ class PlenaraDaoRobolectricTest {
     fun dataPolicyNothingToDoReturnsEmpty() = runBlocking {
         dao.insertSession(session("活跃", updatedAt = System.currentTimeMillis()))
         val summary = DataPolicy.runStartupMaintenance(
-            context, dao, AppPreferences(),
+            context, dao,
+            AppPreferences(
+                trashRetentionDays = 30, autoDeleteHard = false,
+                cacheAutoCleanDays = 0,
+            ),
         )
         assertEquals("", summary)
     }
