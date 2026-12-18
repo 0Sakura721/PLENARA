@@ -15,7 +15,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.invokeOnCancellation
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Dns
@@ -195,7 +194,9 @@ object WebFetcher {
         var currentUrl = initialUrl
         var currentCall: Call? = null
         val cancellationHandle =
-            currentCoroutineContext()[Job]?.invokeOnCancellation { currentCall?.cancel() }
+            currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause is CancellationException) currentCall?.cancel()
+            }
         val deadlineNanos =
             System.nanoTime() + TimeUnit.SECONDS.toNanos(OVERALL_TIMEOUT_SECONDS)
         try {
