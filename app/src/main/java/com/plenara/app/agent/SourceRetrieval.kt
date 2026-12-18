@@ -1,6 +1,8 @@
 package com.plenara.app.agent
 
+import com.plenara.app.data.SourceEmbeddingEntity
 import com.plenara.app.data.SourceEntity
+import com.plenara.app.net.VectorMath
 
 /** One retrieved excerpt from a source document. */
 data class SourceExcerpt(
@@ -120,4 +122,66 @@ return "## 学习者提供的资料（优先依据这些内容回答）\n" +
 "资料没有覆盖的部分可以补充你的知识，但要说明那是资料之外的补充，不要假装出自资料。\n\n" +
 body
 }
+
+/**
+ * Hybrid retrieval: when [queryVector] and stored [embeddings] are
+ * available, chunks are ranked by cosine similarity blended with the
+ * keyword overlap used by [retrieve] (0.7 vector + 0.3 keyword, plus a
+ * small title bonus). Without vectors this degrades to [retrieve].
+ * Embeddings whose source is not in [sources] are ignored, as are
+ * stale vectors whose dimension differs from [queryVector] (their
+ * cosine is 0, so they can still rank on keywords alone).
+ */
+fun retrieveHybrid(
+    sources: List<SourceEntity>,
+    query: String,
+    embeddings: List<SourceEmbeddingEntity>,
+    queryVector: FloatArray?,
+    limit: Int = 4,
+): List<SourceExcerpt> {
+    if (sources.isEmpty() || limit <= 0) return emptyList()
+    if (queryVector == null || queryVector.isEmpty() || embeddings.isEmpty()) {
+        return retrieve(sources, query, limit)
+    }
+    val sourceById = sources.associateBy { it.id }
+    val queryTerms = terms(query)
+    val titleBonusById = sources.associate { source ->
+        val titleTerms = terms(source.title)
+        source.id to queryTerms.count { it in titleTerms } * 0.05
+    }
+    val bestByChunk = LinkedHashMap<Pair<Long, String>, SourceExcerpt>()
+    for (embedding in embeddings) {
+        val source = sourceById[embedding.sourceId] ?: continue
+        if (embedding.chunkText.isBlank()) continue
+        val cosine = VectorMath.cosine(
+            queryVector,
+            VectorMath.fromJson(embedding.vectorJson),
+        ).toDouble()
+        val chunkTerms = terms(embedding.chunkText)
+        val hits = if (queryTerms.isEmpty()) {
+            0
+        } else {
+            queryTerms.count { it in chunkTerms }
+        }
+        if (cosine < MIN_COSINE && hits == 0) continue
+        val keywordScore = if (queryTerms.isEmpty()) {
+            0.0
+        } else {
+            hits.toDouble() / queryTerms.size
+        }
+        val score = VECTOR_WEIGHT * cosine +
+            (1.0 - VECTOR_WEIGHT) * keywordScore +
+            (titleBonusById[source.id] ?: 0.0)
+        val key = source.id to embedding.chunkText
+        val existing = bestByChunk[key]
+        if (existing == null || score > existing.score) {
+            bestByChunk[key] = SourceExcerpt(source.title, embedding.chunkText, score)
+        }
+    }
+    if (bestByChunk.isEmpty()) return retrieve(sources, query, limit)
+    return bestByChunk.values.sortedByDescending { it.score }.take(limit)
+}
+
+private const val VECTOR_WEIGHT = 0.7
+private const val MIN_COSINE = 0.05
 }

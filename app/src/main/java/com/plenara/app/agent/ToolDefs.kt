@@ -37,12 +37,27 @@ object LearningTools {
         "web_search" to "联网搜索",
         "fetch_url" to "抓取网页",
         "run_js" to "执行 JS 验证",
+        "save_note" to "保存笔记",
+        "create_task" to "创建任务",
+        "update_goal" to "更新目标",
+        "schedule_review" to "安排复习",
+        "add_wrong_answer" to "记入错题本",
+        "update_concept" to "更新概念证据",
+        "set_reminder" to "设置提醒",
+        "ask_user" to "向你提问",
+        "delegate" to "派子代理",
+        "create_file" to "生成文件",
+        "export_flashcards" to "导出闪卡",
+        "generate_image" to "生成图片",
+        "update_plan" to "更新任务计划",
+        "save_long_memory" to "保存长期记忆",
+        "search_long_memory" to "查长期记忆",
     )
 
     /** Tools that only read local state / the web; safe to run in parallel. */
     val READ_TOOLS: Set<String> = setOf(
         "get_learner_state", "search_wrong_answers", "search_sources",
-        "list_sources", "get_review_queue", "search_sessions",
+        "list_sources", "get_review_queue", "search_sessions", "search_long_memory",
         "web_search", "fetch_url",
     )
 
@@ -60,6 +75,10 @@ object LearningTools {
         includeWebSearch: Boolean = false,
         includeFetchUrl: Boolean = true,
         includeRunJs: Boolean = true,
+        includeAskUser: Boolean = true,
+        includeDelegate: Boolean = true,
+        includeImageGen: Boolean = false,
+        customToolSchemas: List<JSONObject> = emptyList(),
     ): String = JSONArray().apply {
         put(
             tool(
@@ -374,6 +393,10 @@ object LearningTools {
                         "或搜索结果需要读全文时调用；引用时标注来源链接。",
                     properties = JSONObject().apply {
                         put("url", stringProp("完整的 http/https 链接"))
+                        put("offset", JSONObject().apply {
+                            put("type", "integer"); put("minimum", 0)
+                            put("description", "长文续读起始字符位置，默认 0；上次结果提示有后续时传入")
+                        })
                     },
                     required = listOf("url"),
                 ),
@@ -395,13 +418,67 @@ object LearningTools {
                 ),
             )
         }
+
+        // ---- v0.10.0 全实力工具 ----
+        put(tool("save_note", "把笔记/总结保存到资料库，之后可检索引用。学习者说「记下来/存一下」或产出了值得长期保留的总结时调用。",
+            JSONObject().apply { put("title", stringProp("笔记标题")); put("content", stringProp("笔记正文（Markdown）")) },
+            listOf("title", "content")))
+        put(tool("create_task", "创建一个学习任务（显示在今日）。学习者布置作业/计划时调用。dateKey 为 yyyy-MM-dd，省略=今天。",
+            JSONObject().apply { put("title", stringProp("任务内容")); put("dateKey", stringProp("日期 yyyy-MM-dd，可省略")); put("goalTitle", stringProp("所属目标名，可省略")) },
+            listOf("title")))
+        put(tool("update_goal", "新建或更新学习目标。学习者定下阶段目标时调用。",
+            JSONObject().apply { put("title", stringProp("目标名")); put("deadlineDays", JSONObject().apply{put("type","integer");put("description","几天后截止，可省略")}); put("dailyMinutes", JSONObject().apply{put("type","integer");put("description","每日分钟数，可省略")}) },
+            listOf("title")))
+        put(tool("schedule_review", "把某个概念安排到指定天数后复习。发现薄弱点需要巩固时调用。",
+            JSONObject().apply { put("concept", stringProp("概念名")); put("inDays", JSONObject().apply{put("type","integer");put("minimum",0);put("maximum",60);put("description","几天后复习，0=今天")}) },
+            listOf("concept", "inDays")))
+        put(tool("add_wrong_answer", "把一道做错的题记入错题本。学习者答错且值得复盘时调用。",
+            JSONObject().apply { put("question", stringProp("题干")); put("options", JSONObject().apply{put("type","array");put("items",JSONObject().apply{put("type","string")});put("description","选项")}); put("selectedIndex", JSONObject().apply{put("type","integer")}); put("answerIndex", JSONObject().apply{put("type","integer")}); put("explanation", stringProp("错因与正确思路")); put("concept", stringProp("概念名")) },
+            listOf("question", "options", "selectedIndex", "answerIndex")))
+        put(tool("update_concept", "更新单个概念掌握度并记录证据链。拿到真实证据（答对/答错/复述/暴露误解）时调用，evidence 写清证据，confidence 为你的置信度 0-1。",
+            JSONObject().apply { put("concept", stringProp("概念名")); put("mastery", JSONObject().apply{put("type","number");put("minimum",0);put("maximum",1)}); put("evidence", stringProp("证据文本")); put("confidence", JSONObject().apply{put("type","number");put("minimum",0);put("maximum",1)}); put("misconception", stringProp("错误认识，可省略")) },
+            listOf("concept", "mastery", "evidence")))
+        put(tool("set_reminder", "设置一个提醒通知。学习者说「提醒我…」时调用。minutesFromNow 为多少分钟后。",
+            JSONObject().apply { put("title", stringProp("提醒内容")); put("minutesFromNow", JSONObject().apply{put("type","integer");put("minimum",1);put("maximum",43200)}) },
+            listOf("title", "minutesFromNow")))
+        if (includeAskUser) {
+            put(tool("ask_user", "向学习者结构化提问并等待回答。关键分歧、需要学习者做选择/自评/确认方向时调用；不要滥用，简单问题直接问。给 2-4 个选项，学习者也可自由输入。",
+                JSONObject().apply { put("question", stringProp("问题")); put("options", JSONObject().apply{put("type","array");put("items",JSONObject().apply{put("type","string")});put("minItems",2);put("maxItems",4);put("description","2-4 个选项")}) },
+                listOf("question", "options")))
+        }
+        if (includeDelegate) {
+            put(tool("delegate", "派 1-3 个子代理并行处理独立子任务（如分别查证三个说法、从不同角度分析），结果汇总回你。复杂多线任务才用，简单任务自己做。子代理只有只读工具。",
+                JSONObject().apply { put("tasks", arrayProp("子任务列表（1-3 个）", JSONObject().apply { put("title", stringProp("子任务名")); put("instruction", stringProp("给子代理的完整指令，含背景")) }, listOf("title", "instruction"))) },
+                listOf("tasks")))
+        }
+        put(tool("create_file", "生成一个文件（Markdown/CSV/HTML/JSON/TXT）给学习者，消息内出现文件卡可预览/分享/存资料库。产出表格、讲义、代码清单等适合成文件的内容时调用。",
+            JSONObject().apply { put("name", stringProp("文件名（含扩展名）")); put("content", stringProp("文件内容")) },
+            listOf("name", "content")))
+        put(tool("export_flashcards", "把现有闪卡导出为 Anki 兼容 CSV 文件。学习者想导出/备份闪卡时调用。",
+            JSONObject().apply { put("concept", stringProp("只导出该概念的卡，可省略")) },
+            emptyList()))
+        if (includeImageGen) {
+            put(tool("generate_image", "生成一张图片（示意图/插图）。视觉化能明显帮助理解且学习者需要时调用，不要滥用。",
+                JSONObject().apply { put("prompt", stringProp("图片描述（英文更佳）")) },
+                listOf("prompt")))
+        }
+        put(tool("update_plan", "维护本轮任务计划清单（学习页顶部进度条）。开始多步骤长任务时先列计划，每完成一步更新状态。steps 每项含 title 与 status(todo/doing/done)。",
+            JSONObject().apply { put("steps", arrayProp("计划步骤", JSONObject().apply { put("title", stringProp("步骤")); put("status", stringProp("todo/doing/done")) }, listOf("title", "status"))) },
+            listOf("steps")))
+        put(tool("save_long_memory", "保存一条跨会话长期记忆（学习者偏好、背景、长期目标、重要结论）。学到值得长期记住的信息时调用，不要存流水账。",
+            JSONObject().apply { put("text", stringProp("记忆内容（一句话）")); put("kind", stringProp("类别：偏好/背景/目标/结论")) },
+            listOf("text")))
+        put(tool("search_long_memory", "检索跨会话长期记忆。需要回忆学习者偏好/背景/之前结论时调用。",
+            JSONObject().apply { put("query", stringProp("关键词，可省略=列最近")) },
+            emptyList()))
+        customToolSchemas.forEach { put(it) }
     }.toString()
 
     /** One-line human summary of tool arguments for the timeline UI. */
     fun argsSummary(call: ToolCallData): String {
         val args = parseArgs(call.argumentsJson) ?: return ""
         val keys = listOf(
-            "query", "url", "concept", "title", "question", "code",
+            "query", "url", "concept", "title", "question", "code", "name", "prompt", "text",
         )
         for (key in keys) {
             val value = args.optString(key).trim()
