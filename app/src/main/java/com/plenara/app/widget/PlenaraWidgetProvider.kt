@@ -80,6 +80,8 @@ private fun buildRemoteViews(context: Context): RemoteViews {
             R.id.widget_btn_ask,
             openAppPendingIntent(context, requestCode = 7_102, route = "ask") {
                 putExtra("quick_ask", true)
+                // 打开学习页后自动聚焦输入框并弹出键盘（v0.11.0）。
+                putExtra("focus_input", true)
             },
         )
         setOnClickPendingIntent(
