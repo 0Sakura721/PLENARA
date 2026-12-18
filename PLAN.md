@@ -72,3 +72,18 @@ course marketplace, built-in content library.
   Ask before creating.
 - Open: first model provider to test with (BYOK key supplied by user at
   runtime in-app, never in chat).
+
+## v0.2.0 完整版（2026-12-18）
+
+用户反馈：要中文页面、做完全体、加大 DIY。v0.2.0 已实现：
+
+- 全中文四页签：今日 / 学习 / 复习 / 我的。
+- 学习：自研 Markdown 渲染、交互测验卡、闪卡生成、学习计划清单、
+  六种学习模式 + 五档深度、图片/文件/语音输入、停止/重生成/编辑重发、
+  消息朗读与导出、会话搜索/置顶/重命名、自定义快捷指令。
+- 复习：闪卡 SRS 四档评分、概念管理、学习统计图表。
+- DIY：多服务商档案（测试连接/拉模型列表）、主题与 RGB 自定义色、
+  字体/气泡/圆角、导师人格 + 自定义系统提示词、模型参数真实下发、
+  功能开关、数据导入导出。
+- 工程：versionCode 2 / 0.2.0；Room v2 破坏性迁移（旧会话清空，
+  设置与 Key 迁移保留）；无新依赖，Markdown/图表/取色均为自研。
