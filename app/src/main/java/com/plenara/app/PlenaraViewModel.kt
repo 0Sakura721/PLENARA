@@ -80,6 +80,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.flowOf
@@ -133,7 +134,20 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     private val chatClient = ChatClient()
     private val searchClient = SearchClient()
 
-    val prefs: StateFlow<AppPreferences> = settingsStore.prefs.stateIn(
+    // v0.10.1 zero-latency: optimistic prefs overlay. A tap updates
+    // the UI in the same frame; DataStore writes are coalesced
+    // (sliders fire dozens of transforms per drag) and flushed in
+    // order shortly after. The overlay clears once the stored value
+    // catches up, or after a short timeout so direct store writes
+    // (saveConfig etc.) are never masked for long.
+    private val optimisticPrefs = MutableStateFlow<AppPreferences?>(null)
+    private val pendingPrefTransforms =
+        mutableListOf<(AppPreferences) -> AppPreferences>()
+    private var prefFlushJob: Job? = null
+
+    val prefs: StateFlow<AppPreferences> = combine(
+        settingsStore.prefs, optimisticPrefs,
+    ) { stored, optimistic -> optimistic ?: stored }.stateIn(
         viewModelScope, SharingStarted.Eagerly, AppPreferences(),
     )
 
@@ -4353,7 +4367,31 @@ body.toRequestBody("application/json".toMediaType()),
     // ---------- Preferences, tutors, profiles ----------
 
     fun updatePrefs(transform: (AppPreferences) -> AppPreferences) {
-        viewModelScope.launch { settingsStore.update(transform) }
+        optimisticPrefs.value = transform(prefs.value)
+        synchronized(pendingPrefTransforms) {
+            pendingPrefTransforms += transform
+        }
+        prefFlushJob?.cancel()
+        prefFlushJob = viewModelScope.launch {
+            delay(180)
+            val batch = synchronized(pendingPrefTransforms) {
+                val copy = pendingPrefTransforms.toList()
+                pendingPrefTransforms.clear()
+                copy
+            }
+            if (batch.isNotEmpty()) {
+                settingsStore.update { current ->
+                    batch.fold(current) { acc, t -> t(acc) }
+                }
+            }
+            // Give the stored flow a moment to catch up, then drop
+            // the overlay (unless a newer tap replaced it meanwhile).
+            val applied = optimisticPrefs.value
+            delay(600)
+            if (optimisticPrefs.value == applied) {
+                optimisticPrefs.value = null
+            }
+        }
     }
 
     fun completeOnboarding() {
