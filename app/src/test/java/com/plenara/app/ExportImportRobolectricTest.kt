@@ -456,7 +456,7 @@ class ExportImportRobolectricTest {
                         put("createdAt", now)
                     },
                 ),
-            ),
+            )
         }.toString()
 
         import(viewModel, broken)
