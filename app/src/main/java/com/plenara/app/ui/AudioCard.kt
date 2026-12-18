@@ -278,7 +278,7 @@ private class SegmentSpeaker(
             engineFailed = true
             pendingPlay = false
             isPreparing = false
-            setPlaying(false)
+            updatePlayingState(false)
         }
     }
 
@@ -311,7 +311,7 @@ private class SegmentSpeaker(
     fun pause() {
         if (!playing) return
         invalidateUtterance()
-        setPlaying(false)
+        updatePlayingState(false)
         isPaused = true
         pendingPlay = false
         isPreparing = false
@@ -320,7 +320,7 @@ private class SegmentSpeaker(
 
     fun stop() {
         invalidateUtterance()
-        setPlaying(false)
+        updatePlayingState(false)
         isPaused = false
         isFinished = false
         pendingPlay = false
@@ -331,7 +331,7 @@ private class SegmentSpeaker(
 
     fun shutdown() {
         invalidateUtterance()
-        setPlaying(false)
+        updatePlayingState(false)
         pendingPlay = false
         isPreparing = false
         tts?.stop()
@@ -340,7 +340,7 @@ private class SegmentSpeaker(
     }
 
     private fun startPlayback() {
-        setPlaying(true)
+        updatePlayingState(true)
         if (ready) {
             speakCurrent()
         } else {
@@ -404,7 +404,7 @@ private class SegmentSpeaker(
 
     private fun finishPlayback() {
         invalidateUtterance()
-        setPlaying(false)
+        updatePlayingState(false)
         isPaused = false
         isFinished = true
         pendingPlay = false
@@ -416,7 +416,7 @@ private class SegmentSpeaker(
         utteranceSeq++
     }
 
-    private fun setPlaying(value: Boolean) {
+    private fun updatePlayingState(value: Boolean) {
         playing = value
         isPlaying = value
     }
