@@ -207,7 +207,7 @@ fun HomeScreen(
                         HomeHeroDecor()
                         Column(
                             modifier = Modifier.padding(
-                                horizontal = 18.dp, vertical = 18.dp,
+                                horizontal = 20.dp, vertical = 20.dp,
                             ),
                         ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -225,27 +225,27 @@ fun HomeScreen(
                                 Text(
                                     dateLine,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = Color.White.copy(alpha = 0.80f),
-                                    modifier = Modifier.padding(top = 2.dp),
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    modifier = Modifier.padding(top = 4.dp),
                                 )
                                 Row(
                                     modifier = Modifier
                                         .padding(top = 12.dp)
                                         .clip(RoundedCornerShape(999.dp))
-                                        .background(Color.White.copy(alpha = 0.16f))
+                                        .background(Color.White.copy(alpha = 0.20f))
                                         .border(
                                             0.7.dp,
-                                            Color.White.copy(alpha = 0.30f),
+                                            Color.White.copy(alpha = 0.38f),
                                             RoundedCornerShape(999.dp),
                                         )
-                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     PIcon(
                                         kind = PIconKind.Flame,
                                         color = Color(0xFFFFB25E),
-                                        size = 17.dp,
+                                        size = 18.dp,
                                     )
                                     Text(
                                         "连续学习 $streak 天",
@@ -257,7 +257,7 @@ fun HomeScreen(
                                         Text(
                                             "· 补签卡 ${growth.freezeCount}",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = Color.White.copy(alpha = 0.80f),
+                                            color = Color.White.copy(alpha = 0.88f),
                                         )
                                     }
                                 }
@@ -268,7 +268,7 @@ fun HomeScreen(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 val ringGlow = Color.White.copy(alpha = 0.20f)
-                                val ringTrack = Color.White.copy(alpha = 0.30f)
+                                val ringTrack = Color.White.copy(alpha = 0.36f)
                                 Canvas(modifier = Modifier.size(84.dp)) {
                                     val stroke = 9.dp.toPx()
                                     val inset = stroke / 2f + 3.dp.toPx()
@@ -346,7 +346,7 @@ fun HomeScreen(
                                         "${growth.xp} XP",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color.White.copy(alpha = 0.82f),
+                                        color = Color.White.copy(alpha = 0.90f),
                                     )
                                 }
                             }
@@ -360,8 +360,8 @@ fun HomeScreen(
                             },
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color.White.copy(alpha = 0.88f),
-                            modifier = Modifier.padding(top = 14.dp),
+                            color = Color.White.copy(alpha = 0.92f),
+                            modifier = Modifier.padding(top = 16.dp),
                         )
                         PProgressBar(
                             progress = if (todayTasks.isEmpty()) {
@@ -369,10 +369,10 @@ fun HomeScreen(
                             } else {
                                 tasksDone.toFloat() / todayTasks.size
                             },
-                            height = 9.dp,
+                            height = 8.dp,
                             color = Color(0xFFFFD98A),
-                            trackColor = Color.White.copy(alpha = 0.28f),
-                            modifier = Modifier.padding(top = 7.dp),
+                            trackColor = Color.White.copy(alpha = 0.32f),
+                            modifier = Modifier.padding(top = 8.dp),
                         )
                         }
                     }
@@ -397,14 +397,15 @@ fun HomeScreen(
                                     "PLENARA 使用你自己的模型接口，三步就能配好：" +
                                         "选服务商、粘贴密钥、测试连接。",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.padding(top = 6.dp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 4.dp),
                                 )
                                 Button(
                                     onClick = { showSetupWizard = true },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 52.dp)
-                                        .padding(top = 12.dp),
+                                        .padding(top = 16.dp),
                                 ) { Text("填入 API 密钥开始") }
                             } else if (lastSession != null) {
                                 Text(
@@ -415,12 +416,13 @@ fun HomeScreen(
                                 Text(
                                     lastSession.title,
                                     style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(top = 4.dp),
                                 )
                                 Row(
-                                    modifier = Modifier.padding(top = 12.dp),
+                                    modifier = Modifier.padding(top = 16.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Button(
@@ -445,20 +447,21 @@ fun HomeScreen(
                                 Text(
                                     "说出一个目标、贴一道题，或点下面的主题直接开始。",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.padding(top = 6.dp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 4.dp),
                                 )
                                 Button(
                                     onClick = { onOpenSession(null) },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 52.dp)
-                                        .padding(top = 12.dp),
+                                        .padding(top = 16.dp),
                                 ) { Text("开始新学习") }
                             }
                             // 一键主题：点一下直接开新会话并发出第一句。
                             val topicAccents = rememberSectionAccents(6)
                             FlowRow(
-                                modifier = Modifier.padding(top = 12.dp),
+                                modifier = Modifier.padding(top = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
@@ -471,10 +474,10 @@ fun HomeScreen(
                                     Row(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(999.dp))
-                                            .background(chipColor.copy(alpha = 0.14f))
+                                            .background(chipColor.copy(alpha = 0.16f))
                                             .border(
                                                 0.8.dp,
-                                                chipColor.copy(alpha = 0.42f),
+                                                chipColor.copy(alpha = 0.50f),
                                                 RoundedCornerShape(999.dp),
                                             )
                                             .pressScale(
@@ -496,9 +499,9 @@ fun HomeScreen(
                                                     showSetupWizard = true
                                                 }
                                             }
-                                            .padding(horizontal = 13.dp, vertical = 9.dp),
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
                                         Box(
                                             modifier = Modifier
@@ -642,7 +645,7 @@ fun HomeScreen(
                                     onClick = onStartReview,
                                 ),
                             containerColor = MaterialTheme.colorScheme
-                                .reviewColor.copy(alpha = 0.12f),
+                                .reviewColor.copy(alpha = 0.14f),
                         ) {
                             Row(
                                 modifier = Modifier.padding(16.dp),
@@ -666,7 +669,7 @@ fun HomeScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme
                                             .onSurfaceVariant,
-                                        modifier = Modifier.padding(top = 2.dp),
+                                        modifier = Modifier.padding(top = 4.dp),
                                     )
                                 }
                                 Text(
@@ -684,7 +687,7 @@ fun HomeScreen(
             // 今日任务
             item {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     HomeSectionTitle("今日任务", modifier = Modifier.weight(1f))
@@ -703,6 +706,7 @@ fun HomeScreen(
                                 "今天没有待办任务，享受一下轻松的时光，或添加一个新任务。"
                             },
                             style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(16.dp),
                         )
                     }
@@ -719,7 +723,7 @@ fun HomeScreen(
                                 checked = task.done,
                                 onCheckedChange = { viewModel.toggleGoalTask(task) },
                             )
-                            Column(modifier = Modifier.weight(1f).padding(vertical = 10.dp)) {
+                            Column(modifier = Modifier.weight(1f).padding(vertical = 12.dp)) {
                                 Text(
                                     task.title,
                                     style = MaterialTheme.typography.bodyLarge,
@@ -748,7 +752,7 @@ fun HomeScreen(
                                         } else {
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         },
-                                        modifier = Modifier.padding(top = 2.dp),
+                                        modifier = Modifier.padding(top = 4.dp),
                                     )
                                 }
                             }
@@ -763,7 +767,7 @@ fun HomeScreen(
             // 学习目标
             item {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     HomeSectionTitle("学习目标", modifier = Modifier.weight(1f))
@@ -777,10 +781,11 @@ fun HomeScreen(
                             Text(
                                 "定一个目标，PLENARA 会帮你拆成每天的任务。",
                                 style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Button(
                                 onClick = { showNewGoal = true },
-                                modifier = Modifier.padding(top = 12.dp),
+                                modifier = Modifier.padding(top = 16.dp),
                             ) { Text("新建目标") }
                         }
                     }
@@ -815,13 +820,13 @@ fun HomeScreen(
                                 PProgressBar(
                                     progress = doneCount.toFloat() / tasksOfGoal.size,
                                     height = 8.dp,
-                                    modifier = Modifier.padding(top = 10.dp),
+                                    modifier = Modifier.padding(top = 12.dp),
                                 )
                             }
                             FlowRow(
-                                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                                modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Button(
                                     onClick = {
@@ -884,10 +889,10 @@ fun HomeScreen(
                                             brush = Brush.verticalGradient(
                                                 listOf(
                                                     barColor2.copy(
-                                                        alpha = if (index == last7.lastIndex) 1f else 0.65f,
+                                                        alpha = if (index == last7.lastIndex) 1f else 0.78f,
                                                     ),
                                                     barColor.copy(
-                                                        alpha = if (index == last7.lastIndex) 1f else 0.65f,
+                                                        alpha = if (index == last7.lastIndex) 1f else 0.78f,
                                                     ),
                                                 ),
                                             ),
@@ -907,7 +912,7 @@ fun HomeScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme
                                         .onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 6.dp),
+                                    modifier = Modifier.padding(top = 8.dp),
                                 )
                             }
                         }
@@ -923,7 +928,7 @@ fun HomeScreen(
                                 ) {
                                     val ringColor = MaterialTheme.colorScheme.growthColor
                                     val trackColor = MaterialTheme.colorScheme
-                                        .growthColor.copy(alpha = 0.16f)
+                                        .growthColor.copy(alpha = 0.24f)
                                     Canvas(modifier = Modifier.size(56.dp)) {
                                         drawArc(
                                             color = trackColor,
@@ -953,7 +958,7 @@ fun HomeScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme
                                         .onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 6.dp),
+                                    modifier = Modifier.padding(top = 8.dp),
                                 )
                             }
                         }
@@ -961,7 +966,7 @@ fun HomeScreen(
                         HomeFlatCard(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(18.dp))
+                                .clip(RoundedCornerShape(20.dp))
                                 .plenaraPressScaleClickable(
                                     prefs.motionLevel,
                                     onClick = onStartReview,
@@ -999,7 +1004,7 @@ fun HomeScreen(
             }
 
             if (recent.isNotEmpty()) {
-                item { HomeSectionTitle("最近会话") }
+                item { HomeSectionTitle("最近会话", modifier = Modifier.padding(top = 8.dp)) }
                 item {
                     HomeFlatCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(vertical = 4.dp)) {
@@ -1016,7 +1021,7 @@ fun HomeScreen(
                                     onClick = { onOpenSession(session.id) },
                                 )
                                 if (index < recent.lastIndex) {
-                                    HairlineDivider()
+                                    HairlineDivider(indent = 70.dp)
                                 }
                             }
                         }
@@ -1032,18 +1037,20 @@ fun HomeScreen(
                             Text(
                                 "还没有追踪中的概念。开始一次学习后，PLENARA 会根据你的表现记录掌握度。",
                                 style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 8.dp),
                             )
                         } else {
                             Text(
                                 "共 ${concepts.size} 个概念，平均掌握 $averageMastery%",
                                 style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.padding(top = 6.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp),
                             )
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(16.dp))
                             MasteryBars(buckets)
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 listOf("0–20%", "20–40%", "40–60%", "60–80%", "80–100%").forEach {
@@ -1084,7 +1091,7 @@ fun HomeScreen(
                                     todayRows.sumOf { it.completionTokens },
                                 ) + " tokens",
                                 style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.padding(top = 6.dp),
+                                modifier = Modifier.padding(top = 8.dp),
                             )
                             Text(
                                 "累计：输入 " + DeepSeek.formatTokens(
@@ -1096,20 +1103,21 @@ fun HomeScreen(
                                 ) + "）tokens" +
                                     (hitRate?.let { " · 缓存命中 $it" } ?: ""),
                                 style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 4.dp),
                             )
                             Text(
                                 "缓存命中越多越省钱；费用以服务商账单为准。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 6.dp),
+                                modifier = Modifier.padding(top = 8.dp),
                             )
                         }
                     }
                 }
             }
 
-            item { Spacer(Modifier.height(28.dp + bottomBarInset)) }
+            item { Spacer(Modifier.height(24.dp + bottomBarInset)) }
         }
 
     }
@@ -1294,7 +1302,7 @@ private fun AddGoalTaskDialog(
     )
 }
 
-/** Flat Telegram-style card: no elevation, hairline border, 18dp radius. */
+/** Flat card: soft elevation, defined hairline border, 20dp radius. */
 @Composable
 private fun HomeFlatCard(
     modifier: Modifier = Modifier,
@@ -1306,9 +1314,11 @@ private fun HomeFlatCard(
     val colors = CardDefaults.cardColors(
         containerColor = containerColor ?: scheme.surfaceContainerLow,
     )
+    // outline (not outlineVariant) keeps the edge readable on the
+    // porcelain light background without hardening the dark theme.
     val border = BorderStroke(
-        0.7.dp,
-        scheme.outlineVariant.copy(alpha = 0.9f),
+        0.8.dp,
+        scheme.outline.copy(alpha = 0.55f),
     )
     val elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
     if (onClick != null) {
@@ -1420,26 +1430,26 @@ private fun HomeQuickEntryCard(
 ) {
     HomeFlatCard(
         modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(20.dp))
             .plenaraPressScaleClickable(motionLevel, onClick = entry.onClick),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(3.5.dp)
+                .height(4.dp)
                 .background(
                     Brush.horizontalGradient(
                         listOf(entry.color, entry.color.shiftHue(-32f)),
                     ),
                 ),
         )
-        Column(modifier = Modifier.padding(14.dp)) {
-            PIconChip(kind = entry.icon, color = entry.color, size = 38.dp)
+        Column(modifier = Modifier.padding(16.dp)) {
+            PIconChip(kind = entry.icon, color = entry.color, size = 40.dp)
             Text(
                 entry.title,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(top = 10.dp),
+                modifier = Modifier.padding(top = 12.dp),
             )
             Text(
                 entry.subtitle,
@@ -1489,7 +1499,16 @@ private fun MasteryBars(buckets: List<Int>) {
             val barHeight = size.height * count / maxCount
             val visibleHeight = maxOf(barHeight, 4.dp.toPx())
             drawRoundRect(
-                brush = Brush.verticalGradient(listOf(barColor2, barColor)),
+                brush = if (count == 0) {
+                    Brush.verticalGradient(
+                        listOf(
+                            baseline.copy(alpha = 0.55f),
+                            baseline.copy(alpha = 0.55f),
+                        ),
+                    )
+                } else {
+                    Brush.verticalGradient(listOf(barColor2, barColor))
+                },
                 topLeft = Offset(
                     x = slot * index + (slot - barWidth) / 2f,
                     y = size.height - visibleHeight,

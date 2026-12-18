@@ -53,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 // ===========================================================================
 // PLENARA design system v0.9.0 — shared tokens & components ("墨与极光").
@@ -70,18 +71,27 @@ object PDim {
     val gapM = 12.dp
     val gapL = 16.dp
     val gapXl = 24.dp
+    val gapXxl = 32.dp
+    // Section rhythm: generous air above a group, tight to its card.
+    val sectionTop = 22.dp
+    val sectionBottom = 10.dp
+    val radiusXs = 10.dp
     val radiusS = 12.dp
     val radiusM = 16.dp
     val radiusL = 20.dp
     val radiusXl = 26.dp
-    val hairline = 0.7.dp
+    // 0.8dp: at 0.7dp the light hairline antialiased into the
+    // porcelain backdrop (v0.11.2 anti-washout pass).
+    val hairline = 0.8.dp
+    // Card outline: a full step above the hairline in light theme.
+    val cardBorder = 1.dp
 }
 
 // Semantic colors, tuned per theme (ColorScheme has no success/warning).
 val ColorScheme.successColor: Color
     get() = if (background.luminance() < 0.5f) Color(0xFF4CC38A) else Color(0xFF1E7A46)
 val ColorScheme.warningColor: Color
-    get() = if (background.luminance() < 0.5f) Color(0xFFF5B84C) else Color(0xFF9A6206)
+    get() = if (background.luminance() < 0.5f) Color(0xFFF5B84C) else Color(0xFF8A5604)
 val ColorScheme.infoColor: Color
     get() = if (background.luminance() < 0.5f) Color(0xFF6CB2F5) else Color(0xFF0B5FA5)
 
@@ -89,13 +99,13 @@ val ColorScheme.infoColor: Color
 // pages read at a glance instead of one washed accent everywhere.
 // Fixed semantic hues (tuned per theme), independent of the DIY accent.
 val ColorScheme.reviewColor: Color
-    get() = if (background.luminance() < 0.5f) Color(0xFF3ECF8E) else Color(0xFF12805C)
+    get() = if (background.luminance() < 0.5f) Color(0xFF3ECF8E) else Color(0xFF0E7351)
 val ColorScheme.wrongColor: Color
-    get() = if (background.luminance() < 0.5f) Color(0xFFFF9E57) else Color(0xFFC75B12)
+    get() = if (background.luminance() < 0.5f) Color(0xFFFF9E57) else Color(0xFFB34F0E)
 val ColorScheme.growthColor: Color
     get() = if (background.luminance() < 0.5f) Color(0xFFB79CFF) else Color(0xFF6D4AC8)
 val ColorScheme.sourcesColor: Color
-    get() = if (background.luminance() < 0.5f) Color(0xFF45C8D8) else Color(0xFF0E7C8C)
+    get() = if (background.luminance() < 0.5f) Color(0xFF45C8D8) else Color(0xFF0B6E7D)
 
 /**
  * Aurora page backdrop (v0.10.2): warm porcelain / ink base with two
@@ -108,12 +118,17 @@ fun Modifier.auroraBackdrop(): Modifier {
     val scheme = MaterialTheme.colorScheme
     val dark = scheme.background.luminance() < 0.5f
     val base = scheme.background
-    val poolA = scheme.primary.copy(alpha = if (dark) 0.20f else 0.16f)
-    val poolB = scheme.tertiary.copy(alpha = if (dark) 0.16f else 0.13f)
-    val poolC = scheme.secondary.copy(alpha = if (dark) 0.10f else 0.10f)
+    // v0.11.2: light pools drop ~40% and shrink toward the corners.
+    // At 0.16/0.13/0.10 over near-white porcelain the glow lifted the
+    // whole page toward white and erased card edges mid-screen; the
+    // centre now stays clean porcelain so cards keep their contrast.
+    // Dark pools are unchanged (glow on ink is the identity).
+    val poolA = scheme.primary.copy(alpha = if (dark) 0.20f else 0.10f)
+    val poolB = scheme.tertiary.copy(alpha = if (dark) 0.16f else 0.08f)
+    val poolC = scheme.secondary.copy(alpha = if (dark) 0.10f else 0.05f)
     return this.drawBehind {
         drawRect(base)
-        val r = size.maxDimension * 0.72f
+        val r = size.maxDimension * (if (dark) 0.72f else 0.60f)
         drawRect(
             brush = Brush.radialGradient(
                 colors = listOf(poolA, Color.Transparent),
@@ -780,14 +795,14 @@ fun PIconChip(
             .background(
                 Brush.linearGradient(
                     listOf(
-                        color.copy(alpha = if (dark) 0.30f else 0.20f),
-                        color.shiftHue(-28f).copy(alpha = if (dark) 0.18f else 0.12f),
+                        color.copy(alpha = if (dark) 0.30f else 0.17f),
+                        color.shiftHue(-28f).copy(alpha = if (dark) 0.18f else 0.10f),
                     ),
                 ),
             )
             .border(
                 PDim.hairline,
-                color.copy(alpha = if (dark) 0.45f else 0.34f),
+                color.copy(alpha = if (dark) 0.45f else 0.48f),
                 RoundedCornerShape(size * 0.32f),
             ),
         contentAlignment = Alignment.Center,
@@ -807,21 +822,25 @@ fun PCard(
     content: @Composable () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val dark = rememberIsDarkScheme()
     val shape = RoundedCornerShape(PDim.radiusL)
     Box(
         modifier = modifier
             .shadow(
-                elevation = 3.dp,
+                // Light: 2dp with a whisper of accent tint (was 3dp at
+                // 0.10/0.16, a colored haze). Dark: 0dp — depth comes
+                // from the ink tone steps, never a glow shadow.
+                elevation = if (dark) 0.dp else 2.dp,
                 shape = shape,
                 clip = false,
-                ambientColor = scheme.primary.copy(alpha = 0.10f),
-                spotColor = scheme.primary.copy(alpha = 0.16f),
+                ambientColor = scheme.primary.copy(alpha = 0.06f),
+                spotColor = scheme.primary.copy(alpha = 0.10f),
             )
             .clip(shape)
             .background(containerColor)
             .border(
-                PDim.hairline,
-                scheme.outlineVariant.copy(alpha = 0.85f),
+                if (dark) PDim.hairline else PDim.cardBorder,
+                scheme.outlineVariant.copy(alpha = if (dark) 0.9f else 1f),
                 shape,
             )
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
@@ -830,7 +849,7 @@ fun PCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(3.5.dp)
+                    .height(3.dp)
                     .background(
                         Brush.horizontalGradient(
                             listOf(accent, accent.shiftHue(-32f)),
@@ -855,21 +874,40 @@ fun PSectionTitle(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = 4.dp, end = 4.dp, top = 20.dp, bottom = 8.dp),
+            .padding(
+                start = 4.dp,
+                end = 4.dp,
+                top = PDim.sectionTop,
+                bottom = PDim.sectionBottom,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // Haloed accent dot: solid core + faint ring, so the section
+        // marker holds its own against the aurora backdrop.
         Box(
             modifier = Modifier
-                .size(7.dp)
+                .size(14.dp)
                 .clip(CircleShape)
-                .background(
-                    Brush.linearGradient(listOf(accent, accent.shiftHue(-30f))),
-                ),
-        )
-        Spacer(Modifier.width(8.dp))
+                .background(accent.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(accent, accent.shiftHue(-30f)),
+                        ),
+                    ),
+            )
+        }
+        Spacer(Modifier.width(9.dp))
         Text(
             text = text,
-            style = MaterialTheme.typography.titleSmall,
+            style = MaterialTheme.typography.titleSmall.copy(
+                letterSpacing = 0.3.sp,
+            ),
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
@@ -883,7 +921,7 @@ fun PHairline(indent: Dp = 0.dp, modifier: Modifier = Modifier) {
     HorizontalDivider(
         modifier = modifier.padding(start = indent),
         thickness = PDim.hairline,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f),
     )
 }
 
@@ -900,9 +938,10 @@ fun PNavRow(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val dark = rememberIsDarkScheme()
     val bg by animateColorAsState(
         targetValue = if (selected) {
-            scheme.primary.copy(alpha = 0.10f)
+            scheme.primary.copy(alpha = if (dark) 0.14f else 0.11f)
         } else {
             Color.Transparent
         },
@@ -914,6 +953,17 @@ fun PNavRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(PDim.radiusM))
             .background(bg)
+            .then(
+                if (selected) {
+                    Modifier.border(
+                        PDim.hairline,
+                        scheme.primary.copy(alpha = if (dark) 0.40f else 0.32f),
+                        RoundedCornerShape(PDim.radiusM),
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .clickable { onClick() }
             .heightIn(min = 60.dp)
             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -944,6 +994,7 @@ fun PNavRow(
             Text(
                 text = value,
                 style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
                 color = scheme.onSurfaceVariant,
                 maxLines = 1,
             )
@@ -951,7 +1002,7 @@ fun PNavRow(
         Spacer(Modifier.width(4.dp))
         PIcon(
             kind = PIconKind.ChevronRight,
-            color = scheme.onSurfaceVariant.copy(alpha = 0.65f),
+            color = scheme.onSurfaceVariant.copy(alpha = 0.85f),
             size = 18.dp,
         )
     }
@@ -970,10 +1021,10 @@ fun PSegmented(
         modifier = modifier
             .fillMaxWidth()
             .clip(CircleShape)
-            .background(scheme.surfaceContainer.copy(alpha = 0.9f))
+            .background(scheme.surfaceContainer)
             .border(
                 PDim.hairline,
-                scheme.outlineVariant.copy(alpha = 0.6f),
+                scheme.outlineVariant,
                 CircleShape,
             )
             .padding(3.dp),
@@ -995,7 +1046,7 @@ fun PSegmented(
                         if (isSelected) {
                             Modifier.border(
                                 PDim.hairline,
-                                scheme.outlineVariant.copy(alpha = 0.8f),
+                                scheme.primary.copy(alpha = 0.38f),
                                 CircleShape,
                             )
                         } else {
@@ -1064,8 +1115,8 @@ fun PSwitchRow(
                 checkedTrackColor = scheme.primary,
                 checkedBorderColor = Color.Transparent,
                 uncheckedThumbColor = scheme.onSurfaceVariant,
-                uncheckedTrackColor = scheme.surfaceVariant,
-                uncheckedBorderColor = scheme.outlineVariant,
+                uncheckedTrackColor = scheme.surfaceContainerHighest,
+                uncheckedBorderColor = scheme.outline,
             ),
         )
     }
@@ -1087,16 +1138,25 @@ fun PPrimaryButton(
         modifier = modifier
             .heightIn(min = 50.dp)
             .shadow(
-                elevation = if (enabled) 5.dp else 0.dp,
+                elevation = if (enabled) 4.dp else 0.dp,
                 shape = CircleShape,
                 clip = false,
-                ambientColor = scheme.primary.copy(alpha = 0.22f),
-                spotColor = scheme.primary.copy(alpha = 0.34f),
+                ambientColor = scheme.primary.copy(alpha = 0.16f),
+                spotColor = scheme.primary.copy(alpha = 0.26f),
             )
             .clip(CircleShape)
             .background(if (enabled) brush else Brush.linearGradient(
                 listOf(scheme.surfaceVariant, scheme.surfaceVariant),
             ))
+            .border(
+                PDim.hairline,
+                if (enabled) {
+                    scheme.primary.copy(alpha = 0.45f)
+                } else {
+                    scheme.outlineVariant
+                },
+                CircleShape,
+            )
             .pressScale(interactionSource, enabled = enabled, pressedScale = 0.97f)
             .clickable(
                 interactionSource = interactionSource,
@@ -1132,15 +1192,19 @@ fun PGhostButton(
         shape = CircleShape,
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = if (danger) {
-                scheme.error.copy(alpha = 0.08f)
+                scheme.error.copy(alpha = 0.10f)
             } else {
-                scheme.surfaceContainer.copy(alpha = 0.85f)
+                scheme.surfaceContainerLow
             },
             contentColor = if (danger) scheme.error else scheme.onSurface,
         ),
         border = androidx.compose.foundation.BorderStroke(
-            PDim.hairline,
-            if (danger) scheme.error.copy(alpha = 0.45f) else scheme.outlineVariant,
+            0.9.dp,
+            if (danger) {
+                scheme.error.copy(alpha = 0.55f)
+            } else {
+                scheme.outline.copy(alpha = 0.65f)
+            },
         ),
         modifier = modifier.heightIn(min = 50.dp),
     ) {
@@ -1154,9 +1218,9 @@ fun PBadge(text: String, color: Color, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .clip(CircleShape)
-            .background(color.copy(alpha = 0.18f))
-            .border(PDim.hairline, color.copy(alpha = 0.42f), CircleShape)
-            .padding(horizontal = 8.dp, vertical = 2.dp),
+            .background(color.copy(alpha = 0.16f))
+            .border(PDim.hairline, color.copy(alpha = 0.55f), CircleShape)
+            .padding(horizontal = 9.dp, vertical = 2.dp),
     ) {
         Text(
             text = text,
@@ -1186,14 +1250,15 @@ fun PTopBar(
         if (onBack != null) {
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
                     .background(
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                            .copy(alpha = 0.95f),
                     )
                     .border(
                         PDim.hairline,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        MaterialTheme.colorScheme.outlineVariant,
                         CircleShape,
                     )
                     .clickable { onBack() },
@@ -1225,6 +1290,42 @@ fun PTopBar(
     }
 }
 
+/**
+ * Gradient ring around an avatar (v0.11.2): sweep of the DIY accent
+ * trio. [active] gets the full-strength ring (selected tab / brand
+ * header); inactive keeps a faint rim so the avatar still separates
+ * from the bar behind it. Pure border + padding, no animation.
+ */
+@Composable
+fun PAvatarRing(
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val ringAlpha = if (active) 1f else 0.38f
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .border(
+                width = if (active) 2.dp else 1.4.dp,
+                brush = Brush.sweepGradient(
+                    listOf(
+                        scheme.primary.copy(alpha = ringAlpha),
+                        scheme.tertiary.copy(alpha = ringAlpha),
+                        scheme.secondary.copy(alpha = ringAlpha),
+                        scheme.primary.copy(alpha = ringAlpha),
+                    ),
+                ),
+                shape = CircleShape,
+            )
+            .padding(if (active) 2.5.dp else 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        content()
+    }
+}
+
 /** Status dot with soft halo (model ready / error / idle). */
 @Composable
 fun PStatusDot(color: Color, modifier: Modifier = Modifier, size: Dp = 10.dp) {
@@ -1232,7 +1333,7 @@ fun PStatusDot(color: Color, modifier: Modifier = Modifier, size: Dp = 10.dp) {
         modifier = modifier
             .size(size + 6.dp)
             .clip(CircleShape)
-            .background(color.copy(alpha = 0.18f)),
+            .background(color.copy(alpha = 0.24f)),
         contentAlignment = Alignment.Center,
     ) {
         Box(

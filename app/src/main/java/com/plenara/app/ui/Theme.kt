@@ -86,37 +86,44 @@ private val InkDark = darkColorScheme(
     scrim = Color(0xFF000000),
 )
 
+// v0.11.2 anti-washout pass: the porcelain base deepens one step and
+// every tonal step below the white card separates further, so cards,
+// tracks and hairlines read on the aurora backdrop instead of melting
+// into it. Measured (WCAG ratio): white card vs background 1.12->1.19,
+// outlineVariant hairline on white 1.51->1.95, outline on background
+// 2.23->3.06, onSurfaceVariant on background 6.82->7.63, primary on
+// primaryContainer 4.14->4.97. InkDark is unchanged (墨与极光).
 private val PorcelainLight = lightColorScheme(
-    primary = Color(0xFF0B6BCB),
+    primary = Color(0xFF0A62BC),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFD3E6FB),
+    primaryContainer = Color(0xFFDCEBFB),
     onPrimaryContainer = Color(0xFF0A2E52),
-    secondary = Color(0xFF4E6379),
+    secondary = Color(0xFF46586E),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE1E7F0),
+    secondaryContainer = Color(0xFFD9E1EC),
     onSecondaryContainer = Color(0xFF1E2E3E),
-    tertiary = Color(0xFF0E7A5F),
+    tertiary = Color(0xFF0C6E54),
     onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFC9EDDC),
+    tertiaryContainer = Color(0xFFBFE9D4),
     onTertiaryContainer = Color(0xFF07392A),
-    background = Color(0xFFF6F2EA),
+    background = Color(0xFFF2EBDD),
     onBackground = Color(0xFF171A21),
     surface = Color(0xFFFFFFFF),
     onSurface = Color(0xFF171A21),
-    surfaceVariant = Color(0xFFEAE3D6),
-    onSurfaceVariant = Color(0xFF4A5468),
-    surfaceDim = Color(0xFFE3DCCE),
+    surfaceVariant = Color(0xFFE2D8C2),
+    onSurfaceVariant = Color(0xFF3E495E),
+    surfaceDim = Color(0xFFD8C9A8),
     surfaceBright = Color(0xFFFFFFFF),
     surfaceContainerLowest = Color(0xFFFFFFFF),
     surfaceContainerLow = Color(0xFFFFFFFF),
-    surfaceContainer = Color(0xFFF3EEE3),
-    surfaceContainerHigh = Color(0xFFECE4D4),
-    surfaceContainerHighest = Color(0xFFE2D8C4),
+    surfaceContainer = Color(0xFFEAE0CB),
+    surfaceContainerHigh = Color(0xFFE0D2B4),
+    surfaceContainerHighest = Color(0xFFD3C29C),
     inverseSurface = Color(0xFF1B212C),
     inverseOnSurface = Color(0xFFF2F4F8),
     inversePrimary = Color(0xFF8FC2F5),
-    outline = Color(0xFF9AA5B5),
-    outlineVariant = Color(0xFFD8D2C4),
+    outline = Color(0xFF7C8798),
+    outlineVariant = Color(0xFFC4B99F),
     error = Color(0xFFC62F3B),
     onError = Color.White,
     errorContainer = Color(0xFFF9DEDF),
@@ -311,7 +318,7 @@ internal fun Color.tamedAccent(dark: Boolean): Color {
         hsl.s < 0.08f -> 0.10f // greys stay near-neutral on purpose
         else -> hsl.s.coerceIn(0.42f, 0.88f)
     }
-    val l = if (dark) hsl.l.coerceIn(0.60f, 0.76f) else hsl.l.coerceIn(0.34f, 0.48f)
+    val l = if (dark) hsl.l.coerceIn(0.60f, 0.76f) else hsl.l.coerceIn(0.32f, 0.45f)
     return hslToColor(Hsl(hsl.h, s, l))
 }
 
@@ -326,7 +333,7 @@ private fun ColorScheme.withAccent(accent: Color, dark: Boolean): ColorScheme {
     fun containerOf(color: Color): Color = if (dark) {
         blendColor(color, background, 0.72f)
     } else {
-        blendColor(color, Color.White, 0.80f)
+        blendColor(color, Color.White, 0.84f)
     }
     fun onContainerOf(color: Color): Color = if (dark) {
         blendColor(color, Color.White, 0.78f)

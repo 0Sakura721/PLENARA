@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.keyframes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -93,9 +94,11 @@ fun QuizCard(
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = scheme.surface),
-        border = BorderStroke(0.6.dp, scheme.outlineVariant.copy(alpha = 0.7f)),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = scheme.surfaceContainer,
+        ),
+        border = BorderStroke(0.9.dp, scheme.outline.copy(alpha = 0.36f)),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
         Column {
@@ -112,7 +115,7 @@ fun QuizCard(
                             ),
                         ),
                     )
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -140,7 +143,7 @@ fun QuizCard(
             }
 
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 MarkdownText(text = quiz.question)
@@ -219,7 +222,7 @@ private fun QuizOption(
         target = when {
             answered && isAnswer -> CorrectGreen.copy(alpha = 0.16f)
             answered && isPicked -> WrongRed.copy(alpha = 0.16f)
-            else -> scheme.surfaceVariant.copy(alpha = 0.45f)
+            else -> scheme.surfaceContainerLow
         },
         durationMillis = 260,
     )
@@ -227,7 +230,7 @@ private fun QuizOption(
         target = when {
             answered && isAnswer -> CorrectGreen
             answered && isPicked -> WrongRed
-            else -> scheme.onSurface.copy(alpha = 0.18f)
+            else -> scheme.outline.copy(alpha = 0.38f)
         },
         durationMillis = 260,
     )
@@ -288,10 +291,10 @@ private fun QuizOption(
             ) { onPick() },
         shape = RoundedCornerShape(14.dp),
         color = container,
-        border = BorderStroke(1.dp, border),
+        border = BorderStroke(0.9.dp, border),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -320,19 +323,17 @@ private fun QuizOption(
                 baseStyle = MaterialTheme.typography.bodyMedium,
             )
             if (answered && isAnswer) {
-                Text(
-                    text = "✓",
-                    style = MaterialTheme.typography.titleMedium,
+                PIcon(
+                    kind = PIconKind.Check,
                     color = CorrectGreen,
-                    fontWeight = FontWeight.Bold,
+                    size = 19.dp,
                     modifier = Modifier.entrance(0),
                 )
             } else if (answered && isPicked) {
-                Text(
-                    text = "✗",
-                    style = MaterialTheme.typography.titleMedium,
+                PIcon(
+                    kind = PIconKind.WrongMark,
                     color = WrongRed,
-                    fontWeight = FontWeight.Bold,
+                    size = 19.dp,
                     modifier = Modifier.entrance(0),
                 )
             }
@@ -346,9 +347,11 @@ fun CardsPreview(cards: List<CardData>, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = scheme.surface),
-        border = BorderStroke(0.6.dp, scheme.outlineVariant.copy(alpha = 0.7f)),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = scheme.surfaceContainer,
+        ),
+        border = BorderStroke(0.9.dp, scheme.outline.copy(alpha = 0.36f)),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
         Column {
@@ -364,7 +367,7 @@ fun CardsPreview(cards: List<CardData>, modifier: Modifier = Modifier) {
                             ),
                         ),
                     )
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -384,7 +387,7 @@ fun CardsPreview(cards: List<CardData>, modifier: Modifier = Modifier) {
                 }
             }
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 cards.forEachIndexed { index, card ->
@@ -396,10 +399,15 @@ fun CardsPreview(cards: List<CardData>, modifier: Modifier = Modifier) {
                             .background(
                                 Brush.linearGradient(
                                     listOf(
-                                        scheme.secondaryContainer.copy(alpha = 0.45f),
-                                        scheme.surfaceVariant.copy(alpha = 0.35f),
+                                        scheme.secondaryContainer.copy(alpha = 0.5f),
+                                        scheme.surfaceContainerLow,
                                     ),
                                 ),
+                            )
+                            .border(
+                                0.8.dp,
+                                scheme.outline.copy(alpha = 0.30f),
+                                RoundedCornerShape(16.dp),
                             )
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -456,9 +464,11 @@ fun PlanCard(
     val scheme = MaterialTheme.colorScheme
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = scheme.surface),
-        border = BorderStroke(0.6.dp, scheme.outlineVariant.copy(alpha = 0.7f)),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = scheme.surfaceContainer,
+        ),
+        border = BorderStroke(0.9.dp, scheme.outline.copy(alpha = 0.36f)),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
         Column {
@@ -474,7 +484,7 @@ fun PlanCard(
                             ),
                         ),
                     )
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -500,7 +510,7 @@ fun PlanCard(
                 }
             }
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
@@ -539,9 +549,9 @@ private fun PlanStepRow(
     val scheme = MaterialTheme.colorScheme
     val rowBackground = rememberAnimatedColor(
         target = if (isChecked) {
-            scheme.primaryContainer.copy(alpha = 0.35f)
+            scheme.primaryContainer.copy(alpha = 0.42f)
         } else {
-            scheme.surfaceVariant.copy(alpha = 0.30f)
+            scheme.surfaceContainerLow
         },
         durationMillis = 220,
     )

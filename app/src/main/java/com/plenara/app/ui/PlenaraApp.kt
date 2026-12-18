@@ -115,9 +115,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+// 主页即对话：学习（对话）排第一且为冷启动默认落点；今日保留为第二页。
 private enum class Tab(val label: String, val iconRes: Int) {
-    HOME("今日", R.drawable.ic_home),
     SESSION("学习", R.drawable.ic_session),
+    HOME("今日", R.drawable.ic_home),
     REVIEW("复习", R.drawable.ic_review),
     SETTINGS("我的", R.drawable.ic_person),
 }
@@ -156,7 +157,7 @@ private fun PlenaraAppContent(
     onLaunchRequestConsumed: () -> Unit,
 ) {
     val adaptive = LocalAdaptive.current
-    var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
+    var tab by rememberSaveable { mutableStateOf(Tab.SESSION) }
     var showSources by rememberSaveable { mutableStateOf(false) }
     val notice by viewModel.notice.collectAsState()
     val prefs by viewModel.prefs.collectAsState()
@@ -201,7 +202,7 @@ private fun PlenaraAppContent(
     // Keep-alive navigation: a tab (or sources) mounts on first visit
     // and then stays composed, preserving scroll / input state. Only
     // visited pages ever mount.
-    var visitedTabs by remember { mutableStateOf(setOf(Tab.HOME)) }
+    var visitedTabs by remember { mutableStateOf(setOf(Tab.SESSION)) }
     var sourcesVisited by remember { mutableStateOf(false) }
     LaunchedEffect(tab) {
         if (tab !in visitedTabs) visitedTabs = visitedTabs + tab
@@ -445,13 +446,17 @@ private fun PlenaraAppContent(
             // Compact classic style: Telegram-style flat bottom bar.
             // (Floating pill style renders as an overlay below instead.)
             if (adaptive.widthClass == WindowWidthClass.Compact && !floatingBar) {
-                Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+                Column(
+                    modifier = Modifier.background(
+                        MaterialTheme.colorScheme.surfaceContainerLow,
+                    ),
+                ) {
                     HorizontalDivider(
-                        thickness = 0.6.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        thickness = PDim.hairline,
+                        color = MaterialTheme.colorScheme.outlineVariant,
                     )
                     NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         tonalElevation = 0.dp,
                         // Freeze height across IME animation so the
                         // content viewport never oscillates (keyboard
@@ -478,8 +483,8 @@ private fun PlenaraAppContent(
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = MaterialTheme.colorScheme.primary,
                                     selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    indicatorColor = MaterialTheme.colorScheme.primary
-                                        .copy(alpha = 0.12f),
+                                    indicatorColor = MaterialTheme.colorScheme
+                                        .primaryContainer,
                                     unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 ),
@@ -502,11 +507,12 @@ private fun PlenaraAppContent(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         modifier = Modifier.fillMaxHeight(),
                         header = {
-                            ChatAvatar(
-                                name = "PLENARA",
-                                size = 40.dp,
+                            PAvatarRing(
+                                active = true,
                                 modifier = Modifier.padding(vertical = 10.dp),
-                            )
+                            ) {
+                                ChatAvatar(name = "PLENARA", size = 38.dp)
+                            }
                         },
                     ) {
                         Tab.entries.forEach { entry ->
@@ -529,8 +535,8 @@ private fun PlenaraAppContent(
                                 colors = NavigationRailItemDefaults.colors(
                                     selectedIconColor = MaterialTheme.colorScheme.primary,
                                     selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    indicatorColor = MaterialTheme.colorScheme.primary
-                                        .copy(alpha = 0.12f),
+                                    indicatorColor = MaterialTheme.colorScheme
+                                        .primaryContainer,
                                     unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 ),
@@ -943,8 +949,8 @@ private fun VerticalHairline() {
     Box(
         modifier = Modifier
             .fillMaxHeight()
-            .width(0.7.dp)
-            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+            .width(PDim.hairline)
+            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
     )
 }
 
@@ -1012,14 +1018,16 @@ private fun SidePanel(
                     rememberHeroBrush(),
                 )
                 .border(
-                    width = 0.6.dp,
-                    color = Color.White.copy(alpha = 0.22f),
+                    width = PDim.hairline,
+                    color = Color.White.copy(alpha = 0.32f),
                     shape = RoundedCornerShape(20.dp),
                 )
                 .padding(14.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                ChatAvatar(name = "PLENARA", size = 52.dp)
+                PAvatarRing(active = true) {
+                    ChatAvatar(name = "PLENARA", size = 50.dp)
+                }
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -1101,10 +1109,15 @@ private fun SidePanelItem(
             .background(
                 Brush.horizontalGradient(
                     listOf(
-                        scheme.primary.copy(alpha = 0.18f * highlightState.value),
-                        scheme.primary.copy(alpha = 0.05f * highlightState.value),
+                        scheme.primary.copy(alpha = 0.22f * highlightState.value),
+                        scheme.primary.copy(alpha = 0.07f * highlightState.value),
                     ),
                 ),
+            )
+            .border(
+                PDim.hairline,
+                scheme.primary.copy(alpha = 0.32f * highlightState.value),
+                RoundedCornerShape(14.dp),
             )
             .pressScale(interactionSource, pressedScale = 0.985f)
             .clickable(interactionSource = interactionSource, indication = null) {
@@ -1175,7 +1188,14 @@ private fun TabBadge(count: Int, modifier: Modifier = Modifier) {
                     ),
                 ),
             )
-            .padding(horizontal = 5.dp, vertical = 1.dp),
+            // Separation rim so the badge lifts off icon and bar alike.
+            .border(
+                1.5.dp,
+                MaterialTheme.colorScheme.surfaceContainerLow,
+                CircleShape,
+            )
+            .widthIn(min = 19.dp)
+            .padding(horizontal = 5.dp, vertical = 1.5.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -1211,6 +1231,7 @@ private fun FloatingBottomBar(
 ) {
     val imeVisible = WindowInsets.isImeVisible
     val scheme = MaterialTheme.colorScheme
+    val dark = rememberIsDarkScheme()
     val level = LocalMotionLevel.current
     val barVisibilityState = animateFloatAsState(
         targetValue = if (imeVisible) 0f else 1f,
@@ -1259,19 +1280,36 @@ private fun FloatingBottomBar(
             .navigationBarsPadding()
             .padding(horizontal = 16.dp)
             .padding(bottom = 10.dp)
-            .shadow(elevation = 9.dp, shape = shape, clip = false, ambientColor = scheme.primary.copy(alpha = 0.16f), spotColor = scheme.primary.copy(alpha = 0.26f))
+            // v0.11.2: light bar goes near-opaque white porcelain with
+            // a defined outline rim and a restrained tinted shadow —
+            // the old 0.84-alpha warm container melted into the
+            // backdrop. Dark keeps the lifted ink tone steps.
+            .shadow(
+                elevation = if (dark) 9.dp else 7.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = scheme.primary.copy(alpha = 0.10f),
+                spotColor = scheme.primary.copy(alpha = 0.18f),
+            )
             .clip(shape)
             .background(
                 Brush.verticalGradient(
-                    listOf(
-                        scheme.surfaceContainerHigh.copy(alpha = 0.88f),
-                        scheme.surfaceContainer.copy(alpha = 0.84f),
-                    ),
+                    if (dark) {
+                        listOf(
+                            scheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                            scheme.surfaceContainer.copy(alpha = 0.92f),
+                        )
+                    } else {
+                        listOf(
+                            scheme.surfaceContainerLow.copy(alpha = 0.96f),
+                            scheme.surfaceContainer.copy(alpha = 0.94f),
+                        )
+                    },
                 ),
             )
             .border(
-                width = 0.7.dp,
-                color = scheme.outline.copy(alpha = 0.35f),
+                width = PDim.hairline,
+                color = scheme.outline.copy(alpha = if (dark) 0.45f else 0.55f),
                 shape = shape,
             )
             .padding(horizontal = 6.dp, vertical = 6.dp),
@@ -1291,14 +1329,18 @@ private fun FloatingBottomBar(
                     .background(
                         Brush.horizontalGradient(
                             listOf(
-                                scheme.primary.copy(alpha = 0.20f),
-                                scheme.secondary.copy(alpha = 0.13f),
+                                scheme.primary.copy(
+                                    alpha = if (dark) 0.32f else 0.19f,
+                                ),
+                                scheme.tertiary.copy(
+                                    alpha = if (dark) 0.24f else 0.13f,
+                                ),
                             ),
                         ),
                     )
                     .border(
-                        width = 0.6.dp,
-                        color = scheme.primary.copy(alpha = 0.38f),
+                        width = PDim.hairline,
+                        color = scheme.primary.copy(alpha = 0.55f),
                         shape = RoundedCornerShape(50),
                     ),
             )
@@ -1350,7 +1392,9 @@ private fun FloatingBottomBar(
                             },
                         ) {
                             if (entry == Tab.SETTINGS) {
-                                ChatAvatar(name = "PLENARA", size = 26.dp)
+                                PAvatarRing(active = selected) {
+                                    ChatAvatar(name = "PLENARA", size = 23.dp)
+                                }
                             } else {
                                 Icon(
                                     painterResource(entry.iconRes),
@@ -1372,9 +1416,9 @@ private fun FloatingBottomBar(
                         fontSize = 11.sp,
                         lineHeight = 13.sp,
                         fontWeight = if (selected) {
-                            FontWeight.SemiBold
+                            FontWeight.Bold
                         } else {
-                            FontWeight.Normal
+                            FontWeight.Medium
                         },
                         color = tint,
                         maxLines = 1,

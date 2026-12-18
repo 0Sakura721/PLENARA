@@ -38,7 +38,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -108,6 +107,7 @@ fun ReviewScreen(
     val reviewScope = rememberCoroutineScope()
     val adaptive = LocalAdaptive.current
     val bottomBarInset = LocalBottomBarInset.current
+    val darkScheme = rememberIsDarkScheme()
     val gridColumns = if (adaptive.isWide) minOf(adaptive.gridColumns, 3) else 1
 
     val now = remember(concepts, flashcards) { System.currentTimeMillis() }
@@ -163,11 +163,11 @@ fun ReviewScreen(
                             "按真实记忆作答，间隔会随你的表现调整。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 6.dp),
+                        modifier = Modifier.padding(top = 4.dp),
                     )
                 }
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     listOf("闪卡复习", "错题本", "知识地图", "资料库")
@@ -175,8 +175,11 @@ fun ReviewScreen(
                             if (section == index) {
                                 Button(
                                     onClick = { section = index },
-                                    contentPadding = PaddingValues(horizontal = 4.dp),
-                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(14.dp),
+                                    contentPadding = PaddingValues(
+                                        horizontal = 8.dp, vertical = 10.dp,
+                                    ),
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                                 ) {
                                     Text(
                                         label,
@@ -187,8 +190,22 @@ fun ReviewScreen(
                             } else {
                                 OutlinedButton(
                                     onClick = { section = index },
-                                    contentPadding = PaddingValues(horizontal = 4.dp),
-                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = MaterialTheme.colorScheme
+                                            .surfaceContainerLow,
+                                        contentColor = MaterialTheme.colorScheme
+                                            .onSurfaceVariant,
+                                    ),
+                                    border = BorderStroke(
+                                        0.8.dp,
+                                        MaterialTheme.colorScheme.outline
+                                            .copy(alpha = 0.55f),
+                                    ),
+                                    contentPadding = PaddingValues(
+                                        horizontal = 8.dp, vertical = 10.dp,
+                                    ),
+                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                                 ) {
                                     Text(
                                         label,
@@ -215,6 +232,7 @@ fun ReviewScreen(
                                 }
                             }
                         },
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 56.dp)
@@ -232,7 +250,7 @@ fun ReviewScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(top = 12.dp),
+                    .padding(top = 16.dp),
             ) {
                 when (section) {
                     1 -> LazyColumn(
@@ -313,6 +331,7 @@ fun ReviewScreen(
                                         Text(
                                             "本轮复习完成，共复习 $reviewedThisRound 张。",
                                             style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.SemiBold,
                                         )
                                         TextButton(onClick = { reviewedThisRound = 0 }) {
                                             Text("重置计数")
@@ -320,12 +339,16 @@ fun ReviewScreen(
                                     } else if (flashcards.isEmpty()) {
                                         Text(
                                             "还没有闪卡。学习过程中 PLENARA 会自动生成，也可以手动添加。",
-                                            style = MaterialTheme.typography.bodyLarge,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme
+                                                .onSurfaceVariant,
                                         )
                                     } else {
                                         Text(
                                             "到期闪卡已全部复习完，共 ${flashcards.size} 张闪卡在计划中。",
-                                            style = MaterialTheme.typography.bodyLarge,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme
+                                                .onSurfaceVariant,
                                         )
                                     }
                                 }
@@ -337,19 +360,19 @@ fun ReviewScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Box(
-                                    modifier = Modifier.size(52.dp),
+                                    modifier = Modifier.size(56.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     val ringColor = MaterialTheme.colorScheme.reviewColor
                                     val trackColor = MaterialTheme.colorScheme
-                                        .reviewColor.copy(alpha = 0.16f)
-                                    Canvas(modifier = Modifier.size(52.dp)) {
+                                        .reviewColor.copy(alpha = 0.24f)
+                                    Canvas(modifier = Modifier.size(56.dp)) {
                                         drawArc(
                                             color = trackColor,
                                             startAngle = -90f,
                                             sweepAngle = 360f,
                                             useCenter = false,
-                                            style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round),
+                                            style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round),
                                         )
                                         drawArc(
                                             brush = Brush.sweepGradient(
@@ -362,7 +385,7 @@ fun ReviewScreen(
                                                 360f * reviewedThisRound / total
                                             },
                                             useCenter = false,
-                                            style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round),
+                                            style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round),
                                         )
                                     }
                                     Text(
@@ -371,7 +394,7 @@ fun ReviewScreen(
                                         fontWeight = FontWeight.Bold,
                                     )
                                 }
-                                Spacer(Modifier.width(12.dp))
+                                Spacer(Modifier.width(16.dp))
                                 Column {
                                     Text(
                                         "第 ${reviewedThisRound + 1} / $total 张",
@@ -383,10 +406,11 @@ fun ReviewScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme
                                             .onSurfaceVariant,
+                                        modifier = Modifier.padding(top = 2.dp),
                                     )
                                 }
                             }
-                            Box(modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                            Box(modifier = Modifier.fillMaxWidth().padding(top = 16.dp)) {
                                 // 叠放的卡片层（纯视觉，提示后面还有卡）
                                 if (dueCards.size > 2) {
                                     Box(
@@ -397,7 +421,7 @@ fun ReviewScreen(
                                             .clip(RoundedCornerShape(20.dp))
                                             .background(
                                                 MaterialTheme.colorScheme
-                                                    .growthColor.copy(alpha = 0.20f),
+                                                    .growthColor.copy(alpha = 0.26f),
                                             ),
                                     )
                                 }
@@ -411,7 +435,7 @@ fun ReviewScreen(
                                             .background(
                                                 MaterialTheme.colorScheme
                                                     .reviewColor
-                                                    .copy(alpha = 0.20f),
+                                                    .copy(alpha = 0.26f),
                                             ),
                                     )
                                 }
@@ -421,7 +445,7 @@ fun ReviewScreen(
                                     flippedCardId = if (flipped) null else current.id
                                 },
                             ) {
-                                Column(modifier = Modifier.padding(20.dp)) {
+                                Column(modifier = Modifier.padding(24.dp).heightIn(min = 128.dp)) {
                                     current.concept?.takeIf { it.isNotBlank() }?.let { concept ->
                                         Text(
                                             concept,
@@ -429,7 +453,7 @@ fun ReviewScreen(
                                             color = MaterialTheme.colorScheme.reviewColor,
                                             fontWeight = FontWeight.Bold,
                                         )
-                                        Spacer(Modifier.height(8.dp))
+                                        Spacer(Modifier.height(12.dp))
                                     }
                                     AnimatedContent(
                                         targetState = flipped,
@@ -464,7 +488,7 @@ fun ReviewScreen(
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(top = 12.dp),
+                                        modifier = Modifier.padding(top = 16.dp),
                                     )
                                 }
                             }
@@ -479,7 +503,7 @@ fun ReviewScreen(
                                 val gradeLabels = listOf("忘了", "模糊", "记得", "熟练")
                                 val gradeColumns = if (adaptive.widthDp < 420f) 2 else 4
                                 Column(
-                                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     gradeLabels.withIndex().chunked(gradeColumns)
@@ -489,11 +513,29 @@ fun ReviewScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
                                                 rowGrades.forEach { (grade, label) ->
+                                                    // Tonal grade colors: deep on
+                                                    // porcelain, luminous on ink.
                                                     val gradeColor = when (grade) {
-                                                        0 -> Color(0xFFD63A3A)
-                                                        1 -> Color(0xFFC77400)
-                                                        2 -> Color(0xFF1D6FD1)
-                                                        else -> Color(0xFF12805C)
+                                                        0 -> if (darkScheme) {
+                                                            Color(0xFFFF8A80)
+                                                        } else {
+                                                            Color(0xFFB3261E)
+                                                        }
+                                                        1 -> if (darkScheme) {
+                                                            Color(0xFFF5B84C)
+                                                        } else {
+                                                            Color(0xFF8F5600)
+                                                        }
+                                                        2 -> if (darkScheme) {
+                                                            Color(0xFF6CB2F5)
+                                                        } else {
+                                                            Color(0xFF155FA8)
+                                                        }
+                                                        else -> if (darkScheme) {
+                                                            Color(0xFF3ECF8E)
+                                                        } else {
+                                                            Color(0xFF0E6B4A)
+                                                        }
                                                     }
                                                     val intervalLabel = remember(
                                                         current.id, grade,
@@ -523,14 +565,30 @@ fun ReviewScreen(
                                                             reviewedThisRound++
                                                             flippedCardId = null
                                                         },
+                                                        shape = RoundedCornerShape(16.dp),
                                                         colors = ButtonDefaults
                                                             .buttonColors(
-                                                                containerColor = gradeColor,
-                                                                contentColor = Color.White,
+                                                                containerColor = gradeColor
+                                                                    .copy(
+                                                                        alpha = if (darkScheme) {
+                                                                            0.22f
+                                                                        } else {
+                                                                            0.13f
+                                                                        },
+                                                                    ),
+                                                                contentColor = gradeColor,
+                                                            ),
+                                                        border = BorderStroke(
+                                                            0.8.dp,
+                                                            gradeColor.copy(alpha = 0.50f),
+                                                        ),
+                                                        elevation = ButtonDefaults
+                                                            .buttonElevation(
+                                                                defaultElevation = 0.dp,
                                                             ),
                                                         modifier = Modifier
                                                             .weight(1f)
-                                                            .heightIn(min = 60.dp),
+                                                            .heightIn(min = 64.dp),
                                                     ) {
                                                         Column(
                                                             horizontalAlignment =
@@ -547,8 +605,12 @@ fun ReviewScreen(
                                                                 intervalLabel,
                                                                 style = MaterialTheme
                                                                     .typography.labelSmall,
-                                                                color = Color.White
-                                                                    .copy(alpha = 0.88f),
+                                                                fontWeight =
+                                                                    FontWeight.SemiBold,
+                                                                color = gradeColor
+                                                                    .copy(alpha = 0.85f),
+                                                                modifier = Modifier
+                                                                    .padding(top = 2.dp),
                                                             )
                                                         }
                                                     }
@@ -569,7 +631,7 @@ fun ReviewScreen(
             // 全部闪卡（可折叠）
             item(key = "all-cards-title", contentType = "title") {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     ReviewSectionTitle(
@@ -587,6 +649,7 @@ fun ReviewScreen(
                         Text(
                             "暂无闪卡。",
                             style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 } else {
@@ -618,7 +681,7 @@ fun ReviewScreen(
             // 概念掌握
             item(key = "concepts-title", contentType = "title") {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     ReviewSectionTitle("概念掌握", modifier = Modifier.weight(1f))
@@ -629,13 +692,14 @@ fun ReviewScreen(
                 item(key = "concepts-empty", contentType = "empty") {
                     Text(
                         "还没有追踪中的概念。开始一次学习后，概念会根据你的表现出现在这里。",
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
             if (dueConcepts.isNotEmpty()) {
                 item(key = "due-concepts-title", contentType = "title") {
-                    ReviewSectionTitle("到期概念")
+                    ReviewSectionTitle("到期概念", modifier = Modifier.padding(top = 8.dp))
                 }
                 items(
                     dueConcepts.chunked(gridColumns),
@@ -671,7 +735,7 @@ fun ReviewScreen(
             }
             if (concepts.isNotEmpty()) {
                 item(key = "all-concepts-title", contentType = "title") {
-                    ReviewSectionTitle("全部概念")
+                    ReviewSectionTitle("全部概念", modifier = Modifier.padding(top = 8.dp))
                 }
                 items(
                     conceptsByMastery.chunked(gridColumns),
@@ -704,7 +768,7 @@ fun ReviewScreen(
 
             // 学习统计
             item(key = "stats-title", contentType = "title") {
-                ReviewSectionTitle("学习统计", modifier = Modifier.padding(top = 4.dp))
+                ReviewSectionTitle("学习统计", modifier = Modifier.padding(top = 8.dp))
             }
             item(key = "stats-card", contentType = "stats") {
                 val buckets = remember(concepts) {
@@ -722,17 +786,19 @@ fun ReviewScreen(
                             "会话 ${sessions.size} · 消息 ${timestamps.size} · " +
                                 "概念 ${concepts.size} · 闪卡 ${flashcards.size}",
                             style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
                         )
                         Text(
                             "平均掌握度 $averageMastery% · 连续学习 $streak 天",
                             style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(top = 6.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp),
                         )
                         Spacer(Modifier.height(16.dp))
                         if (adaptive.isWide && concepts.isNotEmpty()) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                                horizontalArrangement = Arrangement.spacedBy(24.dp),
                             ) {
                                 ReviewStatChart(
                                     title = "掌握度分布",
@@ -859,7 +925,7 @@ fun ReviewScreen(
     }
 }
 
-/** Flat Telegram-style card: no elevation, hairline border, 18dp radius. */
+/** Flat card: soft elevation, defined hairline border, 20dp radius. */
 @Composable
 private fun ReviewFlatCard(
     modifier: Modifier = Modifier,
@@ -867,13 +933,15 @@ private fun ReviewFlatCard(
     content: @Composable () -> Unit,
 ) {
     val colors = CardDefaults.cardColors(
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     )
+    // outline (not outlineVariant) keeps the edge readable on the
+    // porcelain light background without hardening the dark theme.
     val border = BorderStroke(
-        0.7.dp,
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
+        0.8.dp,
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
     )
-    val elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    val elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
     if (onClick != null) {
         Card(
             onClick = onClick,
@@ -897,13 +965,24 @@ private fun ReviewFlatCard(
 /** Accent section title matching TelegramSectionHeader, without its indent. */
 @Composable
 private fun ReviewSectionTitle(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelMedium,
-        fontWeight = FontWeight.Bold,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = modifier,
-    )
+    val accent = MaterialTheme.colorScheme.reviewColor
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(
+                    Brush.linearGradient(listOf(accent, accent.shiftHue(-30f))),
+                ),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = text,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
 }
 
 @Composable
@@ -914,14 +993,14 @@ private fun FlashcardListCard(
     modifier: Modifier = Modifier,
 ) {
     ReviewFlatCard(modifier = modifier) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(16.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 ChatAvatar(
                     name = card.concept?.takeIf { it.isNotBlank() } ?: card.front,
-                    size = 38.dp,
+                    size = 40.dp,
                 )
                 Text(
                     card.front,
@@ -937,7 +1016,7 @@ private fun FlashcardListCard(
                 modifier = Modifier.padding(top = 8.dp),
             )
             Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val conceptText = card.concept
@@ -974,15 +1053,15 @@ private fun ConceptRow(
 ) {
     ReviewFlatCard(modifier = modifier) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                ChatAvatar(name = concept.name, size = 42.dp)
+                ChatAvatar(name = concept.name, size = 44.dp)
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         concept.name,
@@ -1002,9 +1081,9 @@ private fun ConceptRow(
                 }
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
                 ) {
                     Text(
                         "${(concept.mastery * 100).toInt()}%",
@@ -1015,9 +1094,9 @@ private fun ConceptRow(
                     )
                 }
             }
-            LinearProgressIndicator(
-                progress = { concept.mastery.toFloat().coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth(),
+            PProgressBar(
+                progress = concept.mastery.toFloat().coerceIn(0f, 1f),
+                height = 8.dp,
             )
             Text(
                 MasteryCalibrator.evidenceSummaryText(
@@ -1065,11 +1144,15 @@ private fun ReviewStatChart(
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier) {
-        Text(title, style = MaterialTheme.typography.titleSmall)
+        Text(
+            title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+        )
         Spacer(Modifier.height(8.dp))
         ReviewBars(values)
         Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             labels.forEach { label ->
@@ -1200,20 +1283,40 @@ private fun ConceptEditDialog(
 @Composable
 private fun ReviewBars(values: List<Int>) {
     val barColor = MaterialTheme.colorScheme.primary
+    val barColor2 = MaterialTheme.colorScheme.tertiary
+    val baseline = MaterialTheme.colorScheme.outlineVariant
     val maxValue = (values.maxOrNull() ?: 0).coerceAtLeast(1)
     Canvas(modifier = Modifier.fillMaxWidth().height(96.dp)) {
         if (values.isEmpty()) return@Canvas
+        drawLine(
+            color = baseline,
+            start = Offset(0f, size.height - 1.dp.toPx()),
+            end = Offset(size.width, size.height - 1.dp.toPx()),
+            strokeWidth = 1.4.dp.toPx(),
+        )
         val slot = size.width / values.size
         val barWidth = slot * 0.55f
         values.forEachIndexed { index, value ->
             val barHeight = size.height * value / maxValue
-            drawRect(
-                color = barColor,
+            val visibleHeight = maxOf(barHeight, 4.dp.toPx())
+            drawRoundRect(
+                brush = if (value == 0) {
+                    Brush.verticalGradient(
+                        listOf(
+                            baseline.copy(alpha = 0.55f),
+                            baseline.copy(alpha = 0.55f),
+                        ),
+                    )
+                } else {
+                    Brush.verticalGradient(listOf(barColor2, barColor))
+                },
                 topLeft = Offset(
                     x = slot * index + (slot - barWidth) / 2f,
-                    y = size.height - barHeight,
+                    y = size.height - visibleHeight,
                 ),
-                size = Size(barWidth, barHeight),
+                size = Size(barWidth, visibleHeight),
+                cornerRadius = androidx.compose.ui.geometry
+                    .CornerRadius(5.dp.toPx()),
             )
         }
     }

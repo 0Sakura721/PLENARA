@@ -65,6 +65,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -474,7 +475,7 @@ fun SettingsScreen(
                 "资料库 · $backup · 存储用量"
             }
         }
-        SettingsCategory.ABOUT -> "PLENARA 0.11.1 · 新手引导"
+        SettingsCategory.ABOUT -> "PLENARA 0.11.2 · 新手引导"
     }
 
     @Composable
@@ -500,7 +501,14 @@ fun SettingsScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .shadow(
+                        elevation = 10.dp,
+                        shape = RoundedCornerShape(26.dp),
+                        clip = false,
+                        ambientColor = scheme.primary.copy(alpha = 0.22f),
+                        spotColor = scheme.primary.copy(alpha = 0.38f),
+                    )
                     .clip(RoundedCornerShape(26.dp))
                     .background(heroBrush)
                     .border(
@@ -508,7 +516,7 @@ fun SettingsScreen(
                         Color.White.copy(alpha = 0.24f),
                         RoundedCornerShape(26.dp),
                     )
-                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                    .padding(horizontal = 20.dp, vertical = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ChatAvatar(
@@ -517,7 +525,7 @@ fun SettingsScreen(
                     colorArgb = prefs.accentColor,
                     badge = "Lv.$level",
                 )
-                Spacer(Modifier.width(14.dp))
+                Spacer(Modifier.width(16.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         "PLENARA",
@@ -528,8 +536,8 @@ fun SettingsScreen(
                     Text(
                         "Lv.$level · ${Growth.levelTitle(level)} · ${growth.xp} XP",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.84f),
-                        modifier = Modifier.padding(top = 2.dp),
+                        color = Color.White.copy(alpha = 0.90f),
+                        modifier = Modifier.padding(top = 4.dp),
                     )
                     Text(
                         "连续学习 ${growth.streakDays} 天" +
@@ -539,8 +547,8 @@ fun SettingsScreen(
                                 ""
                             },
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.80f),
-                        modifier = Modifier.padding(top = 2.dp),
+                        color = Color.White.copy(alpha = 0.88f),
+                        modifier = Modifier.padding(top = 4.dp),
                     )
                 }
             }
@@ -560,12 +568,12 @@ fun SettingsScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
+                    .padding(horizontal = 16.dp)
                     .clip(RoundedCornerShape(20.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
                     .border(
                         0.8.dp,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.9f),
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
                         RoundedCornerShape(20.dp),
                     )
                     .plenaraPressScaleClickable(prefs.motionLevel) {
@@ -575,7 +583,7 @@ fun SettingsScreen(
                             showSetupWizard = true
                         }
                     }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 PStatusDot(
@@ -601,13 +609,19 @@ fun SettingsScreen(
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 2.dp),
+                        modifier = Modifier.padding(top = 4.dp),
                     )
                 }
                 Text(
                     if (statusReady) "配置" else "填入密钥",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.width(4.dp))
+                PIcon(
+                    kind = PIconKind.ChevronRight,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    size = 18.dp,
                 )
             }
         }
@@ -616,9 +630,9 @@ fun SettingsScreen(
                 onClick = { showSetupWizard = true },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
+                    .padding(horizontal = 16.dp)
                     .heightIn(min = 52.dp)
-                    .padding(top = 10.dp),
+                    .padding(top = 12.dp),
             ) { Text("填入 API 密钥开始") }
         }
 
@@ -627,7 +641,7 @@ fun SettingsScreen(
             value = settingsQuery,
             onValueChange = { settingsQuery = it },
             placeholder = "搜索设置（例如：密钥 / 主题 / 动效）",
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp),
         )
 
 
@@ -649,7 +663,7 @@ fun SettingsScreen(
                 )
             } else {
                 PCard(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     contentPadding = 4.dp,
                 ) {
                     results.forEachIndexed { index, entry ->
@@ -674,7 +688,7 @@ fun SettingsScreen(
         } else {
             PSectionTitle("设置", modifier = Modifier.padding(horizontal = 12.dp))
             PCard(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 contentPadding = 4.dp,
             ) {
                 SettingsCategory.entries.forEachIndexed { index, entry ->
@@ -2126,7 +2140,7 @@ fun SettingsScreen(
         if (cat == SettingsCategory.DATA) {
             PSectionTitle("资料库", modifier = Modifier.padding(horizontal = 12.dp))
             PCard(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 contentPadding = 4.dp,
             ) {
                 PNavRow(
@@ -2356,7 +2370,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(top = 4.dp),
             )
             Text(
-                "版本 0.11.1",
+                "版本 0.11.2",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 8.dp),
             )
@@ -2660,7 +2674,7 @@ fun SettingsScreen(
                     .width(0.7.dp)
                     .fillMaxHeight()
                     .background(
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
                     ),
             )
             Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
@@ -3268,11 +3282,11 @@ internal fun SettingsSection(
                         Modifier
                     },
                 )
-                .padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 8.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            PIconChip(kind = icon, color = avatarColorFor(title), size = 28.dp)
-            Spacer(Modifier.width(10.dp))
+            PIconChip(kind = icon, color = avatarColorFor(title), size = 32.dp)
+            Spacer(Modifier.width(12.dp))
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
@@ -3306,16 +3320,16 @@ internal fun SettingsSection(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp)
+                    .padding(horizontal = 16.dp)
                     .clip(RoundedCornerShape(20.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerLow)
                     .border(
-                        width = 0.7.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant
-                            .copy(alpha = 0.75f),
+                        width = 0.8.dp,
+                        color = MaterialTheme.colorScheme.outline
+                            .copy(alpha = 0.55f),
                         shape = RoundedCornerShape(20.dp),
                     )
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
             ) {
                 content()
             }
@@ -3427,7 +3441,7 @@ private fun SettingsAnchorHighlight(
     val highlighted = section == highlightedSection
     val background by animateColorAsState(
         targetValue = if (highlighted) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
         } else {
             Color.Transparent
         },

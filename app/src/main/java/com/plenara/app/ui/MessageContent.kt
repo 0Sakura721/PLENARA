@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.height
@@ -62,6 +63,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -399,87 +401,147 @@ private fun ToolCallChips(toolCallsJson: String?) {
     }
     if (items.isEmpty()) return
     var expanded by remember(toolCallsJson) { mutableStateOf(false) }
-    Column(modifier = Modifier.padding(vertical = 4.dp)) {
+    val scheme = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(scheme.surfaceContainerHigh.copy(alpha = 0.48f))
+            .border(
+                0.8.dp,
+                scheme.outline.copy(alpha = 0.32f),
+                RoundedCornerShape(14.dp),
+            )
+            .clickable { expanded = !expanded }
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PIcon(
+                kind = PIconKind.Wrench,
+                color = scheme.primary,
+                size = 15.dp,
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text = "工具调用 · ${items.size}",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = scheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = if (expanded) "收起" else "详情",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = scheme.primary,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.clickable { expanded = !expanded },
         ) {
             items.forEach { item ->
-                Box(
+                Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .background(
                             if (item.ok) {
-                                MaterialTheme.colorScheme.primaryContainer
-                                    .copy(alpha = 0.65f)
+                                scheme.surfaceContainerLow
                             } else {
-                                MaterialTheme.colorScheme.errorContainer
-                                    .copy(alpha = 0.8f)
+                                scheme.errorContainer.copy(alpha = 0.85f)
                             },
                         )
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                        .border(
+                            0.8.dp,
+                            if (item.ok) {
+                                scheme.outline.copy(alpha = 0.34f)
+                            } else {
+                                scheme.error.copy(alpha = 0.38f)
+                            },
+                            RoundedCornerShape(999.dp),
+                        )
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "工具 · ${item.label}" +
-                            if (item.ok) "" else "（失败）",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (item.ok) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
+                    PIcon(
+                        kind = if (item.ok) {
+                            PIconKind.Check
                         } else {
-                            MaterialTheme.colorScheme.onErrorContainer
+                            PIconKind.WrongMark
+                        },
+                        color = if (item.ok) {
+                            scheme.successColor
+                        } else {
+                            scheme.error
+                        },
+                        size = 12.dp,
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = item.label + if (item.ok) "" else "（失败）",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = if (item.ok) {
+                            scheme.onSurfaceVariant
+                        } else {
+                            scheme.onErrorContainer
                         },
                     )
                 }
             }
-            Text(
-                text = if (expanded) "收起" else "详情",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(vertical = 4.dp),
-            )
         }
         if (expanded) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.padding(top = 6.dp),
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(androidx.compose.foundation.layout.IntrinsicSize.Max),
             ) {
-                items.forEach { item ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                MaterialTheme.colorScheme.surfaceVariant
-                                    .copy(alpha = 0.5f),
-                            )
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                    ) {
-                        Text(
-                            text = item.label +
-                                if (item.durationMs > 0) {
-                                    " · ${item.durationMs}ms"
-                                } else {
-                                    ""
-                                } +
-                                if (item.ok) "" else " · 失败",
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                        if (item.args.isNotBlank()) {
+                // Timeline rail
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(1.dp))
+                        .background(scheme.primary.copy(alpha = 0.32f)),
+                )
+                Spacer(Modifier.width(11.dp))
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    items.forEach { item ->
+                        Column {
                             Text(
-                                text = "参数：${item.args}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme
-                                    .onSurfaceVariant,
+                                text = item.label +
+                                    if (item.durationMs > 0) {
+                                        " · ${item.durationMs}ms"
+                                    } else {
+                                        ""
+                                    } +
+                                    if (item.ok) "" else " · 失败",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = scheme.onSurface,
                             )
-                        }
-                        if (item.result.isNotBlank()) {
-                            Text(
-                                text = item.result,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme
-                                    .onSurfaceVariant,
-                            )
+                            if (item.args.isNotBlank()) {
+                                Text(
+                                    text = "参数：${item.args}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            if (item.result.isNotBlank()) {
+                                Text(
+                                    text = item.result,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -497,14 +559,27 @@ fun AttachmentIndicator(attachmentPath: String?, attachmentKind: String?) {
         modifier = Modifier.padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
+        Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(12.dp))
                 .background(
-                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                        .copy(alpha = 0.52f),
+                )
+                .border(
+                    0.8.dp,
+                    MaterialTheme.colorScheme.outline.copy(alpha = 0.32f),
+                    RoundedCornerShape(12.dp),
                 )
                 .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            PIcon(
+                kind = PIconKind.Note,
+                color = MaterialTheme.colorScheme.primary,
+                size = 15.dp,
+            )
+            Spacer(Modifier.width(6.dp))
             Text(
                 text = "$label：${File(attachmentPath).name}",
                 style = MaterialTheme.typography.bodySmall,
@@ -521,11 +596,11 @@ private fun TasksCard(tasks: TasksData, modifier: Modifier = Modifier) {
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
         ),
         border = BorderStroke(
-            0.6.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+            0.9.dp,
+            MaterialTheme.colorScheme.outline.copy(alpha = 0.34f),
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
@@ -579,12 +654,15 @@ private fun CodeBlock(language: String, code: String) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f))
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                MaterialTheme.colorScheme.surfaceContainerHigh
+                    .copy(alpha = 0.5f),
+            )
             .border(
-                width = 0.6.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                shape = RoundedCornerShape(12.dp),
+                width = 0.8.dp,
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.32f),
+                shape = RoundedCornerShape(14.dp),
             ),
     ) {
         Row(
@@ -633,10 +711,10 @@ private fun WidgetCard(html: String) {
             .fillMaxWidth()
             .padding(vertical = 6.dp)
             .clip(RoundedCornerShape(18.dp))
-            .background(MaterialTheme.colorScheme.surface)
+            .background(MaterialTheme.colorScheme.surfaceContainer)
             .border(
-                width = 0.6.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                width = 0.9.dp,
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.34f),
                 shape = RoundedCornerShape(18.dp),
             ),
     ) {

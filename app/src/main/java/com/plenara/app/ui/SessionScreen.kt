@@ -24,6 +24,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -50,6 +51,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -66,7 +68,9 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -107,8 +111,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -707,43 +714,55 @@ horizontalAlignment = Alignment.CenterHorizontally,
 Row(
 modifier = Modifier
 .fillMaxWidth()
-.background(MaterialTheme.colorScheme.surface)
-.padding(horizontal = 12.dp, vertical = 6.dp),
+.background(MaterialTheme.colorScheme.surfaceContainerLow)
+.padding(start = 14.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
 verticalAlignment = Alignment.CenterVertically,
 ) {
-GradientRingAvatar(name = headerTitle, size = 40.dp, accentArgb = prefs.accentColor)
-Spacer(Modifier.width(10.dp))
+GradientRingAvatar(name = headerTitle, size = 38.dp, accentArgb = prefs.accentColor)
+Spacer(Modifier.width(11.dp))
 Column(modifier = Modifier.weight(1f)) {
 Text(
 text = headerTitle,
-style = MaterialTheme.typography.titleMedium,
+style = MaterialTheme.typography.titleMedium
+.copy(letterSpacing = (-0.2).sp),
 fontWeight = FontWeight.SemiBold,
 maxLines = 1,
 overflow = TextOverflow.Ellipsis,
 )
 Text(
 text = headerSubtitle,
-style = MaterialTheme.typography.bodySmall,
-color = MaterialTheme.colorScheme.onSurfaceVariant,
+style = MaterialTheme.typography.bodySmall
+.copy(fontSize = 12.sp, lineHeight = 15.sp),
+color = MaterialTheme.colorScheme.onSurfaceVariant
+.copy(alpha = 0.88f),
 maxLines = 1,
 overflow = TextOverflow.Ellipsis,
+modifier = Modifier.padding(top = 1.dp),
 )
 }
 if (!showSessionPane) {
-TextButton(onClick = { showHistory =!showHistory}) {
-Text(if (showHistory) "收起" else "历史")
-}
-TextButton(
-onClick = {
+HeaderPillButton(
+text = if (showHistory) "收起" else "历史",
+motionLevel = prefs.motionLevel,
+) { showHistory = !showHistory }
+Spacer(Modifier.width(6.dp))
+HeaderPillButton(
+text = "新建",
+primary = true,
+enabled = !isStreaming,
+motionLevel = prefs.motionLevel,
+) {
 flushCurrentDraft()
 viewModel.newSession()
 showHistory = false
-},
-enabled =!isStreaming,
-) { Text("新建")}
+}
+Spacer(Modifier.width(6.dp))
 }
 Box {
-TextButton(onClick = { headerMenuExpanded = true}) { Text("更多")}
+HeaderPillButton(
+text = "更多",
+motionLevel = prefs.motionLevel,
+) { headerMenuExpanded = true }
 DropdownMenu(
 expanded = headerMenuExpanded,
 onDismissRequest = { headerMenuExpanded = false},
@@ -841,18 +860,30 @@ deleteTarget = currentSession
 }
 }
 }
-HairlineDivider(indent = 0.dp)
+HorizontalDivider(
+thickness = 0.7.dp,
+color = MaterialTheme.colorScheme.outline.copy(alpha = 0.34f),
+)
 // 紧凑摘要行：模式 · 深度 · 思考 · 模型/配置，点按打开全部控制项
 Row(
 modifier = centered
-.padding(horizontal = 12.dp, vertical = 6.dp)
-.clip(RoundedCornerShape(999.dp))
+.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 2.dp)
+.clip(RoundedCornerShape(14.dp))
 .background(
 if (effectiveConfigured) {
-MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+MaterialTheme.colorScheme.surfaceContainerLow
 } else {
-MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f)
+MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
 },
+)
+.border(
+width = 0.8.dp,
+color = if (effectiveConfigured) {
+MaterialTheme.colorScheme.outline.copy(alpha = 0.34f)
+} else {
+MaterialTheme.colorScheme.error.copy(alpha = 0.38f)
+},
+shape = RoundedCornerShape(14.dp),
 )
 .plenaraPressScaleClickable(prefs.motionLevel) {
 if (effectiveConfigured) {
@@ -861,7 +892,7 @@ showControlSheet = true
 showSetupWizard = true
 }
 }
-.padding(horizontal = 12.dp, vertical = 7.dp),
+.padding(horizontal = 13.dp, vertical = 8.dp),
 verticalAlignment = Alignment.CenterVertically,
 ) {
 Text(
@@ -912,6 +943,7 @@ modifier = Modifier.weight(1f),
 Text(
 text = if (effectiveConfigured) "调整 ›" else "填入密钥 ›",
 style = MaterialTheme.typography.labelMedium,
+fontWeight = FontWeight.SemiBold,
 color = MaterialTheme.colorScheme.primary,
 )
 }
@@ -956,7 +988,12 @@ color = MaterialTheme.colorScheme.primary,
                 Card(
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        containerColor = MaterialTheme.colorScheme.errorContainer
+                            .copy(alpha = 0.88f),
+                    ),
+                    border = BorderStroke(
+                        0.8.dp,
+                        MaterialTheme.colorScheme.error.copy(alpha = 0.36f),
                     ),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                     modifier = centered.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -994,8 +1031,12 @@ color = MaterialTheme.colorScheme.primary,
                 Card(
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant
-                            .copy(alpha = 0.7f),
+                        containerColor = MaterialTheme.colorScheme
+                            .surfaceContainerLow,
+                    ),
+                    border = BorderStroke(
+                        0.8.dp,
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.34f),
                     ),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                     modifier = centered.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -1033,35 +1074,42 @@ color = MaterialTheme.colorScheme.primary,
                             .widthIn(max = ChatMaxWidth)
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
-                            .padding(24.dp),
+                            .padding(horizontal = 20.dp, vertical = 16.dp),
                         verticalArrangement = Arrangement.Center,
                     ) {
                         PlenaraEntrance(index = 0, motionLevel = prefs.motionLevel) {
-                            Column {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
                                 EmptyStateIllustration(
                                     accent = Color(prefs.accentColor),
                                 )
                                 Text(
                                     "你想真正搞懂什么？",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(top = 14.dp),
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(top = 16.dp),
                                 )
                                 Text(
                                     "说出一个目标、贴一道题，或报一个主题。PLENARA 会先判断你的起点，" +
                                         "再讲解、提问、模拟、检查，随你的表现调整节奏。",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 10.dp),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        .copy(alpha = 0.92f),
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier
+                                        .widthIn(max = 420.dp)
+                                        .padding(top = 8.dp),
                                 )
                             }
                         }
-                        Spacer(Modifier.height(18.dp))
+                        Spacer(Modifier.height(22.dp))
                         // 建议卡片网格：点一下直接开始（未配置时先填入输入框）
                         exampleGoals.chunked(2).forEachIndexed { rowIndex, rowGoals ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 rowGoals.forEachIndexed { colIndex, goal ->
                                     PlenaraEntrance(
@@ -1072,17 +1120,17 @@ color = MaterialTheme.colorScheme.primary,
                                         Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clip(RoundedCornerShape(20.dp))
+                                                .clip(RoundedCornerShape(18.dp))
                                                 .background(
                                                     MaterialTheme.colorScheme
-                                                        .surface.copy(alpha = 0.92f),
+                                                        .surfaceContainerLow,
                                                 )
                                                 .border(
-                                                    width = 0.6.dp,
+                                                    width = 0.9.dp,
                                                     color = MaterialTheme.colorScheme
-                                                        .outlineVariant
-                                                        .copy(alpha = 0.6f),
-                                                    shape = RoundedCornerShape(20.dp),
+                                                        .outline
+                                                        .copy(alpha = 0.36f),
+                                                    shape = RoundedCornerShape(18.dp),
                                                 )
                                                 .plenaraPressScaleClickable(
                                                     prefs.motionLevel,
@@ -1099,9 +1147,15 @@ color = MaterialTheme.colorScheme.primary,
                                                         updateInput(goal)
                                                     }
                                                 }
-                                                .padding(14.dp),
+                                                .padding(15.dp),
                                         ) {
-                                            PIconChip(kind = PIconKind.Target,
+                                            PIconChip(
+                                                kind = listOf(
+                                                    PIconKind.Target,
+                                                    PIconKind.Book,
+                                                    PIconKind.Code,
+                                                    PIconKind.Spark,
+                                                )[(rowIndex * 2 + colIndex) % 4],
                                                 color = avatarColorFor(goal),
                                                 size = 32.dp,
                                             )
@@ -1110,14 +1164,15 @@ color = MaterialTheme.colorScheme.primary,
                                                 style = MaterialTheme.typography
                                                     .titleSmall,
                                                 fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(top = 10.dp),
+                                                modifier = Modifier.padding(top = 12.dp),
                                             )
                                             Text(
                                                 "点按开始",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme
-                                                    .onSurfaceVariant,
-                                                modifier = Modifier.padding(top = 2.dp),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary
+                                                    .copy(alpha = 0.82f),
+                                                modifier = Modifier.padding(top = 4.dp),
                                             )
                                         }
                                     }
@@ -1126,7 +1181,7 @@ color = MaterialTheme.colorScheme.primary,
                                     Spacer(Modifier.weight(1f))
                                 }
                             }
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(12.dp))
                         }
                         if (!effectiveConfigured) {
                             Button(
@@ -1146,8 +1201,8 @@ color = MaterialTheme.colorScheme.primary,
                             .widthIn(max = ChatMaxWidth)
                             .fillMaxSize()
                             .padding(horizontal = 12.dp),
-                        contentPadding = PaddingValues(vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(top = 12.dp, bottom = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(0.dp),
                     ) {
                         currentSession?.summary
                             ?.takeIf { it.isNotBlank() }
@@ -1163,7 +1218,22 @@ color = MaterialTheme.colorScheme.primary,
                                     )
                                 }
                             }
-                        items(messages, key = { it.id }, contentType = { it.role }) { message ->
+                        itemsIndexed(
+                            messages,
+                            key = { _, it -> it.id },
+                            contentType = { _, it -> it.role },
+                        ) { index, message ->
+                            // Visual grouping only: same role + speaker
+                            // within 5 minutes reads as one block.
+                            val prev = messages.getOrNull(index - 1)
+                            val next = messages.getOrNull(index + 1)
+                            fun groupedWith(other: MessageEntity?): Boolean =
+                                other != null && other.role == message.role &&
+                                    other.speakerName == message.speakerName &&
+                                    kotlin.math.abs(
+                                        other.createdAt - message.createdAt,
+                                    ) < 5 * 60 * 1000
+                            val groupedTop = groupedWith(prev)
                             MessageRow(
                                 viewModel = viewModel,
                                 message = message,
@@ -1196,10 +1266,25 @@ color = MaterialTheme.colorScheme.primary,
                                 motionLevel = prefs.motionLevel,
                                 entrance = message.id == lastUserMessageId ||
                                     message.id == lastAssistantMessageId,
+                                topGap = when {
+                                    index == 0 ->
+                                        if (currentSession?.summary
+                                                .isNullOrBlank()
+                                        ) {
+                                            0.dp
+                                        } else {
+                                            12.dp
+                                        }
+                                    groupedTop -> 3.dp
+                                    else -> 14.dp
+                                },
+                                groupedTop = groupedTop,
+                                groupEnd = !groupedWith(next),
                             )
                         }
                         if (isStreaming) {
                             item(key = "streaming", contentType = "streaming") {
+                                Box(modifier = Modifier.padding(top = 14.dp)) {
                                 StreamingBubble(
                                     speakerName = streamingSpeakerName,
                                     speakerColor = streamingSpeakerColor,
@@ -1212,6 +1297,7 @@ color = MaterialTheme.colorScheme.primary,
                                     showAvatar = prefs.showAvatar,
                                     motionLevel = prefs.motionLevel,
                                 )
+                                }
                             }
                         }
                     }
@@ -1229,9 +1315,13 @@ color = MaterialTheme.colorScheme.primary,
                     "本会话用量：输入 ${DeepSeek.formatTokens(sessionPrompt)} · " +
                         "输出 ${DeepSeek.formatTokens(sessionCompletion)} tokens" +
                         (hitRate?.let { " · 缓存命中 $it" } ?: ""),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
+                    style = MaterialTheme.typography.labelSmall
+                        .copy(fontSize = 10.5.sp, lineHeight = 14.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                        .copy(alpha = 0.72f),
+                    modifier = centered.padding(
+                        start = 16.dp, end = 16.dp, top = 4.dp, bottom = 0.dp,
+                    ),
                 )
             }
 
@@ -1242,8 +1332,16 @@ color = MaterialTheme.colorScheme.primary,
                 val doneCount = agentPlan.count { it.status == "done" }
                 Column(
                     modifier = centered.padding(horizontal = 12.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(
+                            MaterialTheme.colorScheme.surfaceContainerLow,
+                        )
+                        .border(
+                            0.8.dp,
+                            MaterialTheme.colorScheme.outline
+                                .copy(alpha = 0.34f),
+                            RoundedCornerShape(16.dp),
+                        )
                         .clickable { planExpanded = !planExpanded }
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
@@ -1300,13 +1398,17 @@ color = MaterialTheme.colorScheme.primary,
                 var freeText by remember(request) { mutableStateOf("") }
                 Column(
                     modifier = centered.padding(horizontal = 12.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .border(
-                            1.dp, MaterialTheme.colorScheme.primary,
-                            RoundedCornerShape(16.dp),
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(
+                            MaterialTheme.colorScheme.surfaceContainerLow,
                         )
-                        .padding(14.dp),
+                        .border(
+                            0.9.dp,
+                            MaterialTheme.colorScheme.primary
+                                .copy(alpha = 0.55f),
+                            RoundedCornerShape(18.dp),
+                        )
+                        .padding(16.dp),
                 ) {
                     Text(
                         "导师想确认一下",
@@ -1323,8 +1425,17 @@ color = MaterialTheme.colorScheme.primary,
                         Box(
                             modifier = Modifier.fillMaxWidth()
                                 .padding(vertical = 3.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.surface)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    MaterialTheme.colorScheme
+                                        .surfaceContainerHigh.copy(alpha = 0.55f),
+                                )
+                                .border(
+                                    0.8.dp,
+                                    MaterialTheme.colorScheme.outline
+                                        .copy(alpha = 0.32f),
+                                    RoundedCornerShape(14.dp),
+                                )
                                 .clickable { viewModel.answerAsk(option) }
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                         ) {
@@ -1357,7 +1468,7 @@ color = MaterialTheme.colorScheme.primary,
                 summarizing || reviewing
             ) {
                 FlowRow(
-                    modifier = centered.padding(horizontal = 12.dp, vertical = 2.dp),
+                    modifier = centered.padding(horizontal = 12.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -1393,7 +1504,13 @@ color = MaterialTheme.colorScheme.primary,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .size(48.dp)
-                                    .clip(RoundedCornerShape(8.dp)),
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(
+                                        0.8.dp,
+                                        MaterialTheme.colorScheme.outline
+                                            .copy(alpha = 0.36f),
+                                        RoundedCornerShape(10.dp),
+                                    ),
                             )
                             Spacer(Modifier.width(8.dp))
                         }
@@ -1444,10 +1561,17 @@ color = MaterialTheme.colorScheme.primary,
             // （imePadding 让键盘不遮挡输入框；输入是本地状态，不逐字进 VM）
             val canSend = input.isNotBlank() || pendingAttachmentText != null ||
                 pendingImagePath != null || pendingMediaPath != null
+            HorizontalDivider(
+                thickness = 0.7.dp,
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.32f),
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .imePadding(),
+                    .imePadding()
+                    .background(
+                        MaterialTheme.colorScheme.surfaceContainerLow,
+                    ),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.Bottom,
             ) {
@@ -1455,43 +1579,67 @@ color = MaterialTheme.colorScheme.primary,
                     modifier = centered.padding(
                         start = 12.dp,
                         end = 12.dp,
-                        bottom = 12.dp,
-                        top = 4.dp,
+                        bottom = 10.dp,
+                        top = 8.dp,
                     ),
                     verticalAlignment = Alignment.Bottom,
                 ) {
                     Box(
                         modifier = Modifier
+                            .padding(bottom = 4.dp)
                             .size(48.dp)
                             .clip(CircleShape)
                             .background(
-                                MaterialTheme.colorScheme.surfaceVariant
-                                    .copy(alpha = 0.8f),
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                                    .copy(alpha = 0.72f),
+                            )
+                            .border(
+                                0.8.dp,
+                                MaterialTheme.colorScheme.outline
+                                    .copy(alpha = 0.36f),
+                                CircleShape,
                             )
                             .plenaraPressScaleClickable(prefs.motionLevel) {
                                 showAttachSheet = true
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            "+",
-                            style = MaterialTheme.typography.headlineSmall,
+                        PIcon(
+                            kind = PIconKind.Plus,
                             color = MaterialTheme.colorScheme.primary,
+                            size = 22.dp,
                         )
                     }
                     Spacer(Modifier.width(8.dp))
                     OutlinedTextField(
                         value = input,
                         onValueChange = { updateInput(it) },
-                        placeholder = { Text("说说你想学什么，或贴一道题…") },
-                        shape = RoundedCornerShape(24.dp),
+                        placeholder = {
+                            Text(
+                                "说说你想学什么，或贴一道题…",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant.copy(alpha = 0.72f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        textStyle = MaterialTheme.typography.bodyLarge,
+                        shape = RoundedCornerShape(26.dp),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surface,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                            focusedContainerColor = MaterialTheme.colorScheme
+                                .surfaceContainerLowest,
+                            unfocusedContainerColor = MaterialTheme.colorScheme
+                                .surfaceContainer,
+                            focusedTextColor = MaterialTheme.colorScheme
+                                .onSurface,
+                            unfocusedTextColor = MaterialTheme.colorScheme
+                                .onSurface,
+                            cursorColor = MaterialTheme.colorScheme.primary,
                             focusedBorderColor = MaterialTheme.colorScheme.primary
-                                .copy(alpha = 0.55f),
+                                .copy(alpha = 0.78f),
                             unfocusedBorderColor = MaterialTheme.colorScheme
-                                .outlineVariant,
+                                .outline.copy(alpha = 0.48f),
                         ),
                         modifier = Modifier
                             .weight(1f)
@@ -1499,13 +1647,21 @@ color = MaterialTheme.colorScheme.primary,
                         maxLines = 5,
                     )
                     Spacer(Modifier.width(8.dp))
-                    val sendBrush = remember(prefs.accentColor) {
-                        val accent = Color(prefs.accentColor)
+                    val sendPrimary = MaterialTheme.colorScheme.primary
+                    val sendBrush = remember(sendPrimary) {
                         Brush.linearGradient(
-                            listOf(accent, accent.copy(alpha = 0.72f)),
+                            listOf(
+                                blendColor(sendPrimary, Color(0xFF0A1220), 0.06f),
+                                blendColor(
+                                    sendPrimary.shiftHue(-28f),
+                                    Color(0xFF0A1220),
+                                    0.14f,
+                                ),
+                            ),
                         )
                     }
                     AnimatedContent(
+                        modifier = Modifier.padding(bottom = 4.dp),
                         targetState = when {
                             isStreaming -> "stop"
                             canSend -> "send"
@@ -1532,6 +1688,12 @@ color = MaterialTheme.colorScheme.primary,
                                     .background(
                                         MaterialTheme.colorScheme.errorContainer,
                                     )
+                                    .border(
+                                        0.8.dp,
+                                        MaterialTheme.colorScheme.error
+                                            .copy(alpha = 0.34f),
+                                        RoundedCornerShape(999.dp),
+                                    )
                                     .plenaraPressScaleClickable(
                                         prefs.motionLevel,
                                     ) { viewModel.stopGeneration() }
@@ -1551,37 +1713,56 @@ color = MaterialTheme.colorScheme.primary,
                                     .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(999.dp))
                                     .background(sendBrush)
+                                    .border(
+                                        0.8.dp,
+                                        Color.White.copy(alpha = 0.22f),
+                                        RoundedCornerShape(999.dp),
+                                    )
                                     .plenaraPressScaleClickable(
                                         prefs.motionLevel,
                                     ) { doSend() }
-                                    .padding(horizontal = 20.dp, vertical = 13.dp),
+                                    .padding(horizontal = 18.dp, vertical = 13.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(
-                                    "发送",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color.White,
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    PIcon(
+                                        kind = PIconKind.Send,
+                                        color = Color.White,
+                                        size = 16.dp,
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        "发送",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
+                                    )
+                                }
                             }
                             else -> Box(
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        MaterialTheme.colorScheme.primaryContainer,
+                                        MaterialTheme.colorScheme.primaryContainer
+                                            .copy(alpha = 0.88f),
+                                    )
+                                    .border(
+                                        0.8.dp,
+                                        MaterialTheme.colorScheme.primary
+                                            .copy(alpha = 0.30f),
+                                        CircleShape,
                                     )
                                     .plenaraPressScaleClickable(
                                         prefs.motionLevel,
                                     ) { launchSpeech() },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(
-                                    "语音",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
+                                PIcon(
+                                    kind = PIconKind.Mic,
                                     color = MaterialTheme.colorScheme
                                         .onPrimaryContainer,
+                                    size = 21.dp,
                                 )
                             }
                         }
@@ -1612,6 +1793,26 @@ color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 )
+                // Chip palette: tonal unselected, primary-tinted selected,
+                // so chips stay legible on the sheet in the light theme.
+                val chipColors = FilterChipDefaults.filterChipColors(
+                    containerColor = MaterialTheme.colorScheme
+                        .surfaceContainerHigh.copy(alpha = 0.62f),
+                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    selectedContainerColor = MaterialTheme.colorScheme
+                        .primaryContainer,
+                    selectedLabelColor = MaterialTheme.colorScheme
+                        .onPrimaryContainer,
+                )
+                val assistColors = AssistChipDefaults.assistChipColors(
+                    containerColor = MaterialTheme.colorScheme
+                        .surfaceContainerHigh.copy(alpha = 0.62f),
+                    labelColor = MaterialTheme.colorScheme.onSurface,
+                )
+                val assistBorder = BorderStroke(
+                    0.8.dp,
+                    MaterialTheme.colorScheme.outline.copy(alpha = 0.36f),
+                )
                 SheetSectionTitle("学习方式")
 
 LazyRow(
@@ -1620,6 +1821,7 @@ horizontalArrangement = Arrangement.spacedBy(8.dp),
 ) {
 items(SystemPrompt.MODES, key = { it.id}, contentType = { "mode" }) { mode ->
 FilterChip(
+colors = chipColors,
 selected = selectedMode == mode.id,
 onClick = { viewModel.setMode(mode.id)},
 label = { Text(mode.name)},
@@ -1644,6 +1846,7 @@ Text("深度", style = MaterialTheme.typography.labelLarge)
 }
 items(depthLabels.indices.toList(), key = { it}, contentType = { "depth" }) { depth ->
 FilterChip(
+colors = chipColors,
 selected = selectedDepth == depth,
 onClick = { viewModel.setDepth(depth)},
 label = { Text(depthLabels[depth])},
@@ -1657,6 +1860,7 @@ verticalAlignment = Alignment.CenterVertically,
 ) {
 item {
 FilterChip(
+colors = chipColors,
 selected = selectedRoundtable,
 onClick = { viewModel.setRoundtable(!selectedRoundtable)},
 label = { Text("圆桌")},
@@ -1664,6 +1868,7 @@ label = { Text("圆桌")},
 }
 item {
 FilterChip(
+colors = chipColors,
 selected = selectedSourceIds.isNotEmpty(),
 onClick = { showControlSheet = false; showSourcesDialog = true},
 label = {
@@ -1679,6 +1884,7 @@ if (selectedSourceIds.isEmpty()) {
 }
 item {
 FilterChip(
+colors = chipColors,
 selected = webSearchOn,
 onClick = { viewModel.setWebSearchOn(!webSearchOn)},
 label = { Text("联网")},
@@ -1696,6 +1902,7 @@ Text("模型配置", style = MaterialTheme.typography.labelLarge)
 item {
 val activeName = prefs.activeProfile()?.name?.ifBlank { null }
 FilterChip(
+colors = chipColors,
 selected = boundConfigId == null,
 onClick = { viewModel.setSessionConfig(null) },
 label = {
@@ -1711,6 +1918,7 @@ if (activeName != null) {
 }
 items(prefs.profiles, key = { it.id }, contentType = { "config" }) { profile ->
 FilterChip(
+colors = chipColors,
 selected = boundConfigId == profile.id,
 onClick = { viewModel.setSessionConfig(profile.id) },
 label = { Text(profile.name.ifBlank { "未命名配置" }) },
@@ -1735,6 +1943,7 @@ Text("思考", style = MaterialTheme.typography.labelLarge)
 }
 items(DeepSeek.THINKING_LEVELS, key = { it.first}, contentType = { "thinking" }) { (level, label) ->
 FilterChip(
+colors = chipColors,
 selected = prefs.deepSeekThinking == level,
 onClick = {
 viewModel.updatePrefs { it.copy(deepSeekThinking = level)}
@@ -1744,6 +1953,7 @@ label = { Text(label)},
 }
 item {
 FilterChip(
+colors = chipColors,
 selected = prefs.smartRouting,
 onClick = {
 viewModel.updatePrefs {
@@ -1785,6 +1995,8 @@ verticalAlignment = Alignment.CenterVertically,
 ) {
 items(enabledTutors, key = { it.id}, contentType = { "tutor" }) { tutor ->
 AssistChip(
+colors = assistColors,
+border = assistBorder,
 onClick = {
 val mention = "@" + tutor.name + " "
 if (!input.contains("@" + tutor.name)) {
@@ -1838,6 +2050,8 @@ modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                         contentType = { "quickPrompt" },
                     ) { prompt ->
                         AssistChip(
+colors = assistColors,
+border = assistBorder,
                             onClick = {
                                 if (!isStreaming) {
                                     if (prefs.hapticsEnabled) {
@@ -1861,6 +2075,8 @@ modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     AssistChip(
+colors = assistColors,
+border = assistBorder,
                         onClick = {
                             showControlSheet = false
                             showAttachSheet = true
@@ -1868,6 +2084,8 @@ modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                         label = { Text("附件与生成…") },
                     )
                     AssistChip(
+colors = assistColors,
+border = assistBorder,
                         onClick = {
                             showControlSheet = false
                             onOpenSettings()
@@ -2556,23 +2774,81 @@ private fun formatSessionTime(timestamp: Long): String {
     return SimpleDateFormat(pattern, Locale.CHINA).format(Date(timestamp))
 }
 
-/** Bubble shape with a small tail-side corner, based on the user's radius. */
-private fun bubbleShape(cornerRadius: Float, isUser: Boolean): RoundedCornerShape {
+/** Compact tonal pill for the conversation header actions. */
+@Composable
+private fun HeaderPillButton(
+    text: String,
+    motionLevel: String,
+    primary: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Box(
+        modifier = Modifier
+            .heightIn(min = 34.dp)
+            .clip(CircleShape)
+            .background(
+                if (primary) {
+                    scheme.primaryContainer.copy(alpha = 0.82f)
+                } else {
+                    scheme.surfaceContainerHigh.copy(alpha = 0.58f)
+                },
+            )
+            .border(
+                0.8.dp,
+                if (primary) {
+                    scheme.primary.copy(alpha = 0.34f)
+                } else {
+                    scheme.outline.copy(alpha = 0.34f)
+                },
+                CircleShape,
+            )
+            .plenaraPressScaleClickable(motionLevel, enabled = enabled) {
+                onClick()
+            }
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = (if (primary) scheme.primary else scheme.onSurfaceVariant)
+                .copy(alpha = if (enabled) 1f else 0.45f),
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * Bubble shape based on the user's radius. The tail-side bottom corner
+ * only pinches on the last bubble of a group; grouped neighbours get a
+ * softened corner instead, so a block reads as one shape.
+ */
+private fun bubbleShape(
+    cornerRadius: Float,
+    isUser: Boolean,
+    tail: Boolean = true,
+    groupedTop: Boolean = false,
+): RoundedCornerShape {
     val base = cornerRadius.coerceIn(6f, 28f).dp
-    val tail = 4.dp
+    val soft = (base.value * 0.62f).dp
+    val tailCorner = if (tail) 5.dp else soft
+    val topTailCorner = if (groupedTop) soft else base
     return if (isUser) {
         RoundedCornerShape(
             topStart = base,
-            topEnd = base,
-            bottomEnd = tail,
+            topEnd = topTailCorner,
+            bottomEnd = tailCorner,
             bottomStart = base,
         )
     } else {
         RoundedCornerShape(
-            topStart = base,
+            topStart = topTailCorner,
             topEnd = base,
             bottomEnd = base,
-            bottomStart = tail,
+            bottomStart = tailCorner,
         )
     }
 }
@@ -2601,20 +2877,20 @@ private fun StreamingBubble(
                 size = 32.dp,
                 colorArgb = if (speakerColor != 0L) speakerColor else null,
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(7.dp))
         }
         val shape = bubbleShape(cornerRadius, isUser = false)
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.92f)
+                .weight(1f)
                 .clip(shape)
-                .background(MaterialTheme.colorScheme.surface)
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
                 .border(
-                    width = 0.6.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                    width = 0.9.dp,
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.36f),
                     shape = shape,
                 )
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
             speakerName?.let { name ->
                 SpeakerLabel(name = name, colorArgb = speakerColor)
@@ -2631,22 +2907,28 @@ private fun StreamingBubble(
                 Spacer(Modifier.height(6.dp))
             }
             if (text.isBlank()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(vertical = 3.dp),
+                ) {
                     TypingDots(motionLevel = motionLevel)
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(10.dp))
                     Text(
                         if (reasoning.isNotBlank()) {
                             "正在思考…"
                         } else {
                             "思考中…"
                         },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     modelName?.takeIf { it.isNotBlank() }?.let { model ->
                         Spacer(Modifier.width(8.dp))
                         Text(
                             DeepSeek.displayName(model),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                .copy(alpha = 0.7f),
                         )
                     }
                 }
@@ -2678,6 +2960,9 @@ private fun MessageRow(
     onDeleteRequest: () -> Unit = {},
     motionLevel: String = "standard",
     entrance: Boolean = false,
+    topGap: Dp = 14.dp,
+    groupedTop: Boolean = false,
+    groupEnd: Boolean = true,
 ) {
     val isUser = message.role == "user"
     val context = LocalContext.current
@@ -2691,40 +2976,47 @@ private fun MessageRow(
         motionLevel = if (entrance) motionLevel else "off",
     ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().padding(top = topGap),
         verticalAlignment = Alignment.Top,
     ) {
         if (!isUser && showAvatar) {
-            GradientRingAvatar(
-                name = message.speakerName ?: "PLENARA",
-                size = 32.dp,
-                colorArgb = if (message.speakerColor != 0L) {
-                    message.speakerColor
-                } else {
-                    null
-                },
-            )
-            Spacer(Modifier.width(8.dp))
+            if (groupedTop) {
+                // Keep the bubble column aligned inside a group.
+                Spacer(Modifier.width(43.dp))
+            } else {
+                GradientRingAvatar(
+                    name = message.speakerName ?: "PLENARA",
+                    size = 32.dp,
+                    colorArgb = if (message.speakerColor != 0L) {
+                        message.speakerColor
+                    } else {
+                        null
+                    },
+                )
+                Spacer(Modifier.width(7.dp))
+            }
         }
         Column(
             modifier = Modifier.weight(1f),
             horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
         ) {
-            val shape = bubbleShape(cornerRadius, isUser)
+            val shape = bubbleShape(cornerRadius, isUser, groupEnd, groupedTop)
             val bubbleModifier = when (bubbleStyle) {
                 "card" -> Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(cornerRadius.coerceIn(6f, 28f).dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerLow)
                     .border(
-                        width = 0.7.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant
-                            .copy(alpha = 0.7f),
+                        width = 0.9.dp,
+                        color = MaterialTheme.colorScheme.outline
+                            .copy(alpha = 0.36f),
                         shape = RoundedCornerShape(
                             cornerRadius.coerceIn(6f, 28f).dp,
                         ),
                     )
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .padding(
+                        start = 14.dp, end = 14.dp, top = 10.dp, bottom = 8.dp,
+                    )
                 "minimal" -> Modifier
                     .fillMaxWidth()
                     .padding(vertical = 6.dp, horizontal = 2.dp)
@@ -2733,37 +3025,44 @@ private fun MessageRow(
                         listOf(
                             blendColor(
                                 MaterialTheme.colorScheme.primary,
-                                Color(0xFF0A1220), 0.10f,
+                                Color(0xFF0A1220), 0.08f,
                             ),
                             blendColor(
-                                MaterialTheme.colorScheme.tertiary,
+                                MaterialTheme.colorScheme.primary.shiftHue(-28f),
                                 Color(0xFF0A1220), 0.16f,
                             ),
                         ),
                     )
                     val base = Modifier
-                        .fillMaxWidth(if (isUser) 0.85f else 0.92f)
+                        .fillMaxWidth(if (isUser) 0.84f else 1f)
                         .clip(shape)
                         .then(
                             if (isUser) {
                                 Modifier.background(userBrush)
                             } else {
                                 Modifier.background(
-                                    MaterialTheme.colorScheme.surfaceContainerLowest,
+                                    MaterialTheme.colorScheme
+                                        .surfaceContainerLow,
                                 )
                             },
                         )
                     val bordered = if (isUser) {
-                        base
-                    } else {
                         base.border(
                             width = 0.8.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant
-                                .copy(alpha = 0.95f),
+                            color = Color.White.copy(alpha = 0.16f),
+                            shape = shape,
+                        )
+                    } else {
+                        base.border(
+                            width = 0.9.dp,
+                            color = MaterialTheme.colorScheme.outline
+                                .copy(alpha = 0.36f),
                             shape = shape,
                         )
                     }
-                    bordered.padding(horizontal = 14.dp, vertical = 11.dp)
+                    bordered.padding(
+                        start = 14.dp, end = 14.dp, top = 10.dp, bottom = 8.dp,
+                    )
                 }
             }
             Column(modifier = bubbleModifier) {
@@ -2773,7 +3072,7 @@ private fun MessageRow(
                             name = speakerName,
                             colorArgb = message.speakerColor,
                         )
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(3.dp))
                     }
                 }
                 message.imagePath?.let { path ->
@@ -2786,7 +3085,7 @@ private fun MessageRow(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(180.dp)
-                                .clip(RoundedCornerShape(12.dp)),
+                                .clip(RoundedCornerShape(14.dp)),
                         )
                     } else {
                         Box(
@@ -2835,7 +3134,9 @@ private fun MessageRow(
                             text = message.content,
                             baseStyle = MaterialTheme.typography.bodyLarge
                                 .copy(
-                                    color = if (bubbleStyle == "minimal") {
+                                    color = if (bubbleStyle == "minimal" ||
+                                        bubbleStyle == "card"
+                                    ) {
                                         MaterialTheme.colorScheme.onSurface
                                     } else {
                                         Color.White
@@ -2931,115 +3232,144 @@ private fun MessageRow(
                     }
                     Text(
                         text = usageText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 6.dp),
+                        style = MaterialTheme.typography.labelSmall
+                            .copy(fontSize = 10.5.sp, lineHeight = 14.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                            .copy(alpha = 0.66f),
+                        modifier = Modifier.padding(top = 7.dp),
                     )
                 }
-                if (bubbleStyle != "minimal" && (showTimestamp || isUser)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (showTimestamp) {
-                            Text(
-                                text = timeText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isUser) {
-                                    Color.White.copy(alpha = 0.78f)
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                // Bubble footer: 更多 menu (left) + timestamp / read
+                // ticks (right), all muted so content stays primary.
+                // Keeping 更多 inside the bubble removes the stray
+                // button row that used to break the message rhythm.
+                val onGradient = isUser && bubbleStyle != "minimal" &&
+                    bubbleStyle != "card"
+                val footerColor = if (onGradient) {
+                    Color.White.copy(alpha = 0.72f)
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                        .copy(alpha = 0.72f)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box {
+                        Text(
+                            text = "更多",
+                            style = MaterialTheme.typography.labelSmall
+                                .copy(fontSize = 11.sp, lineHeight = 14.sp),
+                            color = footerColor,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { menuExpanded = true }
+                                .padding(horizontal = 6.dp, vertical = 3.dp),
+                        )
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("复制") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onCopy()
+                                },
+                            )
+                            if (!isUser) {
+                                DropdownMenuItem(
+                                    text = { Text("朗读") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onSpeak()
+                                    },
+                                )
+                            }
+                            if (isUser && isLastUser) {
+                                DropdownMenuItem(
+                                    text = { Text("编辑重发") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onEditRequest()
+                                    },
+                                )
+                            }
+                            if (!isUser && isLastAssistant) {
+                                DropdownMenuItem(
+                                    text = { Text("重新生成") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        viewModel.regenerate()
+                                    },
+                                )
+                                if (isDeepSeek) {
+                                    DropdownMenuItem(
+                                        text = { Text("用 Pro 重答（最高思考）") },
+                                        onClick = {
+                                            menuExpanded = false
+                                            viewModel.regenerateWithPro()
+                                        },
+                                    )
+                                }
+                            }
+                            DropdownMenuItem(
+                                text = { Text("删除") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onDeleteRequest()
                                 },
                             )
                         }
-                        if (isUser) {
-                            Text(
-                                text = " ✓✓",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFFFFD98A),
-                            )
-                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (showTimestamp) {
+                        Text(
+                            text = timeText,
+                            style = MaterialTheme.typography.labelSmall
+                                .copy(fontSize = 10.5.sp, lineHeight = 14.sp),
+                            color = footerColor,
+                        )
+                    }
+                    if (isUser) {
+                        Text(
+                            text = " ✓✓",
+                            style = MaterialTheme.typography.labelSmall
+                                .copy(fontSize = 10.5.sp, lineHeight = 14.sp),
+                            color = if (onGradient) {
+                                Color.White.copy(alpha = 0.88f)
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                                    .copy(alpha = 0.8f)
+                            },
+                        )
                     }
                 }
             }
             if (bubbleStyle == "minimal") {
-                HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (bubbleStyle == "minimal" && showTimestamp) {
-                    Text(
-                        text = timeText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Box {
-                    TextButton(onClick = { menuExpanded = true }) { Text("更多") }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("复制") },
-                            onClick = {
-                                menuExpanded = false
-                                onCopy()
-                            },
-                        )
-                        if (!isUser) {
-                            DropdownMenuItem(
-                                text = { Text("朗读") },
-                                onClick = {
-                                    menuExpanded = false
-                                    onSpeak()
-                                },
-                            )
-                        }
-                        if (isUser && isLastUser) {
-                            DropdownMenuItem(
-                                text = { Text("编辑重发") },
-                                onClick = {
-                                    menuExpanded = false
-                                    onEditRequest()
-                                },
-                            )
-                        }
-                        if (!isUser && isLastAssistant) {
-                            DropdownMenuItem(
-                                text = { Text("重新生成") },
-                                onClick = {
-                                    menuExpanded = false
-                                    viewModel.regenerate()
-                                },
-                            )
-                            if (isDeepSeek) {
-                                DropdownMenuItem(
-                                    text = { Text("用 Pro 重答（最高思考）") },
-                                    onClick = {
-                                        menuExpanded = false
-                                        viewModel.regenerateWithPro()
-                                    },
-                                )
-                            }
-                        }
-                        DropdownMenuItem(
-                            text = { Text("删除") },
-                            onClick = {
-                                menuExpanded = false
-                                onDeleteRequest()
-                            },
-                        )
-                    }
-                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(top = 2.dp),
+                    thickness = 0.7.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant
+                        .copy(alpha = 0.55f),
+                )
             }
         }
         if (isUser && showAvatar) {
-            Spacer(Modifier.width(8.dp))
-            ChatAvatar(name = "我", size = 32.dp)
+            if (groupedTop) {
+                Spacer(Modifier.width(43.dp))
+            } else {
+                Spacer(Modifier.width(7.dp))
+                // Same 36dp column as the ringed assistant avatar.
+                Box(
+                    modifier = Modifier.size(36.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ChatAvatar(name = "我", size = 32.dp)
+                }
+            }
         }
     }
     }
@@ -3055,7 +3385,7 @@ private fun SpeakerLabel(name: String, colorArgb: Long) {
     }
     Text(
         text = name,
-        style = MaterialTheme.typography.labelLarge,
+        style = MaterialTheme.typography.labelMedium,
         fontWeight = FontWeight.SemiBold,
         color = color,
     )
@@ -3125,18 +3455,24 @@ private fun ReasoningCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                MaterialTheme.colorScheme.surfaceContainerHigh
+                    .copy(alpha = 0.52f),
+            )
+            .border(
+                0.8.dp,
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.30f),
+                RoundedCornerShape(14.dp),
             )
             .clickable { expanded = !expanded }
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 11.dp, vertical = 9.dp),
     ) {
         Text(
             text = header,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.primary,
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
         )
         if (expanded) {
             Text(
@@ -3156,14 +3492,20 @@ private fun StatusChip(text: String) {
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
             .background(
-                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f),
+                MaterialTheme.colorScheme.surfaceContainerLow,
             )
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .border(
+                0.8.dp,
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.34f),
+                RoundedCornerShape(999.dp),
+            )
+            .padding(horizontal = 10.dp, vertical = 5.dp),
     ) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -3186,13 +3528,16 @@ private fun SummaryCard(
     Card(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant
-                .copy(alpha = 0.55f),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+        border = BorderStroke(
+            0.8.dp,
+            MaterialTheme.colorScheme.outline.copy(alpha = 0.34f),
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Column(modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "对话总结",
@@ -3301,10 +3646,11 @@ private fun AttachSheetRow(
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
-        Text(
-            "›",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        PIcon(
+            kind = PIconKind.ChevronRight,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+                .copy(alpha = 0.62f),
+            size = 17.dp,
         )
     }
 }
@@ -3344,24 +3690,26 @@ private fun GradientRingAvatar(
 private fun TypingDots(motionLevel: String) {
     val color = MaterialTheme.colorScheme.primary
     if (motionLevel == "off" || !LocalPageVisible.current) {
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            repeat(3) {
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            repeat(3) { index ->
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
+                        .size(6.5.dp)
                         .clip(CircleShape)
-                        .background(color.copy(alpha = 0.7f)),
+                        .background(
+                            color.copy(alpha = 0.42f + index * 0.2f),
+                        ),
                 )
             }
         }
         return
     }
     val transition = rememberInfiniteTransition(label = "typing")
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         repeat(3) { index ->
             val offset by transition.animateFloat(
                 initialValue = 0f,
-                targetValue = -5f,
+                targetValue = -3.5f,
                 animationSpec = infiniteRepeatable(
                     animation = tween(
                         durationMillis = 420,
@@ -3374,9 +3722,9 @@ private fun TypingDots(motionLevel: String) {
             Box(
                 modifier = Modifier
                     .graphicsLayer { translationY = offset }
-                    .size(7.dp)
+                    .size(6.5.dp)
                     .clip(CircleShape)
-                    .background(color.copy(alpha = 0.85f)),
+                    .background(color.copy(alpha = 0.55f + index * 0.18f)),
             )
         }
     }
@@ -3396,21 +3744,21 @@ private fun EmptyStateIllustration(accent: Color) {
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .height(120.dp),
+            .height(104.dp),
     ) {
         val cx = size.width / 2f
         val cy = size.height / 2f
         // Halo
-        drawCircle(color = soft.copy(alpha = 0.85f), radius = 58.dp.toPx(), center = Offset(cx, cy))
+        drawCircle(color = soft.copy(alpha = 0.52f), radius = 50.dp.toPx(), center = Offset(cx, cy))
         drawCircle(
-            color = accent.copy(alpha = 0.60f),
-            radius = 58.dp.toPx(),
+            color = accent.copy(alpha = 0.34f),
+            radius = 50.dp.toPx(),
             center = Offset(cx, cy),
-            style = Stroke(width = 1.5.dp.toPx()),
+            style = Stroke(width = 1.2.dp.toPx()),
         )
         // Open book: two page quads + spine
-        val bookW = 84.dp.toPx()
-        val bookH = 52.dp.toPx()
+        val bookW = 76.dp.toPx()
+        val bookH = 47.dp.toPx()
         val left = cx - bookW / 2f
         val top = cy - bookH / 2f + 8.dp.toPx()
         drawRect(
