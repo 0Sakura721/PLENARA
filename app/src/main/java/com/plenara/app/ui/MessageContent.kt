@@ -92,48 +92,7 @@ private sealed interface Segment {
 // v0.7.0 PERF: bounded parse caches (recycled bubbles / re-entry hits)
 // ---------------------------------------------------------------------------
 
-/**
- * Bounded, thread-safe LRU keyed by content hash + length, with the full
- * source verified on hit so a hash collision can never serve a wrong
- * parse. Oversized inputs bypass the cache to bound memory. Cached parse
- * results are treated as read-only by all renderers.
- */
-private class BoundedParseCache<T>(private val maxEntries: Int) {
-    private class Entry<T>(val source: String, val value: T)
-
-    private val map =
-        object : LinkedHashMap<Long, Entry<T>>(maxEntries, 0.75f, true) {
-            override fun removeEldestEntry(
-                eldest: MutableMap.MutableEntry<Long, Entry<T>>?,
-            ): Boolean = size > maxEntries
-        }
-
-    private fun keyOf(source: String): Long =
-        (source.length.toLong() shl 32) xor
-            (source.hashCode().toLong() and 0xFFFF_FFFFL)
-
-    fun get(source: String): T? = synchronized(map) {
-        val entry = map[keyOf(source)] ?: return@synchronized null
-        if (entry.source == source) entry.value else null
-    }
-
-    fun put(source: String, value: T) {
-        if (source.length > 64 * 1024) return
-        synchronized(map) { map[keyOf(source)] = Entry(source, value) }
-    }
-
-    inline fun getOrPut(source: String, parse: () -> T): T {
-        get(source)?.let { return it }
-        val parsed = parse()
-        // Only cache successful parses; a still-streaming partial block
-        // that fails today may succeed once its tail arrives under a
-        // different (longer) source string anyway, but caching nulls for
-        // completed-but-invalid blocks is also harmless. Cache either way
-        // except when the value is null, to keep slots for real content.
-        if (parsed != null) put(source, parsed)
-        return parsed
-    }
-}
+// BoundedParseCache is defined once in Markdown.kt (same package).
 
 private val segmentCache = BoundedParseCache<List<Segment>>(128)
 private val quizCache = BoundedParseCache<QuizData?>(64)
@@ -348,7 +307,7 @@ private fun ToolCallChips(toolCallsJson: String?) {
                         ?: obj.optString("name").takeIf { it.isNotBlank() }
                 }
             }.getOrDefault(emptyList()).also { parsed ->
-                toolChipCache.put(toolCallsJson, parsed)
+                toolChipCache.put(toolCallsJson, value = parsed)
             }
         }
     }

@@ -89,7 +89,7 @@ fun rememberTtsSpeaker(): TtsSpeaker {
 
 private val fenceBlockRegex = Regex("""```.*?```""", setOf(RegexOption.DOT_MATCHES_ALL))
 private val imageRegex = Regex("""!\[([^\]]*)\]\([^)]*\)""")
-private val linkRegex = Regex("""\[([^\]]+)\]\([^)]*\)""")
+private val ttsLinkRegex = Regex("""\[([^\]]+)\]\([^)]*\)""")
 private val headingMarkerRegex = Regex("""(?m)^\s{0,3}#{1,6}\s+""")
 private val quoteMarkerRegex = Regex("""(?m)^\s*>\s?""")
 private val listMarkerRegex = Regex("""(?m)^\s*(?:[-*+•]|\d{1,3}[.)])\s+""")
@@ -106,7 +106,7 @@ fun plainTextForSpeech(markdown: String): String {
     var text = MemoryParser.stripForDisplay(markdown)
     text = fenceBlockRegex.replace(text, " ")
     text = imageRegex.replace(text) { it.groupValues[1] }
-    text = linkRegex.replace(text) { it.groupValues[1] }
+    text = ttsLinkRegex.replace(text) { it.groupValues[1] }
     text = ruleLineRegex.replace(text, " ")
     text = tableSeparatorRegex.replace(text) { match ->
         if (match.value.contains('-')) " " else match.value

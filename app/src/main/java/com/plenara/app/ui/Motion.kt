@@ -1,6 +1,7 @@
 package com.plenara.app.ui
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector4D
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -91,7 +92,9 @@ fun rememberMotionMillis(standard: Int, light: Int): Int =
 @Composable
 fun rememberAnimatedColor(target: Color, durationMillis: Int = 200): Color {
     val level = LocalMotionLevel.current
-    val animatable = remember { Animatable(target, Color.VectorConverter) }
+    val animatable = remember {
+        Animatable<Color, AnimationVector4D>(target, Color.VectorConverter)
+    }
     LaunchedEffect(target, level) {
         val millis = motionMillisFor(level, durationMillis, durationMillis * 2 / 3)
         if (millis <= 0) {

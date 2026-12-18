@@ -96,7 +96,7 @@ fun SourcesScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val displayName = queryDisplayName(context, uri)
+                    val displayName = querySourceDisplayName(context, uri)
                     val stream = context.contentResolver.openInputStream(uri)
                         ?: error("无法打开所选文件")
                     val text = stream.use { readTextLimited(it, SOURCE_CHAR_LIMIT) }
@@ -686,7 +686,7 @@ private fun sourceSnippet(content: String): String {
     return content.replace(Regex("\\s+"), " ").trim().take(120)
 }
 
-private fun queryDisplayName(context: android.content.Context, uri: Uri): String? {
+private fun querySourceDisplayName(context: android.content.Context, uri: Uri): String? {
     return runCatching {
         context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
             val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)

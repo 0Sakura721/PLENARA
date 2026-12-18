@@ -236,7 +236,7 @@ private fun parseBlocks(text: String): List<MdBlock> {
  * collision can never serve a wrong parse. Oversized inputs bypass the
  * cache entirely to bound memory.
  */
-private class BoundedParseCache<T>(private val maxEntries: Int) {
+internal class BoundedParseCache<T>(private val maxEntries: Int) {
     private class Entry<T>(val source: String, val extra: Any?, val value: T)
 
     private val map =
@@ -260,11 +260,56 @@ private class BoundedParseCache<T>(private val maxEntries: Int) {
         if (source.length > MAX_CACHED_TEXT_CHARS) return
         synchronized(map) { map[keyOf(source, extra)] = Entry(source, extra, value) }
     }
+
+    fun getOrPut(source: String, parse: () -> T): T {
+        get(source)?.let { return it }
+        val parsed = parse()
+        // Cache successful parses only; nulls (still-streaming or invalid
+        // blocks) do not take slots from real content.
+        if (parsed != null) put(source, value = parsed)
+        return parsed
+    }
 }
 
 private const val MAX_CACHED_TEXT_CHARS = 64 * 1024
 private val blockCache = BoundedParseCache<List<MdBlock>>(128)
 private val inlineCache = BoundedParseCache<AnnotatedString>(256)
+
+/**
+ * Last index <= [limit] that ends a complete block: the start of the line
+ * following a blank line that is not inside a code fence or a $$ formula
+ * block. Splitting at that index parses identically to parsing the whole
+ * text, because every block construct in [parseBlocks] ends at a blank
+ * line. Returns -1 when no such boundary exists.
+ */
+private fun lastStableBoundary(text: String, limit: Int): Int {
+    val end = limit.coerceIn(0, text.length)
+    var boundary = -1
+    var inFence = false
+    var inFormula = false
+    var lineStart = 0
+    while (lineStart < end) {
+        val newline = text.indexOf('\n', lineStart)
+        val lineEnd = if (newline == -1 || newline > end) end else newline
+        val trimmed = text.substring(lineStart, lineEnd).trim()
+        when {
+            trimmed.startsWith("```") -> inFence = !inFence
+            inFormula && trimmed.contains("$$") -> inFormula = false
+            !inFence && trimmed.startsWith("$$") -> {
+                val singleLine = trimmed.length > 4 && trimmed.endsWith("$$")
+                if (!singleLine) inFormula = !inFormula
+            }
+            !inFence && !inFormula && trimmed.isEmpty() -> {
+                // Boundary is the start of the next line, if within limit.
+                val next = lineEnd + 1
+                if (next <= end) boundary = next
+            }
+        }
+        if (newline == -1 || newline >= end) break
+        lineStart = newline + 1
+    }
+    return boundary
+}
 
 /**
  * Streaming prefix state: the last parsed text, its last stable boundary,
