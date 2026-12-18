@@ -41,6 +41,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -61,6 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -109,6 +111,12 @@ val selectedMode by viewModel.selectedMode.collectAsState()
 val selectedDepth by viewModel.selectedDepth.collectAsState()
 val planStates by viewModel.planStates.collectAsState()
 val quizAttempts by viewModel.quizAttempts.collectAsState()
+val sources by viewModel.sources.collectAsState()
+val selectedRoundtable by viewModel.selectedRoundtable.collectAsState()
+val selectedSourceIds by viewModel.selectedSourceIds.collectAsState()
+val webSearchOn by viewModel.webSearchOn.collectAsState()
+val streamingSpeakerName by viewModel.streamingSpeakerName.collectAsState()
+val streamingSpeakerColor by viewModel.streamingSpeakerColor.collectAsState()
 
 val context = LocalContext.current
 val clipboard = LocalClipboardManager.current
@@ -128,6 +136,8 @@ var renameText by remember { mutableStateOf("")}
 var deleteTarget by remember { mutableStateOf<SessionEntity?>(null)}
 var editTarget by remember { mutableStateOf<MessageEntity?>(null)}
 var editText by remember { mutableStateOf("")}
+var showSourcesDialog by remember { mutableStateOf(false)}
+var showDrawingPad by remember { mutableStateOf(false)}
 
 val listState = rememberLazyListState()
 val currentSession = sessions.firstOrNull { it.id == currentSessionId}
@@ -398,6 +408,95 @@ label = { Text(depthLabels[depth])},
 )
 }
 }
+LazyRow(
+modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+horizontalArrangement = Arrangement.spacedBy(8.dp),
+verticalAlignment = Alignment.CenterVertically,
+) {
+item {
+FilterChip(
+selected = selectedRoundtable,
+onClick = { viewModel.setRoundtable(!selectedRoundtable)},
+label = { Text("圆桌")},
+)
+}
+item {
+FilterChip(
+selected = selectedSourceIds.isNotEmpty(),
+onClick = { showSourcesDialog = true},
+label = {
+Text(
+if (selectedSourceIds.isEmpty()) {
+"资料"
+} else {
+"资料 · 已选 ${selectedSourceIds.size}"
+},
+)
+},
+)
+}
+item {
+FilterChip(
+selected = webSearchOn,
+onClick = { viewModel.setWebSearchOn(!webSearchOn)},
+label = { Text("联网")},
+)
+}
+}
+if (selectedRoundtable) {
+val enabledTutors = prefs.tutors.filter { it.enabled }
+if (enabledTutors.isEmpty()) {
+Text(
+"还没有启用的导师，去「我的」里启用至少两位导师。",
+style = MaterialTheme.typography.bodySmall,
+color = MaterialTheme.colorScheme.onSurfaceVariant,
+modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+)
+} else {
+LazyRow(
+modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+horizontalArrangement = Arrangement.spacedBy(8.dp),
+verticalAlignment = Alignment.CenterVertically,
+) {
+items(enabledTutors, key = { it.id}) { tutor ->
+AssistChip(
+onClick = {
+val mention = "@" + tutor.name + " "
+if (!input.contains("@" + tutor.name)) {
+input = mention + input
+}
+},
+label = {
+Row(verticalAlignment = Alignment.CenterVertically) {
+Box(
+modifier = Modifier
+.size(8.dp)
+.clip(CircleShape)
+.background(Color(tutor.colorArgb)),
+)
+Spacer(Modifier.width(6.dp))
+Text(tutor.name + "（" + tutor.role + "）")
+}
+},
+)
+}
+}
+Text(
+"点导师名字可以 @ 他，让他这一轮先发言。",
+style = MaterialTheme.typography.bodySmall,
+color = MaterialTheme.colorScheme.onSurfaceVariant,
+modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+)
+}
+}
+if (!prefs.searchEnabled) {
+Text(
+"联网搜索需要在「我的」里先开启并配置搜索服务，开启前打开「联网」不会生效。",
+style = MaterialTheme.typography.bodySmall,
+color = MaterialTheme.colorScheme.onSurfaceVariant,
+modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+)
+}
 }
 
 // 历史会话面板
@@ -597,6 +696,10 @@ containerColor = MaterialTheme.colorScheme.surfaceVariant,
 modifier = Modifier.fillMaxWidth(),
 ) {
 Column(modifier = Modifier.padding(14.dp)) {
+streamingSpeakerName?.let { speakerName ->
+SpeakerLabel(name = speakerName, colorArgb = streamingSpeakerColor)
+Spacer(Modifier.height(6.dp))
+}
 if (streamingText.isBlank()) {
 Row(verticalAlignment = Alignment.CenterVertically) {
 CircularProgressIndicator(
@@ -618,12 +721,53 @@ text = MemoryParser.stripForDisplay(streamingText),
 }
 }
 
-// 快捷指令
-if (prefs.quickPrompts.isNotEmpty()) {
+// 快捷动作与快捷指令
 LazyRow(
 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
 horizontalArrangement = Arrangement.spacedBy(8.dp),
 ) {
+item {
+AssistChip(
+onClick = {
+if (!isStreaming) {
+viewModel.send(
+"请把我们正在聊的主题整理成一份讲义，用 plenara-deck 代码块输出" +
+"（包含 title 和 slides，每页含 title、body、note），页数适中、要点清晰。",
+)
+}
+},
+enabled = !isStreaming,
+label = { Text("生成讲义")},
+)
+}
+item {
+AssistChip(
+onClick = {
+if (!isStreaming) {
+viewModel.send(
+"请把我们正在聊的主题写成一段音频讲解脚本，用 plenara-audio 代码块输出" +
+"（包含 title 和 lines，每行含 speaker、text），口语化、适合朗读。",
+)
+}
+},
+enabled = !isStreaming,
+label = { Text("音频讲解")},
+)
+}
+item {
+AssistChip(
+onClick = { showDrawingPad = true},
+enabled = !isStreaming,
+label = { Text("画板")},
+)
+}
+item {
+AssistChip(
+onClick = { viewModel.saveSessionAsSource()},
+enabled = messages.isNotEmpty(),
+label = { Text("存为资料")},
+)
+}
 items(prefs.quickPrompts) { prompt ->
 AssistChip(
 onClick = {
@@ -638,7 +782,6 @@ viewModel.send(prompt)
 },
 label = { Text(prompt)},
 )
-}
 }
 }
 
@@ -752,6 +895,81 @@ pendingImagePath!= null,
 }
 }
 
+// 资料选择对话框
+if (showSourcesDialog) {
+AlertDialog(
+onDismissRequest = { showSourcesDialog = false},
+title = { Text("选择资料")},
+text = {
+if (sources.isEmpty()) {
+Text(
+"资料库还是空的。先去「资料库」添加文件或粘贴文本，" +
+"之后就能在这里勾选，让回答基于你的资料。",
+style = MaterialTheme.typography.bodyMedium,
+)
+} else {
+Column {
+Text(
+"勾选后，本会话的回答会参考这些资料。",
+style = MaterialTheme.typography.bodySmall,
+color = MaterialTheme.colorScheme.onSurfaceVariant,
+modifier = Modifier.padding(bottom = 8.dp),
+)
+LazyColumn(
+modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+verticalArrangement = Arrangement.spacedBy(4.dp),
+) {
+items(sources, key = { it.id}) { source ->
+Row(
+modifier = Modifier
+.fillMaxWidth()
+.clickable { viewModel.toggleSourceSelection(source.id)}
+.padding(vertical = 4.dp),
+verticalAlignment = Alignment.CenterVertically,
+) {
+Checkbox(
+checked = source.id in selectedSourceIds,
+onCheckedChange = { viewModel.toggleSourceSelection(source.id)},
+)
+Column(modifier = Modifier.weight(1f)) {
+Text(
+source.title,
+style = MaterialTheme.typography.bodyMedium,
+maxLines = 1,
+overflow = TextOverflow.Ellipsis,
+)
+Text(
+source.origin + " · " + source.content.length + " 字",
+style = MaterialTheme.typography.bodySmall,
+color = MaterialTheme.colorScheme.onSurfaceVariant,
+)
+}
+}
+}
+}
+}
+}
+},
+confirmButton = {
+TextButton(onClick = { showSourcesDialog = false}) { Text("完成")}
+},
+)
+}
+
+// 手写画板
+if (showDrawingPad) {
+DrawingPadDialog(
+onDismiss = { showDrawingPad = false},
+onSend = { file ->
+showDrawingPad = false
+viewModel.send(
+"这是我的手写过程，请帮我看看对不对、卡在哪一步。",
+file.absolutePath,
+)
+},
+)
+}
+
 // 重命名对话框
 renameTarget?.let { session ->
 AlertDialog(
@@ -859,7 +1077,7 @@ Row(
 modifier = Modifier.fillMaxWidth(),
 verticalAlignment = Alignment.Top,
 ) {
-if (!isUser && showAvatar) {
+if (!isUser && showAvatar && message.speakerName == null) {
 AvatarCircle(text = "P", isUser = false)
 Spacer(Modifier.width(8.dp))
 }
@@ -867,6 +1085,12 @@ Column(
 modifier = Modifier.weight(1f),
 horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
 ) {
+if (!isUser) {
+message.speakerName?.let { speakerName ->
+SpeakerLabel(name = speakerName, colorArgb = message.speakerColor)
+Spacer(Modifier.height(4.dp))
+}
+}
 val bubbleModifier = when (bubbleStyle) {
 "card" -> Modifier
 .fillMaxWidth()
@@ -920,8 +1144,8 @@ messageId = message.id,
 widgetsEnabled = widgetsEnabled,
 quizAttempt = quizAttempt,
 planChecked = planChecked,
-onQuizAnswer = { selected, correct, concept ->
-viewModel.recordQuiz(message.id, selected, correct, concept)
+onQuizAnswer = { quiz, selected, _ ->
+viewModel.recordQuizAnswer(message.id, quiz, selected)
 },
 onPlanToggle = { index, checked ->
 viewModel.togglePlanStep(message.id, index, checked)
@@ -1000,6 +1224,32 @@ if (isUser && showAvatar) {
 Spacer(Modifier.width(8.dp))
 AvatarCircle(text = "我", isUser = true)
 }
+}
+}
+
+@Composable
+private fun SpeakerLabel(name: String, colorArgb: Long) {
+val color = if (colorArgb != 0L) Color(colorArgb) else MaterialTheme.colorScheme.primary
+Row(verticalAlignment = Alignment.CenterVertically) {
+Box(
+modifier = Modifier
+.size(24.dp)
+.clip(CircleShape)
+.background(color),
+contentAlignment = Alignment.Center,
+) {
+Text(
+name.firstOrNull()?.toString() ?: "导",
+style = MaterialTheme.typography.labelSmall,
+color = Color.White,
+)
+}
+Spacer(Modifier.width(6.dp))
+Text(
+name,
+style = MaterialTheme.typography.labelLarge,
+color = color,
+)
 }
 }
 

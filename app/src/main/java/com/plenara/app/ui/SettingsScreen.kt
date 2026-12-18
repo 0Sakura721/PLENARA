@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import com.plenara.app.PlenaraViewModel
 import com.plenara.app.agent.SystemPrompt
 import com.plenara.app.data.ProviderProfile
+import com.plenara.app.data.TutorProfile
 import java.util.UUID
 
 private data class ProviderPreset(val label: String, val baseUrl: String, val model: String)
@@ -125,6 +126,24 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
 
     var showClearConfirm by remember { mutableStateOf(false) }
 
+    // 多导师圆桌编辑状态
+    var showTutorEditor by remember { mutableStateOf(false) }
+    var tutorId by remember { mutableStateOf("") }
+    var tutorName by remember { mutableStateOf("") }
+    var tutorRole by remember { mutableStateOf("") }
+    var tutorPrompt by remember { mutableStateOf("") }
+    var tutorColor by remember { mutableStateOf(accentPresets[0].second) }
+    var tutorEnabled by remember { mutableStateOf(true) }
+    var deleteTutorTarget by remember { mutableStateOf<TutorProfile?>(null) }
+
+    // 联网搜索状态
+    var searchEndpointInput by remember {
+        mutableStateOf(
+            prefs.searchEndpoint.ifBlank { "https://api.tavily.com/search" },
+        )
+    }
+    var searchKeyInput by remember { mutableStateOf("") }
+
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri: Uri? ->
@@ -181,6 +200,13 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp),
             )
+        }
+
+        // 成长
+        SettingsSection(title = "成长") {
+            GrowthCard(viewModel)
+            Spacer(Modifier.height(16.dp))
+            BadgesSection(viewModel)
         }
 
         // 1. 模型服务商
@@ -837,7 +863,256 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
             )
         }
 
-        // 7. 数据
+        // 7. 多导师圆桌
+        SettingsSection(title = "多导师圆桌") {
+            Text(
+                "多位导师轮流发言、互相补充，一起陪你把问题聊透。" +
+                    "启用 2–4 位导师效果最佳。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            Text("讨论圈数", style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(8.dp))
+            OptionChips(
+                options = listOf(
+                    "1" to "每轮 1 圈",
+                    "2" to "每轮 2 圈",
+                    "3" to "每轮 3 圈",
+                ),
+                selected = prefs.roundtableRounds.toString(),
+                onSelect = { value ->
+                    viewModel.updatePrefs {
+                        it.copy(roundtableRounds = value.toInt())
+                    }
+                },
+            )
+            Spacer(Modifier.height(12.dp))
+            if (prefs.tutors.isEmpty()) {
+                Text(
+                    "还没有导师，先添加一位吧。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+            prefs.tutors.forEach { tutor ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color(tutor.colorArgb)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            tutor.name.trim().firstOrNull()?.toString() ?: "师",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White,
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                    ) {
+                        Text(tutor.name, style = MaterialTheme.typography.titleSmall)
+                        if (tutor.role.isNotBlank()) {
+                            Text(
+                                tutor.role,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = tutor.enabled,
+                        onCheckedChange = { checked ->
+                            viewModel.saveTutor(tutor.copy(enabled = checked))
+                        },
+                    )
+                    TextButton(
+                        onClick = {
+                            tutorId = tutor.id
+                            tutorName = tutor.name
+                            tutorRole = tutor.role
+                            tutorPrompt = tutor.prompt
+                            tutorColor = tutor.colorArgb
+                            tutorEnabled = tutor.enabled
+                            showTutorEditor = true
+                        },
+                    ) { Text("编辑") }
+                    TextButton(
+                        onClick = { deleteTutorTarget = tutor },
+                        enabled = prefs.tutors.size > 1,
+                    ) { Text("删除") }
+                }
+            }
+            val enabledTutorCount = prefs.tutors.count { it.enabled }
+            if (enabledTutorCount < 2) {
+                Text(
+                    "当前启用的导师不足 2 位，圆桌需要至少启用 2 位导师。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            } else if (enabledTutorCount > 4) {
+                Text(
+                    "当前启用的导师超过 4 位，讨论会变长，建议只启用 2–4 位。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    tutorId = ""
+                    tutorName = ""
+                    tutorRole = ""
+                    tutorPrompt = ""
+                    tutorColor =
+                        accentPresets[prefs.tutors.size % accentPresets.size].second
+                    tutorEnabled = true
+                    showTutorEditor = true
+                },
+                enabled = prefs.tutors.size < 6,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    if (prefs.tutors.size < 6) {
+                        "添加导师"
+                    } else {
+                        "导师已达上限（6 位）"
+                    },
+                )
+            }
+        }
+
+        // 8. 深度思考
+        SettingsSection(title = "深度思考") {
+            SwitchRow(
+                label = "深度思考",
+                description = "发送 reasoning_effort 参数让模型先想后答；" +
+                    "部分服务商不支持，开启后可能报错，默认关闭。",
+                checked = prefs.reasoningEnabled,
+                onCheckedChange = { checked ->
+                    viewModel.updatePrefs { it.copy(reasoningEnabled = checked) }
+                },
+            )
+            Spacer(Modifier.height(8.dp))
+            Text("思考强度", style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(8.dp))
+            OptionChips(
+                options = listOf(
+                    "low" to "低",
+                    "medium" to "中",
+                    "high" to "高",
+                ),
+                selected = prefs.reasoningEffort,
+                onSelect = { value ->
+                    viewModel.updatePrefs { it.copy(reasoningEffort = value) }
+                },
+            )
+        }
+
+        // 9. 联网搜索
+        SettingsSection(title = "联网搜索") {
+            SwitchRow(
+                label = "联网搜索",
+                description = "开启后，在学习页点「联网」时才会搜索，不会自动联网。",
+                checked = prefs.searchEnabled,
+                onCheckedChange = { checked ->
+                    viewModel.updatePrefs { it.copy(searchEnabled = checked) }
+                },
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = searchEndpointInput,
+                onValueChange = { text ->
+                    searchEndpointInput = text
+                    viewModel.updatePrefs { it.copy(searchEndpoint = text) }
+                },
+                label = { Text("搜索接口地址") },
+                placeholder = { Text("https://api.tavily.com/search") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                "兼容 Tavily 的搜索接口，默认 https://api.tavily.com/search。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            Spacer(Modifier.height(12.dp))
+            val searchKeySaved = prefs.searchEncryptedKey.isNotBlank()
+            OutlinedTextField(
+                value = searchKeyInput,
+                onValueChange = { searchKeyInput = it },
+                label = {
+                    Text(
+                        if (searchKeySaved) {
+                            "搜索 API 密钥（已保存）"
+                        } else {
+                            "搜索 API 密钥"
+                        },
+                    )
+                },
+                placeholder = { Text("tvly-…") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                if (searchKeySaved) {
+                    "密钥已保存，经系统密钥库加密，只保存在本机。"
+                } else {
+                    "尚未保存搜索密钥；密钥会经系统密钥库加密，只保存在本机。"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (searchKeySaved) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        viewModel.saveSearchKey(searchKeyInput.trim())
+                        searchKeyInput = ""
+                    },
+                    enabled = searchKeyInput.isNotBlank(),
+                    modifier = Modifier.weight(1f),
+                ) { Text("保存密钥") }
+                OutlinedButton(
+                    onClick = { viewModel.clearSearchKey() },
+                    enabled = searchKeySaved,
+                    modifier = Modifier.weight(1f),
+                ) { Text("清除密钥") }
+            }
+        }
+
+        // 10. 新手引导
+        SettingsSection(title = "新手引导") {
+            Text(
+                "重新查看首次打开应用时的新手引导。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = {
+                    viewModel.updatePrefs { it.copy(onboardingDone = false) }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("重新查看新手引导") }
+        }
+
+        // 11. 数据
         SettingsSection(title = "数据") {
             OutlinedButton(
                 onClick = { exportLauncher.launch("plenara-backup.json") },
@@ -864,7 +1139,7 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
             }
         }
 
-        // 8. 关于
+        // 12. 关于
         SettingsSection(title = "关于") {
             Text("PLENARA", style = MaterialTheme.typography.titleLarge)
             Text(
@@ -873,7 +1148,7 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                 modifier = Modifier.padding(top = 4.dp),
             )
             Text(
-                "版本 0.2.0",
+                "版本 0.3.0",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 8.dp),
             )
@@ -909,6 +1184,135 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
             },
             dismissButton = {
                 TextButton(onClick = { deleteProfileTarget = null }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showTutorEditor) {
+        AlertDialog(
+            onDismissRequest = { showTutorEditor = false },
+            title = { Text(if (tutorId.isBlank()) "添加导师" else "编辑导师") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                ) {
+                    OutlinedTextField(
+                        value = tutorName,
+                        onValueChange = { tutorName = it },
+                        label = { Text("导师名字") },
+                        placeholder = { Text("例如：苏格拉底") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = tutorRole,
+                        onValueChange = { tutorRole = it },
+                        label = { Text("角色定位") },
+                        placeholder = { Text("例如：追问者，负责反问与质疑") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = tutorPrompt,
+                        onValueChange = { tutorPrompt = it },
+                        label = { Text("导师提示词") },
+                        placeholder = { Text("写下这位导师的性格与说话方式…") },
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text("头像颜色", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        accentPresets.forEach { (name, value) ->
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(value))
+                                        .then(
+                                            if (tutorColor == value) {
+                                                Modifier.border(
+                                                    3.dp,
+                                                    MaterialTheme.colorScheme
+                                                        .onSurface,
+                                                    CircleShape,
+                                                )
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                        .clickable { tutorColor = value },
+                                )
+                                Text(
+                                    name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                    SwitchRow(
+                        label = "启用该导师",
+                        description = "启用后参与多导师圆桌讨论",
+                        checked = tutorEnabled,
+                        onCheckedChange = { tutorEnabled = it },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.saveTutor(
+                            TutorProfile(
+                                id = tutorId.ifBlank {
+                                    "tutor_" + System.currentTimeMillis()
+                                },
+                                name = tutorName.trim(),
+                                role = tutorRole.trim(),
+                                prompt = tutorPrompt.trim(),
+                                colorArgb = tutorColor,
+                                enabled = tutorEnabled,
+                            ),
+                        )
+                        showTutorEditor = false
+                    },
+                    enabled = tutorName.isNotBlank(),
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTutorEditor = false }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+
+    deleteTutorTarget?.let { tutor ->
+        AlertDialog(
+            onDismissRequest = { deleteTutorTarget = null },
+            title = { Text("删除导师？") },
+            text = { Text("确定要删除导师「${tutor.name}」吗？") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteTutor(tutor.id)
+                        deleteTutorTarget = null
+                    },
+                ) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTutorTarget = null }) {
+                    Text("取消")
+                }
             },
         )
     }

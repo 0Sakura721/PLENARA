@@ -9,15 +9,21 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -37,8 +43,12 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.plenara.app.agent.BlockParser
 import com.plenara.app.agent.MemoryParser
+import com.plenara.app.agent.QuizData
+import com.plenara.app.agent.TasksData
 import com.plenara.app.data.QuizAttemptEntity
 import java.io.ByteArrayInputStream
 import kotlinx.coroutines.delay
@@ -50,6 +60,9 @@ private sealed interface Segment {
     data class Quiz(val body: String) : Segment
     data class Cards(val body: String) : Segment
     data class Plan(val body: String) : Segment
+    data class Deck(val body: String) : Segment
+    data class Audio(val body: String) : Segment
+    data class Tasks(val body: String) : Segment
 }
 
 /**
@@ -88,6 +101,9 @@ private fun parseSegments(raw: String): List<Segment> {
                 "plenara-quiz" -> Segment.Quiz(content)
                 "plenara-cards" -> Segment.Cards(content)
                 "plenara-plan" -> Segment.Plan(content)
+                "plenara-deck" -> Segment.Deck(content)
+                "plenara-audio" -> Segment.Audio(content)
+                "plenara-tasks" -> Segment.Tasks(content)
                 else -> Segment.Code(language, content)
             }
         } else {
@@ -114,7 +130,7 @@ fun MessageContent(
     widgetsEnabled: Boolean = true,
     quizAttempt: QuizAttemptEntity? = null,
     planChecked: Set<Int> = emptySet(),
-    onQuizAnswer: (selected: Int, correct: Boolean, concept: String?) -> Unit = { _, _, _ -> },
+    onQuizAnswer: (quiz: QuizData, selected: Int, correct: Boolean) -> Unit = { _, _, _ -> },
     onPlanToggle: (index: Int, checked: Boolean) -> Unit = { _, _ -> },
 ) {
     val segments = remember(raw) { parseSegments(raw) }
@@ -147,7 +163,9 @@ fun MessageContent(
                             QuizCard(
                                 quiz = quiz,
                                 attempt = quizAttempt,
-                                onAnswer = onQuizAnswer,
+                                onAnswer = { selected, correct, _ ->
+                                    onQuizAnswer(quiz, selected, correct)
+                                },
                                 modifier = Modifier.padding(vertical = 4.dp),
                             )
                         }
@@ -181,7 +199,80 @@ fun MessageContent(
                         CodeBlock(language = "plenara-plan", code = segment.body)
                     }
                 }
+
+                is Segment.Deck -> {
+                    val deck = remember(segment.body) { BlockParser.parseDeck(segment.body) }
+                    if (deck != null) {
+                        DeckCard(deck = deck, modifier = Modifier.padding(vertical = 4.dp))
+                    } else {
+                        CodeBlock(language = "plenara-deck", code = segment.body)
+                    }
+                }
+
+                is Segment.Audio -> {
+                    val audio = remember(segment.body) { BlockParser.parseAudio(segment.body) }
+                    if (audio != null) {
+                        AudioCard(audio = audio, modifier = Modifier.padding(vertical = 4.dp))
+                    } else {
+                        CodeBlock(language = "plenara-audio", code = segment.body)
+                    }
+                }
+
+                is Segment.Tasks -> {
+                    val tasks = remember(segment.body) { BlockParser.parseTasks(segment.body) }
+                    if (tasks != null) {
+                        TasksCard(tasks = tasks, modifier = Modifier.padding(vertical = 4.dp))
+                    } else {
+                        CodeBlock(language = "plenara-tasks", code = segment.body)
+                    }
+                }
             }
+        }
+    }
+}
+
+/** Display-only summary of a plenara-tasks block (persisted by the ViewModel). */
+@Composable
+private fun TasksCard(tasks: TasksData, modifier: Modifier = Modifier) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text("已排入每日任务", style = MaterialTheme.typography.titleSmall)
+            if (tasks.goal.isNotBlank()) {
+                Text(
+                    tasks.goal,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            tasks.tasks.forEach { task ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = when {
+                            task.daysFromNow <= 0 -> "今天"
+                            task.daysFromNow == 1 -> "明天"
+                            else -> "${task.daysFromNow}天后"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(task.title, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            Text(
+                "可在「今日」里查看和完成这些任务。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -241,9 +332,71 @@ private fun CodeBlock(language: String, code: String) {
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun WidgetCard(html: String) {
+    var fullscreen by remember(html) { mutableStateOf(false) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surface),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "互动演示",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { fullscreen = true }) { Text("全屏") }
+        }
+        WidgetWebView(
+            html = html,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(340.dp),
+        )
+    }
+    if (fullscreen) {
+        Dialog(
+            onDismissRequest = { fullscreen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(modifier = Modifier.fillMaxSize()) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "互动演示",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { fullscreen = false }) { Text("关闭") }
+                    }
+                    WidgetWebView(
+                        html = html,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Sandboxed WebView for model-generated HTML widgets (card and fullscreen). */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun WidgetWebView(html: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val webView = remember {
         WebView(context).apply {
@@ -273,26 +426,16 @@ private fun WidgetCard(html: String) {
         onDispose { webView.destroy() }
     }
     val document = remember(html) { wrapWidgetHtml(html) }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 6.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surface),
-    ) {
-        AndroidView(
-            factory = { webView },
-            update = { view ->
-                if (view.tag != document) {
-                    view.tag = document
-                    view.loadDataWithBaseURL(null, document, "text/html", "utf-8", null)
-                }
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(340.dp),
-        )
-    }
+    AndroidView(
+        factory = { webView },
+        update = { view ->
+            if (view.tag != document) {
+                view.tag = document
+                view.loadDataWithBaseURL(null, document, "text/html", "utf-8", null)
+            }
+        },
+        modifier = modifier,
+    )
 }
 
 private fun wrapWidgetHtml(html: String): String {

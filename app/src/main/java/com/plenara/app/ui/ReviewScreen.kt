@@ -3,7 +3,9 @@ package com.plenara.app.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -26,6 +29,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,7 +45,13 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun ReviewScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
+fun ReviewScreen(
+    viewModel: PlenaraViewModel,
+    onOpenSession: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    // 0 闪卡复习 / 1 错题本 / 2 知识地图 / 3 资料库
+    var section by rememberSaveable { mutableStateOf(0) }
     val concepts by viewModel.concepts.collectAsState()
     val flashcards by viewModel.flashcards.collectAsState()
     val sessions by viewModel.sessions.collectAsState()
@@ -68,22 +78,93 @@ fun ReviewScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
     var deleteCardTarget by remember { mutableStateOf<FlashcardEntity?>(null) }
     var deleteConceptTarget by remember { mutableStateOf<ConceptEntity?>(null) }
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize().padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            Column(modifier = Modifier.padding(top = 16.dp)) {
-                Text("复习", style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    "今日到期：闪卡 ${dueCards.size} 张 · 概念 ${dueConcepts.size} 个。" +
-                        "按真实记忆作答，间隔会随你的表现调整。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
+    Column(modifier = modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(top = 16.dp),
+        ) {
+            Text("复习", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                "今日到期：闪卡 ${dueCards.size} 张 · 概念 ${dueConcepts.size} 个。" +
+                    "按真实记忆作答，间隔会随你的表现调整。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf("闪卡复习", "错题本", "知识地图", "资料库")
+                    .forEachIndexed { index, label ->
+                        if (section == index) {
+                            Button(
+                                onClick = { section = index },
+                                contentPadding = PaddingValues(horizontal = 4.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                )
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = { section = index },
+                                contentPadding = PaddingValues(horizontal = 4.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
             }
         }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(top = 12.dp),
+        ) {
+            when (section) {
+                1 -> LazyColumn(
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    item { WrongBookSection(viewModel = viewModel) }
+                    item { Spacer(Modifier.height(16.dp)) }
+                }
+                2 -> LazyColumn(
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    item {
+                        KnowledgeMapSection(
+                            viewModel = viewModel,
+                            onStartConcept = { name ->
+                                viewModel.startConceptSession(name)
+                                onOpenSession()
+                            },
+                        )
+                    }
+                    item { Spacer(Modifier.height(16.dp)) }
+                }
+                3 -> SourcesScreen(
+                    viewModel = viewModel,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
 
         // 闪卡复习
         item {
@@ -379,7 +460,10 @@ fun ReviewScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
             }
         }
 
-        item { Spacer(Modifier.height(16.dp)) }
+                    item { Spacer(Modifier.height(16.dp)) }
+                }
+            }
+        }
     }
 
     if (showAddCard) {
