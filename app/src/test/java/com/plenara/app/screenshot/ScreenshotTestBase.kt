@@ -1,0 +1,664 @@
+package com.plenara.app.screenshot
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.os.Looper
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onRoot
+import androidx.test.core.app.ApplicationProvider
+import com.plenara.app.PlenaraViewModel
+import com.plenara.app.agent.ConceptDiagnosis
+import com.plenara.app.agent.ConceptVerdict
+import com.plenara.app.agent.DiagnosisResult
+import com.plenara.app.agent.ForgettingRisk
+import com.plenara.app.agent.Growth
+import com.plenara.app.agent.LearningPathStep
+import com.plenara.app.agent.WeeklyReportData
+import com.plenara.app.agent.WeeklyStats
+import com.plenara.app.data.AppPreferences
+import com.plenara.app.data.ConceptEntity
+import com.plenara.app.data.FlashcardEntity
+import com.plenara.app.data.GoalEntity
+import com.plenara.app.data.GoalTaskEntity
+import com.plenara.app.data.GrowthEntity
+import com.plenara.app.data.MessageEntity
+import com.plenara.app.data.PlenaraDao
+import com.plenara.app.data.PlenaraDatabase
+import com.plenara.app.data.ProviderProfile
+import com.plenara.app.data.QuizAttemptEntity
+import com.plenara.app.data.SessionEntity
+import com.plenara.app.data.SettingsStore
+import com.plenara.app.data.SourceEntity
+import com.plenara.app.data.WrongAnswerEntity
+import com.plenara.app.data.WrongStates
+import com.plenara.app.ui.LocalMotionLevel
+import com.plenara.app.ui.LocalPageVisible
+import com.plenara.app.ui.PlenaraTheme
+import com.plenara.app.ui.ProvideAdaptive
+import java.io.File
+import java.util.Calendar
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Rule
+import org.robolectric.Shadows
+
+/**
+ * Compose 截图测试基座（Robolectric NATIVE graphics）。
+ *
+ * 策略（不改生产代码）：多数页面入口只收 [PlenaraViewModel]（无无状态
+ * 页面级入口），故在 Robolectric 里构造真实 ViewModel，假数据经 DAO
+ * 播种进真实 Room 库、假偏好经 [SettingsStore] 写进真实 DataStore，
+ * 再渲染真实 Screen。诊断卡 / 周报详情是无状态组件，直接传假数据。
+ *
+ * 确定性：
+ * - prefs.motionLevel="off" 且 LocalMotionLevel="off"（入场/无限动画全关），
+ *   compose 主时钟 autoAdvance=false，截图前固定推进 1.5s；
+ * - 假数据时间锚定「今天 00:00 + 固定偏移」（到期/连续天数/相对标签
+ *   不随运行时刻漂移；今日页问候语与日期行仍是墙钟，见交付说明）；
+ * - 无网络（假 profile 的 encryptedKey 是不可解密的占位串，KeystoreCrypto
+ *   解密失败返回 null；从不触发发送/拉模型/查余额）、无异步图片
+ *   （消息无附件、widgetsEnabled=false 不走 WebView）。
+ *
+ * 每张截图一个 @Test；每个测试先清库 + 重写 prefs，失败互不影响。
+ * PNG 落到 System.getProperty("plenara.screenshots.dir")
+ * ?: "build/screenshots"（相对 app 模块工作目录），文件名 页面_主题.png。
+ */
+abstract class ScreenshotTestBase {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private var viewModel: PlenaraViewModel? = null
+
+    protected val app: Application
+        get() = ApplicationProvider.getApplicationContext()
+
+    protected val dao: PlenaraDao
+        get() = PlenaraDatabase.get(app).dao()
+
+    @After
+    fun tearDownViewModel() {
+        // ViewModel 未进 ViewModelStore，手动触发 onCleared 取消
+        // viewModelScope，避免 init 里的周期任务跨测试累积。
+        viewModel?.let { vm ->
+            runCatching {
+                val method = androidx.lifecycle.ViewModel::class.java
+                    .getDeclaredMethod("onCleared")
+                method.isAccessible = true
+                method.invoke(vm)
+            }
+        }
+        viewModel = null
+    }
+
+    /** 固定假偏好：主题由 [dark] 决定，其余全部钉死。 */
+    protected fun fakePrefs(
+        dark: Boolean,
+        appLockEnabled: Boolean = false,
+    ): AppPreferences = AppPreferences(
+        themeMode = if (dark) "dark" else "light",
+        useDynamicColor = false,
+        motionLevel = "off",
+        onboardingDone = true,
+        chatBackground = "plain",
+        widgetsEnabled = false,
+        autoTts = false,
+        hapticsEnabled = false,
+        updateCheckEnabled = false,
+        profiles = listOf(FAKE_PROFILE),
+        activeProfileId = FAKE_PROFILE.id,
+        appLockEnabled = appLockEnabled,
+        // 占位哈希：只让 UI 显示「已启用」，从不尝试解锁/校验。
+        appLockPinHash = if (appLockEnabled) "screenshot-fake-hash" else "",
+        appLockBiometric = appLockEnabled,
+    )
+
+    /**
+     * 清库 + （可选）播种 + 写假 prefs + 构造真实 ViewModel，
+     * 并等 prefs 流把假偏好送达（DataStore 是真实 IO 线程）。
+     * 返回 (viewModel, prefs)；prefs 同时用于 PlenaraTheme，
+     * 保证主题与页面内部读到的偏好一致。
+     */
+    protected fun prepare(
+        dark: Boolean,
+        seedFull: Boolean = true,
+        appLockEnabled: Boolean = false,
+    ): Pair<PlenaraViewModel, AppPreferences> {
+        val prefs = fakePrefs(dark, appLockEnabled)
+        runBlocking {
+            clearAll()
+            if (seedFull) seedFull()
+            SettingsStore(app).update { prefs }
+        }
+        val vm = PlenaraViewModel(app)
+        viewModel = vm
+        awaitCondition("假 prefs 到达 ViewModel", pumpCompose = false) {
+            vm.prefs.value.themeMode == prefs.themeMode &&
+                vm.prefs.value.motionLevel == "off" &&
+                vm.prefs.value.profiles.isNotEmpty()
+        }
+        return vm to prefs
+    }
+
+    private suspend fun clearAll() {
+        val d = dao
+        d.deleteAllMessages()
+        d.deleteAllSessions()
+        d.deleteAllConcepts()
+        d.deleteAllCards()
+        d.deleteAllPlanStates()
+        d.deleteAllQuizAttempts()
+        d.deleteAllSources()
+        d.deleteAllWrongAnswers()
+        d.deleteAllGoals()
+        d.deleteAllGoalTasks()
+        d.deleteAllGrowth()
+        d.deleteAllEmbeddings()
+        d.deleteAllLongMemory()
+        d.deleteAllEvidence()
+        d.deleteAllReminders()
+        d.deleteAllDiagnosisRecords()
+        d.deleteAllWeeklyReports()
+    }
+
+    /** 在真实主题 + 关动画 + 自适应容器里渲染页面。 */
+    protected fun render(prefs: AppPreferences, content: @Composable () -> Unit) {
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            PlenaraTheme(prefs) {
+                CompositionLocalProvider(
+                    LocalMotionLevel provides "off",
+                    LocalPageVisible provides true,
+                ) {
+                    ProvideAdaptive {
+                        Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = MaterialTheme.colorScheme.background,
+                        ) {
+                            content()
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(500)
+        idleMain()
+    }
+
+    /**
+     * 等异步状态（Room/DataStore 的真实 IO 线程 + Main 上的 StateFlow）
+     * 到达目标值。轮询时泵主 Looper；setContent 之后同时推进 compose
+     * 时钟，让 LaunchedEffect / 重组有机会跑。
+     */
+    protected fun awaitCondition(
+        description: String,
+        pumpCompose: Boolean = true,
+        condition: () -> Boolean,
+    ) {
+        val deadline = System.currentTimeMillis() + 15_000
+        while (System.currentTimeMillis() < deadline) {
+            idleMain()
+            if (pumpCompose) {
+                runCatching { composeRule.mainClock.advanceTimeBy(50) }
+            }
+            if (condition()) return
+            Thread.sleep(20)
+        }
+        idleMain()
+        if (!condition()) fail("等待超时：$description")
+    }
+
+    protected fun idleMain() {
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    /** 固定推进时钟后抓根节点存 PNG，并断言文件非空。 */
+    @OptIn(ExperimentalTestApi::class)
+    protected fun capture(page: String, dark: Boolean) {
+        composeRule.mainClock.advanceTimeBy(1_500)
+        idleMain()
+        composeRule.waitForIdle()
+        val bitmap = composeRule.onRoot().captureToImage().asAndroidBitmap()
+        assertTrue("截图位图为空：$page", bitmap.width > 0 && bitmap.height > 0)
+        val dir = File(
+            System.getProperty("plenara.screenshots.dir") ?: "build/screenshots",
+        )
+        dir.mkdirs()
+        val file = File(dir, "${page}_${if (dark) "dark" else "light"}.png")
+        file.outputStream().use { out ->
+            assertTrue(
+                "PNG 编码失败：${file.path}",
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out),
+            )
+        }
+        assertTrue("PNG 文件为空：${file.path}", file.length() > 0)
+        println("截图已保存：${file.absolutePath} (${bitmap.width}x${bitmap.height})")
+    }
+
+    // ------------------------------------------------------------------
+    // 假数据播种（时间锚定今天 00:00，见类注释）
+    // ------------------------------------------------------------------
+
+    /** 今天 00:00（本地时区）。 */
+    protected val dayStart: Long
+        get() = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+    private suspend fun seedFull() {
+        val d = dao
+        val day = dayStart
+        val hour = 3_600_000L
+        val dayMs = 24 * hour
+
+        // 会话：3 个在用（1 置顶）+ 1 个回收站。
+        val mainSessionId = d.insertSession(
+            SessionEntity(
+                title = "二次函数与判别式",
+                createdAt = day - 2 * dayMs + 9 * hour,
+                updatedAt = day + 9 * hour + 32 * 60_000L,
+                pinned = true,
+            ),
+        )
+        val englishSessionId = d.insertSession(
+            SessionEntity(
+                title = "定语从句练习",
+                createdAt = day - dayMs + 20 * hour,
+                updatedAt = day - dayMs + 20 * hour + 15 * 60_000L,
+            ),
+        )
+        d.insertSession(
+            SessionEntity(
+                title = "牛顿第二定律",
+                createdAt = day - 3 * dayMs + 8 * hour,
+                updatedAt = day - 3 * dayMs + 8 * hour + 40 * 60_000L,
+            ),
+        )
+        d.insertSession(
+            SessionEntity(
+                title = "旧草稿：文言文翻译",
+                createdAt = day - 6 * dayMs,
+                updatedAt = day - 5 * dayMs,
+                deletedAt = day - 2 * dayMs + 10 * hour,
+            ),
+        )
+
+        // 主会话消息流：用户提问 + 含公式/代码块/quiz 卡的助手回复。
+        d.insertMessage(
+            MessageEntity(
+                sessionId = mainSessionId,
+                role = "user",
+                content = "判别式 Δ 到底决定了什么？给我一个能算的例子。",
+                createdAt = day + 9 * hour + 30 * 60_000L,
+            ),
+        )
+        val assistantId = d.insertMessage(
+            MessageEntity(
+                sessionId = mainSessionId,
+                role = "assistant",
+                content = ASSISTANT_MESSAGE,
+                createdAt = day + 9 * hour + 32 * 60_000L,
+                modelName = "deepseek-flash",
+                promptTokens = 512,
+                completionTokens = 256,
+            ),
+        )
+        // quiz 已答对，卡片呈已答状态（含解析）。
+        d.upsertQuizAttempt(
+            QuizAttemptEntity(
+                messageId = assistantId,
+                selectedIndex = 1,
+                correct = true,
+                createdAt = day + 9 * hour + 35 * 60_000L,
+                concept = "判别式",
+            ),
+        )
+        // 前几天各一条消息：喂连续天数 / 活跃度图。
+        d.insertMessage(
+            MessageEntity(
+                sessionId = englishSessionId,
+                role = "user",
+                content = "which 和 that 引导定语从句有什么区别？",
+                createdAt = day - dayMs + 20 * hour,
+            ),
+        )
+        d.insertMessage(
+            MessageEntity(
+                sessionId = englishSessionId,
+                role = "assistant",
+                content = "先看先行词：指人多用 who/that，指物用 which/that；" +
+                    "非限制性定语从句不能用 that。",
+                createdAt = day - dayMs + 20 * hour + 2 * 60_000L,
+                modelName = "deepseek-flash",
+                promptTokens = 384,
+                completionTokens = 192,
+            ),
+        )
+        d.insertMessage(
+            MessageEntity(
+                sessionId = mainSessionId,
+                role = "user",
+                content = "先复习一下配方法。",
+                createdAt = day - 2 * dayMs + 9 * hour,
+            ),
+        )
+
+        // 概念：掌握度分布 + 到期/未到期混合。
+        listOf(
+            ConceptEntity(
+                name = "判别式", mastery = 0.82,
+                lastReviewedAt = day - dayMs, nextReviewAt = day + 2 * dayMs,
+                updatedAt = day, createdAt = day - 6 * dayMs,
+                relationsJson = "[\"二次函数图像\",\"求根公式\"]",
+            ),
+            ConceptEntity(
+                name = "二次函数图像", mastery = 0.64,
+                misconception = "容易把开口方向和 a 的符号弄反",
+                lastReviewedAt = day - 3 * dayMs, nextReviewAt = day - hour,
+                updatedAt = day - dayMs, createdAt = day - 6 * dayMs,
+            ),
+            ConceptEntity(
+                name = "求根公式", mastery = 0.45,
+                lastReviewedAt = day - 4 * dayMs, nextReviewAt = day - 2 * hour,
+                updatedAt = day - 2 * dayMs, createdAt = day - 5 * dayMs,
+            ),
+            ConceptEntity(
+                name = "定语从句", mastery = 0.71,
+                lastReviewedAt = day - dayMs, nextReviewAt = day + 3 * dayMs,
+                updatedAt = day - dayMs, createdAt = day - 4 * dayMs,
+            ),
+            ConceptEntity(
+                name = "牛顿第二定律", mastery = 0.30,
+                lastReviewedAt = day - 5 * dayMs, nextReviewAt = day - 3 * hour,
+                updatedAt = day - 3 * dayMs, createdAt = day - 7 * dayMs,
+            ),
+            ConceptEntity(
+                name = "配方法", mastery = 0.92,
+                lastReviewedAt = day - 2 * dayMs, nextReviewAt = day + 6 * dayMs,
+                updatedAt = day - 2 * dayMs, createdAt = day - 8 * dayMs,
+            ),
+        ).forEach { d.upsertConcept(it) }
+
+        // 闪卡：3 张到期 + 2 张未到期 + 1 张回收站。
+        listOf(
+            FlashcardEntity(
+                front = "判别式 Δ 的公式是？", back = "Δ = b² − 4ac",
+                concept = "判别式", createdAt = day - 5 * dayMs,
+                nextReviewAt = day - 2 * hour, repetitions = 3,
+                stability = 6.0, difficulty = 4.0, fsrsState = 1,
+            ),
+            FlashcardEntity(
+                front = "Δ > 0 时二次方程有几个实根？", back = "两个不相等的实根",
+                concept = "判别式", createdAt = day - 5 * dayMs,
+                nextReviewAt = day - hour, repetitions = 2,
+                stability = 4.0, difficulty = 5.0, fsrsState = 1,
+            ),
+            FlashcardEntity(
+                front = "F = ma 中 a 的方向与什么相同？", back = "与合外力 F 的方向相同",
+                concept = "牛顿第二定律", createdAt = day - 4 * dayMs,
+                nextReviewAt = day - 30 * 60_000L, repetitions = 1,
+                stability = 2.0, difficulty = 6.0, fsrsState = 1,
+            ),
+            FlashcardEntity(
+                front = "非限制性定语从句能用 that 引导吗？", back = "不能，用 which / who",
+                concept = "定语从句", createdAt = day - 3 * dayMs,
+                nextReviewAt = day + 2 * dayMs, repetitions = 4,
+                stability = 9.0, difficulty = 3.0, fsrsState = 1,
+            ),
+            FlashcardEntity(
+                front = "顶点式 y = a(x−h)²+k 的顶点是？", back = "(h, k)",
+                concept = "二次函数图像", createdAt = day - 2 * dayMs,
+                nextReviewAt = day + 4 * dayMs, repetitions = 2,
+                stability = 5.0, difficulty = 4.5, fsrsState = 1,
+            ),
+            FlashcardEntity(
+                front = "旧卡：三角函数诱导公式", back = "奇变偶不变，符号看象限",
+                concept = "三角函数", createdAt = day - 9 * dayMs,
+                nextReviewAt = day - dayMs,
+                deletedAt = day - dayMs + 12 * hour,
+            ),
+        ).forEach { d.insertCard(it) }
+
+        // 错题：待攻克 / 变式中 / 已攻克各一 + 1 道回收站。
+        listOf(
+            WrongAnswerEntity(
+                question = "方程 x² − 4x + 4 = 0 的根的情况是？",
+                optionsJson = "[\"两个不等实根\",\"两个相等实根\",\"无实根\",\"无法判断\"]",
+                selectedIndex = 0, answerIndex = 1,
+                explanation = "Δ = 16 − 16 = 0，两个相等实根。",
+                concept = "判别式", createdAt = day - 2 * dayMs,
+                state = WrongStates.PENDING,
+            ),
+            WrongAnswerEntity(
+                question = "y = −2x² + 3 的开口方向与顶点是？",
+                optionsJson = "[\"向上，(0,3)\",\"向下，(0,3)\",\"向下，(3,0)\",\"向上，(3,0)\"]",
+                selectedIndex = 0, answerIndex = 1,
+                explanation = "a = −2 < 0 开口向下，顶点 (0, 3)。",
+                concept = "二次函数图像", createdAt = day - 3 * dayMs,
+                state = WrongStates.VARIANT, variantCount = 1,
+            ),
+            WrongAnswerEntity(
+                question = "which 引导的非限制性定语从句指代什么？",
+                optionsJson = "[\"先行词\",\"整个主句\",\"谓语动词\",\"宾语\"]",
+                selectedIndex = 2, answerIndex = 1,
+                explanation = "which 可指代整个主句内容。",
+                concept = "定语从句", createdAt = day - 5 * dayMs,
+                mastered = true, state = WrongStates.CONQUERED,
+                conqueredAt = day - dayMs, variantCount = 2,
+                variantCorrectCount = 2,
+            ),
+            WrongAnswerEntity(
+                question = "旧错题：被动语态结构",
+                optionsJson = "[\"be + 过去分词\",\"have + 过去分词\"]",
+                selectedIndex = 1, answerIndex = 0,
+                explanation = "被动语态是 be + 过去分词。",
+                concept = "被动语态", createdAt = day - 8 * dayMs,
+                deletedAt = day - 3 * dayMs,
+            ),
+        ).forEach { d.insertWrongAnswer(it) }
+
+        // 目标 + 今日任务。
+        val goalId = d.insertGoal(
+            GoalEntity(
+                title = "两周攻克二次函数",
+                deadlineAt = day + 14 * dayMs,
+                dailyMinutes = 30,
+                createdAt = day - 3 * dayMs,
+            ),
+        )
+        d.insertGoal(
+            GoalEntity(
+                title = "英语定语从句专项",
+                deadlineAt = day + 21 * dayMs,
+                dailyMinutes = 20,
+                createdAt = day - 2 * dayMs,
+            ),
+        )
+        val todayKey = Growth.todayKey()
+        listOf(
+            GoalTaskEntity(
+                goalId = goalId, title = "复习判别式并做 5 道变式题",
+                dateKey = todayKey, done = true, xpAwarded = true,
+                createdAt = day - dayMs,
+            ),
+            GoalTaskEntity(
+                goalId = goalId, title = "整理二次函数图像错题",
+                dateKey = todayKey, done = false,
+                createdAt = day - dayMs,
+            ),
+            GoalTaskEntity(
+                goalId = goalId, title = "预习一元二次不等式",
+                dateKey = todayKey, done = false,
+                createdAt = day - dayMs,
+            ),
+        ).forEach { d.insertGoalTask(it) }
+
+        // 资料：2 份在用 + 1 份回收站。
+        d.insertSource(
+            SourceEntity(
+                title = "二次函数讲义（节选）",
+                content = "判别式 Δ = b² − 4ac 决定二次方程实根的个数……",
+                createdAt = day - 4 * dayMs, updatedAt = day - 4 * dayMs,
+                origin = "文件",
+            ),
+        )
+        d.insertSource(
+            SourceEntity(
+                title = "定语从句笔记",
+                content = "关系代词 which / who / that 的选用规则……",
+                createdAt = day - 2 * dayMs, updatedAt = day - dayMs,
+                origin = "粘贴",
+            ),
+        )
+        d.insertSource(
+            SourceEntity(
+                title = "过期资料：旧课表",
+                content = "（已删除的示例资料）",
+                createdAt = day - 10 * dayMs, updatedAt = day - 10 * dayMs,
+                origin = "粘贴", deletedAt = day - 4 * dayMs,
+            ),
+        )
+
+        // 成长：等级/XP/连续天数/徽章（badgesJson 为 id -> 解锁时刻）。
+        d.upsertGrowth(
+            GrowthEntity(
+                xp = 1280,
+                streakDays = 6,
+                freezeCount = 1,
+                lastActiveDateKey = todayKey,
+                badgesJson = "{\"first_steps\":${day - 6 * dayMs}," +
+                    "\"first_quiz\":${day - 5 * dayMs}}",
+                totalQuizCorrect = 42,
+                totalReviews = 87,
+                totalTasksDone = 15,
+            ),
+        )
+    }
+
+    companion object {
+        /**
+         * 假模型配置。encryptedKey 是不可解密的占位串：hasKey 为 true
+         * （UI 显示「已就绪」），KeystoreCrypto.decrypt 失败返回 null，
+         * 掩码显示为空；测试从不触发任何网络请求。
+         */
+        val FAKE_PROFILE = ProviderProfile(
+            id = "screenshot-profile",
+            name = "深度求索 Flash",
+            baseUrl = "https://api.deepseek.com",
+            model = "deepseek-flash",
+            encryptedKey = "screenshot:fake",
+            providerId = "deepseek",
+        )
+
+        /** 助手假消息：Markdown + 块公式 + 代码块 + plenara-quiz 卡。 */
+        val ASSISTANT_MESSAGE: String = listOf(
+            "判别式决定实根个数。先看公式：",
+            "",
+            "\$\$\\Delta = b^2 - 4ac\$\$",
+            "",
+            "用代码验证 \$x^2 - 5x + 6 = 0\$：",
+            "",
+            "```python",
+            "a, b, c = 1, -5, 6",
+            "print(b*b - 4*a*c)  # 1 > 0，两个不等实根",
+            "```",
+            "",
+            "来测一下：",
+            "",
+            "```plenara-quiz",
+            "{\"question\":\"方程 x² − 5x + 6 = 0 的根的情况是？\"," +
+                "\"options\":[\"两个相等实根\",\"两个不等实根\",\"无实根\",\"一个实根\"]," +
+                "\"answerIndex\":1," +
+                "\"explanation\":\"Δ = 25 − 24 = 1 > 0，两个不等实根。\"," +
+                "\"concept\":\"判别式\"}",
+            "```",
+        ).joinToString("\n")
+
+        /** 诊断结果卡假数据（无状态组件直传）。 */
+        fun fakeDiagnosisResult(): DiagnosisResult = DiagnosisResult(
+            topic = "二次函数",
+            concepts = listOf(
+                ConceptDiagnosis(
+                    concept = "配方法", verdict = ConceptVerdict.MASTERED,
+                    correct = 2, total = 2, masteryEstimate = 0.92,
+                ),
+                ConceptDiagnosis(
+                    concept = "判别式", verdict = ConceptVerdict.SHAKY,
+                    correct = 1, total = 2, masteryEstimate = 0.55,
+                ),
+                ConceptDiagnosis(
+                    concept = "二次函数图像", verdict = ConceptVerdict.GAP,
+                    correct = 0, total = 2, masteryEstimate = 0.18,
+                ),
+            ),
+            path = listOf(
+                LearningPathStep(
+                    concept = "配方法", action = "跳过",
+                    reason = "诊断全对，直接进入判别式。",
+                ),
+                LearningPathStep(
+                    concept = "判别式", action = "重点补齐",
+                    reason = "会算 Δ，但与根个数的对应还不稳。",
+                ),
+                LearningPathStep(
+                    concept = "二次函数图像", action = "从零学",
+                    reason = "开口方向与顶点概念空白，先补图像直觉。",
+                ),
+            ),
+            correctCount = 3,
+            totalCount = 6,
+            summary = "配方法已掌握，判别式不稳，图像概念空白。",
+        )
+
+        /** 周报假数据（无状态组件直传；日期键固定，不随运行日漂移）。 */
+        fun fakeWeeklyReport(): WeeklyReportData = WeeklyReportData(
+            stats = WeeklyStats(
+                weekStartKey = "2026-12-14",
+                weekEndKey = "2026-12-20",
+                activeDays = 5,
+                studyMinutesApprox = 186,
+                messageCount = 64,
+                quizTotal = 18,
+                quizCorrect = 14,
+                reviewCount = 87,
+                newConcepts = listOf("判别式", "定语从句"),
+                conqueredCount = 3,
+                wrongPending = 2,
+                forgettingRisks = listOf(
+                    ForgettingRisk(
+                        concept = "牛顿第二定律", mastery = 0.30,
+                        retention = 0.42, daysSinceLearned = 7,
+                        overdue = true,
+                    ),
+                    ForgettingRisk(
+                        concept = "求根公式", mastery = 0.45,
+                        retention = 0.58, daysSinceLearned = 5,
+                        overdue = true,
+                    ),
+                ),
+                streakDays = 6,
+                xpGained = 320,
+            ),
+            headline = "判别式攻克在即，物理概念需要抢救",
+            bodyMarkdown = "本周活跃 5 天，答题正确率 78%。",
+            suggestions = listOf(
+                "先复习牛顿第二定律，再开新主题。",
+                "判别式做 5 道变式题巩固对应关系。",
+            ),
+        )
+    }
+}

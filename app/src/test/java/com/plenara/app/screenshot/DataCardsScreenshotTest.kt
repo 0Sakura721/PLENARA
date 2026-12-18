@@ -1,0 +1,207 @@
+package com.plenara.app.screenshot
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.dp
+import com.plenara.app.ui.AppLockSettingsContent
+import com.plenara.app.ui.DataPolicyRulesSettingsContent
+import com.plenara.app.ui.DiagnosisEntryCard
+import com.plenara.app.ui.DiagnosisResultCard
+import com.plenara.app.ui.PIconKind
+import com.plenara.app.ui.SettingsSection
+import com.plenara.app.ui.StorageUsageSettingsContent
+import com.plenara.app.ui.TrashSettingsContent
+import com.plenara.app.ui.WeeklyReportDetail
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * 诊断卡 / 周报 / 回收站 / 存储用量 / 应用锁，亮 + 深各一张。
+ *
+ * 诊断卡与周报详情是无状态组件，直接传假数据；回收站 / 存储用量 /
+ * 应用锁在生产里是「资料与数据」详情页深处的分区（第 20-22 区），
+ * 无页面级入口，故渲染其 internal 子组件并套真实 SettingsSection
+ * 外框还原上下文（不抽取、不改生产代码）。应用锁的 PIN 解锁遮罩
+ * （PlenaraApp 内部 private AppLockOverlay）无入口，拍设置区
+ * 「已启用」状态，见交付说明。
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w411dp-h891dp")
+class DataCardsScreenshotTest : ScreenshotTestBase() {
+
+    @Test
+    fun diagnosis_light() = diagnosis(dark = false)
+
+    @Test
+    fun diagnosis_dark() = diagnosis(dark = true)
+
+    private fun diagnosis(dark: Boolean) {
+        render(fakePrefs(dark)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                DiagnosisEntryCard(
+                    topic = "二次函数",
+                    onTopicChange = {},
+                    onStart = {},
+                    modeLabel = "手动",
+                    lastResultSummary = "上次诊断：答对 3/6，图像概念空白",
+                )
+                DiagnosisResultCard(
+                    result = fakeDiagnosisResult(),
+                    onStartLearning = {},
+                    onRetest = {},
+                )
+            }
+        }
+        capture("diagnosis", dark)
+    }
+
+    @Test
+    fun weekly_report_light() = weeklyReport(dark = false)
+
+    @Test
+    fun weekly_report_dark() = weeklyReport(dark = true)
+
+    private fun weeklyReport(dark: Boolean) {
+        render(fakePrefs(dark)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+            ) {
+                WeeklyReportDetail(
+                    report = fakeWeeklyReport(),
+                    onSaveToNotes = {},
+                    onShare = {},
+                )
+            }
+        }
+        capture("weekly_report", dark)
+    }
+
+    @Test
+    fun trash_light() = trash(dark = false)
+
+    @Test
+    fun trash_dark() = trash(dark = true)
+
+    private fun trash(dark: Boolean) {
+        val (vm, prefs) = prepare(dark)
+        render(prefs) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                SettingsSection(
+                    title = "回收站",
+                    icon = PIconKind.Database,
+                    collapsible = true,
+                    motionLevel = "off",
+                ) {
+                    TrashSettingsContent(viewModel = vm, prefs = prefs)
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+        // 回收站四类流是 WhileSubscribed，等播种的已删项回流。
+        awaitCondition("回收站假数据回流") {
+            vm.trashSessions.value.isNotEmpty() &&
+                vm.trashSources.value.isNotEmpty() &&
+                vm.trashWrong.value.isNotEmpty() &&
+                vm.trashCards.value.isNotEmpty()
+        }
+        capture("trash", dark)
+    }
+
+    @Test
+    fun storage_light() = storage(dark = false)
+
+    @Test
+    fun storage_dark() = storage(dark = true)
+
+    private fun storage(dark: Boolean) {
+        val (vm, prefs) = prepare(dark)
+        render(prefs) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                SettingsSection(
+                    title = "存储用量",
+                    icon = PIconKind.Chart,
+                    collapsible = true,
+                    motionLevel = "off",
+                ) {
+                    StorageUsageSettingsContent(viewModel = vm, prefs = prefs)
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+        // 进入分区触发真实文件扫描（后台线程）；等扫描完成再拍，
+        // 否则会拍到 loading 转圈（且无限动画会卡 waitForIdle）。
+        // 各分类字节数是沙盒真实占用，量级稳定、数值不作断言。
+        awaitCondition("存储扫描完成") {
+            val state = vm.storageState.value
+            !state.loading && state.categories.isNotEmpty()
+        }
+        capture("storage", dark)
+    }
+
+    @Test
+    fun app_lock_light() = appLock(dark = false)
+
+    @Test
+    fun app_lock_dark() = appLock(dark = true)
+
+    private fun appLock(dark: Boolean) {
+        val (vm, prefs) = prepare(dark, appLockEnabled = true)
+        render(prefs) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                SettingsSection(
+                    title = "应用锁与数据制度",
+                    icon = PIconKind.Shield,
+                    collapsible = true,
+                    motionLevel = "off",
+                ) {
+                    DataPolicyRulesSettingsContent(
+                        viewModel = vm,
+                        prefs = prefs,
+                    )
+                    Spacer(Modifier.height(20.dp))
+                    AppLockSettingsContent(viewModel = vm, prefs = prefs)
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+        // 与生产分区一致地包含数据制度，再滚到应用锁区入镜。
+        composeRule.onNodeWithText("应用锁已启用").performScrollTo()
+        composeRule.mainClock.advanceTimeBy(500)
+        idleMain()
+        capture("app_lock", dark)
+    }
+}
