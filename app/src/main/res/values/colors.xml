@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#229ED9</color>
+    <color name="ic_launcher_background">#0D1420</color>
     <!-- v0.7.0: dark-safe window background (Telegram dark) so cold start
          never flashes white/blue before Compose draws. A single values/
          theme cannot adapt to the in-app light/dark setting; dark-safe was
          chosen over a white flash for the default dark-leaning palette. -->
-    <color name="plenara_window_background">#0E1621</color>
+    <color name="plenara_window_background">#0A0C11</color>
 </resources>
