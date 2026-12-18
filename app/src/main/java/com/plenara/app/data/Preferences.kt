@@ -160,6 +160,9 @@ data class AppPreferences(
     // ---- v6 ----
     /** Recently used API endpoints, most recent first, capped at 8. */
     val endpointHistory: List<String> = emptyList(),
+    // ---- v7 ----
+    /** Motion level: "off" / "light" / "standard" (default). */
+    val motionLevel: String = "standard",
 ) {
     /** The active profile, falling back to the first one if the id is stale. */
     fun activeProfile(): ProviderProfile? =
@@ -241,6 +244,10 @@ fun AppPreferences.toJson(): String {
     root.put("smartRouting", smartRouting)
     root.put("reasoningDisplay", reasoningDisplay)
     root.put("endpointHistory", JSONArray(endpointHistory))
+    root.put(
+        "motionLevel",
+        motionLevel.takeIf { it in setOf("off", "light", "standard") } ?: "standard",
+    )
     return root.toString()
 }
 
@@ -379,5 +386,8 @@ fun appPreferencesFromJson(json: String): AppPreferences {
             .takeIf { it in setOf("expanded", "collapsed", "hidden") }
             ?: defaults.reasoningDisplay,
         endpointHistory = endpointHistory,
+        motionLevel = str("motionLevel", defaults.motionLevel)
+            .takeIf { it in setOf("off", "light", "standard") }
+            ?: defaults.motionLevel,
     )
 }
