@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -30,9 +33,28 @@ jobs:
       - name: Assemble debug APK
         run: gradle :app:assembleDebug --stacktrace
 
-      - name: Upload APK
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: plenara-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      # Direct .apk download (no zip): rolling "latest" release asset.
+      - name: Publish APK to latest release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          cp app/build/outputs/apk/debug/app-debug.apk PLENARA.apk
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest PLENARA.apk --clobber
+            gh release edit latest --title "PLENARA v$version" \
+              --notes "最新构建 v$version（commit $GITHUB_SHA）。直接下载 PLENARA.apk 安装，无需解压。"
+          else
+            gh release create latest PLENARA.apk \
+              --title "PLENARA v$version" \
+              --notes "最新构建 v$version（commit $GITHUB_SHA）。直接下载 PLENARA.apk 安装，无需解压。" \
+              --prerelease
+          fi
