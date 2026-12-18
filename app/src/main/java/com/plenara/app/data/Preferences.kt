@@ -163,6 +163,17 @@ data class AppPreferences(
     // ---- v7 ----
     /** Motion level: "off" / "light" / "standard" (default). */
     val motionLevel: String = "standard",
+    // ---- v8: agent （模型满血包） ----
+    /** Max native tool-call rounds per reply, 1..12. */
+    val agentToolRounds: Int = 8,
+    /** Allow the model to fetch web pages via fetch_url tool. */
+    val agentWebFetchEnabled: Boolean = true,
+    /** Allow the model to actively web-search mid-loop (needs search key). */
+    val agentWebSearchToolEnabled: Boolean = true,
+    /** Allow the model to run JS in the on-device sandbox tool. */
+    val agentJsEnabled: Boolean = true,
+    /** Answer verification: "off" / "hard" （难题自动） / "always". */
+    val answerReviewMode: String = "off",
 ) {
     /** The active profile, falling back to the first one if the id is stale. */
     fun activeProfile(): ProviderProfile? =
@@ -247,6 +258,14 @@ fun AppPreferences.toJson(): String {
     root.put(
         "motionLevel",
         motionLevel.takeIf { it in setOf("off", "light", "standard") } ?: "standard",
+    )
+    root.put("agentToolRounds", agentToolRounds.coerceIn(1, 12))
+    root.put("agentWebFetchEnabled", agentWebFetchEnabled)
+    root.put("agentWebSearchToolEnabled", agentWebSearchToolEnabled)
+    root.put("agentJsEnabled", agentJsEnabled)
+    root.put(
+        "answerReviewMode",
+        answerReviewMode.takeIf { it in setOf("off", "hard", "always") } ?: "off",
     )
     return root.toString()
 }
@@ -389,5 +408,17 @@ fun appPreferencesFromJson(json: String): AppPreferences {
         motionLevel = str("motionLevel", defaults.motionLevel)
             .takeIf { it in setOf("off", "light", "standard") }
             ?: defaults.motionLevel,
+        agentToolRounds = int("agentToolRounds", defaults.agentToolRounds)
+            .coerceIn(1, 12),
+        agentWebFetchEnabled = bool(
+            "agentWebFetchEnabled", defaults.agentWebFetchEnabled,
+        ),
+        agentWebSearchToolEnabled = bool(
+            "agentWebSearchToolEnabled", defaults.agentWebSearchToolEnabled,
+        ),
+        agentJsEnabled = bool("agentJsEnabled", defaults.agentJsEnabled),
+        answerReviewMode = str("answerReviewMode", defaults.answerReviewMode)
+            .takeIf { it in setOf("off", "hard", "always") }
+            ?: defaults.answerReviewMode,
     )
 }
