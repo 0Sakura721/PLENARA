@@ -1424,7 +1424,6 @@ private fun MasteryBars(buckets: List<Int>) {
     val barColor = MaterialTheme.colorScheme.primary
     val barColor2 = MaterialTheme.colorScheme.tertiary
     val baseline = MaterialTheme.colorScheme.outlineVariant
-                                val barColor2 = MaterialTheme.colorScheme.tertiary
     val maxCount = (buckets.maxOrNull() ?: 0).coerceAtLeast(1)
     Canvas(modifier = Modifier.fillMaxWidth().height(96.dp)) {
         drawLine(
