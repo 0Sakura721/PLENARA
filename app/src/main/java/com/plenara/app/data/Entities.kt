@@ -1,5 +1,6 @@
 package com.plenara.app.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -16,6 +17,12 @@ data class SessionEntity(
     val mode: String = "free",
     /** Depth level 0 (入门) .. 4 (专家). */
     val depth: Int = 2,
+    /** v3: multi-tutor roundtable session. */
+    @ColumnInfo(defaultValue = "0") val roundtable: Boolean = false,
+    /** v3: JSON array of enabled source ids, e.g. "[1,3]". */
+    @ColumnInfo(defaultValue = "'[]'") val sourceIdsJson: String = "[]",
+    /** v3: web search grounding enabled for this session. */
+    @ColumnInfo(defaultValue = "0") val webSearch: Boolean = false,
 )
 
 @Entity(
@@ -39,6 +46,12 @@ data class MessageEntity(
     val createdAt: Long,
     /** Local file path of an attached image, if any. */
     val imagePath: String? = null,
+    /** v3: roundtable tutor id for assistant messages, null for solo replies. */
+    val speakerId: String? = null,
+    /** v3: display name of the speaking tutor (denormalized for history). */
+    val speakerName: String? = null,
+    /** v3: ARGB color of the speaking tutor. */
+    @ColumnInfo(defaultValue = "0") val speakerColor: Long = 0,
 )
 
 /** One tracked concept in the local learner model. */
@@ -51,9 +64,15 @@ data class ConceptEntity(
     val lastReviewedAt: Long = 0,
     val nextReviewAt: Long = 0,
     val updatedAt: Long = 0,
+    /** v3: JSON array of related concept names, for the knowledge map. */
+    @ColumnInfo(defaultValue = "'[]'") val relationsJson: String = "[]",
 )
 
-/** One spaced-repetition flashcard (SM-2 style scheduling). */
+/**
+ * One spaced-repetition flashcard. Scheduling is FSRS-style (stability /
+ * difficulty / retrievability); intervalDays/ease are kept for v2 data
+ * compatibility and display.
+ */
 @Entity(tableName = "flashcards")
 data class FlashcardEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -67,6 +86,12 @@ data class FlashcardEntity(
     val repetitions: Int = 0,
     val lapses: Int = 0,
     val lastReviewedAt: Long = 0,
+    /** v3 FSRS: memory stability in days (0 = new card). */
+    @ColumnInfo(defaultValue = "0.0") val stability: Double = 0.0,
+    /** v3 FSRS: difficulty 1 (easy) .. 10 (hard). */
+    @ColumnInfo(defaultValue = "5.0") val difficulty: Double = 5.0,
+    /** v3 FSRS state: 0 new, 1 review, 2 relearning. */
+    @ColumnInfo(defaultValue = "0") val fsrsState: Int = 0,
 )
 
 /** Checked-step state of a plenara-plan block, keyed by its message. */
@@ -84,4 +109,74 @@ data class QuizAttemptEntity(
     val selectedIndex: Int,
     val correct: Boolean,
     val createdAt: Long,
+)
+
+/** v3: a user-supplied source document for grounded answers （资料库）. */
+@Entity(tableName = "sources")
+data class SourceEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val content: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+    /** "文件" / "粘贴" / "会话". */
+    val origin: String = "粘贴",
+)
+
+/** v3: one wrong quiz answer collected into the 错题本. */
+@Entity(tableName = "wrong_answers")
+data class WrongAnswerEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val question: String,
+    /** JSON array of option strings. */
+    val optionsJson: String,
+    val selectedIndex: Int,
+    val answerIndex: Int,
+    val explanation: String = "",
+    val concept: String? = null,
+    val createdAt: Long,
+    val mastered: Boolean = false,
+    val redoCount: Int = 0,
+)
+
+/** v3: a learning goal with a deadline and daily time budget. */
+@Entity(tableName = "goals")
+data class GoalEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    /** Deadline epoch millis, 0 = none. */
+    val deadlineAt: Long = 0,
+    val dailyMinutes: Int = 20,
+    val createdAt: Long,
+    val archived: Boolean = false,
+)
+
+/** v3: one dated task belonging to a goal (shown on 今日）. */
+@Entity(tableName = "goal_tasks")
+data class GoalTaskEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val goalId: Long,
+    val title: String,
+    /** Local date key "yyyy-MM-dd". */
+    val dateKey: String,
+    val done: Boolean = false,
+    val xpAwarded: Boolean = false,
+    val createdAt: Long,
+)
+
+/** v3: singleton growth state (XP / streak / badges), id always 1. */
+@Entity(tableName = "growth")
+data class GrowthEntity(
+    @PrimaryKey val id: Int = 1,
+    val xp: Int = 0,
+    val streakDays: Int = 0,
+    /** Streak-freeze cards （补签卡）. */
+    val freezeCount: Int = 1,
+    /** Last active local date key "yyyy-MM-dd", empty if never. */
+    val lastActiveDateKey: String = "",
+    /** JSON object: badgeId -> unlock epoch millis. */
+    val badgesJson: String = "{}",
+    val totalQuizCorrect: Int = 0,
+    val totalReviews: Int = 0,
+    val totalTasksDone: Int = 0,
 )

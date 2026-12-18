@@ -15,6 +15,58 @@ data class ProviderProfile(
     val hasKey: Boolean get() = encryptedKey.isNotBlank()
 }
 
+
+/** One roundtable tutor （圆桌导师）: original persona, fully user-editable. */
+data class TutorProfile(
+    val id: String,
+    val name: String,
+    /** Short role label, e.g. 主讲 / 质疑 / 举例 / 考官. */
+    val role: String,
+    /** Role instruction injected into that tutor's system prompt. */
+    val prompt: String,
+    /** ARGB accent color for avatar / name. */
+    val colorArgb: Long,
+    val enabled: Boolean = true,
+) {
+    companion object {
+        val DEFAULT_TUTORS: List<TutorProfile> = listOf(
+            TutorProfile(
+                id = "lead",
+                name = "明衡",
+                role = "主讲",
+                prompt = "你是圆桌的主讲：负责把主题的骨架讲清楚——核心概念、逻辑链条、关键结论。" +
+                    "结构先行，推进节奏；其他导师插话后，你负责收束并决定下一步讲什么。",
+                colorArgb = 0xFF0E5A63,
+            ),
+            TutorProfile(
+                id = "critic",
+                name = "砺锋",
+                role = "质疑",
+                prompt = "你是圆桌的质疑者：专挑含糊、跳步和想当然。追问定义是否严密、结论的前提是什么、" +
+                    "有没有反例；也向学习者抛尖锐问题检验他是不是真懂。犀利但就事论事，不抬杠。",
+                colorArgb = 0xFFB3261E,
+            ),
+            TutorProfile(
+                id = "examples",
+                name = "喻然",
+                role = "举例",
+                prompt = "你是圆桌的举例者：把抽象概念落到具体例子、生活类比和可动手的小实验上。" +
+                    "例子要贴切且能揭示本质，讲完点明例子与概念的对应关系，也指出类比的边界。",
+                colorArgb = 0xFF7A4E00,
+            ),
+            TutorProfile(
+                id = "examiner",
+                name = "衡尺",
+                role = "考官",
+                prompt = "你是圆桌的考官：在关键节点出题检验掌握（多用 plenara-quiz 块），" +
+                    "判分后讲清错因与正确思路；根据答题表现调整难度，专攻薄弱点。",
+                colorArgb = 0xFF3D5AFE,
+                enabled = false,
+            ),
+        )
+    }
+}
+
 /** All user-customizable app preferences, persisted as one JSON string. */
 data class AppPreferences(
     /** "system" / "light" / "dark". */
@@ -50,6 +102,21 @@ data class AppPreferences(
     val keepScreenOn: Boolean = false,
     val profiles: List<ProviderProfile> = emptyList(),
     val activeProfileId: String = "",
+    // ---- v3 ----
+    /** Roundtable tutor roster (2-4 enabled take turns). */
+    val tutors: List<TutorProfile> = TutorProfile.DEFAULT_TUTORS,
+    /** Roundtable rounds per user message, 1..3. */
+    val roundtableRounds: Int = 1,
+    /** Send reasoning_effort (only some providers accept it). */
+    val reasoningEnabled: Boolean = false,
+    /** "low" / "medium" / "high". */
+    val reasoningEffort: String = "medium",
+    /** Tavily-compatible web search grounding. */
+    val searchEnabled: Boolean = false,
+    val searchEndpoint: String = "https://api.tavily.com/search",
+    /** Keystore-encrypted search API key. */
+    val searchEncryptedKey: String = "",
+    val onboardingDone: Boolean = false,
 ) {
     /** The active profile, falling back to the first one if the id is stale. */
     fun activeProfile(): ProviderProfile? =
@@ -110,6 +177,30 @@ fun AppPreferences.toJson(): String {
         },
     )
     root.put("activeProfileId", activeProfileId)
+    root.put(
+        "tutors",
+        JSONArray().apply {
+            tutors.forEach { t ->
+                put(
+                    JSONObject().apply {
+                        put("id", t.id)
+                        put("name", t.name)
+                        put("role", t.role)
+                        put("prompt", t.prompt)
+                        put("colorArgb", t.colorArgb)
+                        put("enabled", t.enabled)
+                    },
+                )
+            }
+        },
+    )
+    root.put("roundtableRounds", roundtableRounds)
+    root.put("reasoningEnabled", reasoningEnabled)
+    root.put("reasoningEffort", reasoningEffort)
+    root.put("searchEnabled", searchEnabled)
+    root.put("searchEndpoint", searchEndpoint)
+    root.put("searchEncryptedKey", searchEncryptedKey)
+    root.put("onboardingDone", onboardingDone)
     return root.toString()
 }
 
@@ -161,6 +252,27 @@ fun appPreferencesFromJson(json: String): AppPreferences {
         }
     } ?: defaults.profiles
 
+    val tutors = root.optJSONArray("tutors")?.let { array ->
+        buildList {
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val id = obj.optString("id").trim()
+                val name = obj.optString("name").trim()
+                if (id.isEmpty() || name.isEmpty()) continue
+                add(
+                    TutorProfile(
+                        id = id,
+                        name = name,
+                        role = obj.optString("role"),
+                        prompt = obj.optString("prompt"),
+                        colorArgb = obj.optLong("colorArgb", 0xFF0E5A63),
+                        enabled = obj.optBoolean("enabled", true),
+                    ),
+                )
+            }
+        }.takeIf { it.isNotEmpty() }
+    } ?: defaults.tutors
+
     return AppPreferences(
         themeMode = str("themeMode", defaults.themeMode),
         useDynamicColor = bool("useDynamicColor", defaults.useDynamicColor),
@@ -192,5 +304,13 @@ fun appPreferencesFromJson(json: String): AppPreferences {
         keepScreenOn = bool("keepScreenOn", defaults.keepScreenOn),
         profiles = profiles,
         activeProfileId = str("activeProfileId", defaults.activeProfileId),
+        tutors = tutors,
+        roundtableRounds = int("roundtableRounds", defaults.roundtableRounds).coerceIn(1, 3),
+        reasoningEnabled = bool("reasoningEnabled", defaults.reasoningEnabled),
+        reasoningEffort = str("reasoningEffort", defaults.reasoningEffort),
+        searchEnabled = bool("searchEnabled", defaults.searchEnabled),
+        searchEndpoint = str("searchEndpoint", defaults.searchEndpoint),
+        searchEncryptedKey = str("searchEncryptedKey", defaults.searchEncryptedKey),
+        onboardingDone = bool("onboardingDone", defaults.onboardingDone),
     )
 }

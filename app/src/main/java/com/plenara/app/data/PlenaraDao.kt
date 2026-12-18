@@ -126,6 +126,113 @@ interface PlenaraDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCardWithId(card: FlashcardEntity): Long
 
+
+    // ---- v3: session flags ----
+
+    @Query("UPDATE sessions SET roundtable = :roundtable WHERE id = :id")
+    suspend fun setSessionRoundtable(id: Long, roundtable: Boolean)
+
+    @Query("UPDATE sessions SET sourceIdsJson = :json WHERE id = :id")
+    suspend fun setSessionSources(id: Long, json: String)
+
+    @Query("UPDATE sessions SET webSearch = :webSearch WHERE id = :id")
+    suspend fun setSessionWebSearch(id: Long, webSearch: Boolean)
+
+    // ---- v3: sources （资料库） ----
+
+    @Query("SELECT * FROM sources ORDER BY updatedAt DESC")
+    fun observeSources(): Flow<List<SourceEntity>>
+
+    @Insert
+    suspend fun insertSource(source: SourceEntity): Long
+
+    @Update
+    suspend fun updateSource(source: SourceEntity)
+
+    @Query("DELETE FROM sources WHERE id = :id")
+    suspend fun deleteSource(id: Long)
+
+    @Query("SELECT * FROM sources ORDER BY id ASC")
+    suspend fun allSourcesOnce(): List<SourceEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSourceWithId(source: SourceEntity): Long
+
+    // ---- v3: wrong answers （错题本） ----
+
+    @Query("SELECT * FROM wrong_answers ORDER BY mastered ASC, createdAt DESC")
+    fun observeWrongAnswers(): Flow<List<WrongAnswerEntity>>
+
+    @Insert
+    suspend fun insertWrongAnswer(item: WrongAnswerEntity): Long
+
+    @Update
+    suspend fun updateWrongAnswer(item: WrongAnswerEntity)
+
+    @Query("DELETE FROM wrong_answers WHERE id = :id")
+    suspend fun deleteWrongAnswer(id: Long)
+
+    @Query("SELECT * FROM wrong_answers WHERE question = :question AND mastered = 0 LIMIT 1")
+    suspend fun openWrongByQuestion(question: String): WrongAnswerEntity?
+
+    @Query("SELECT * FROM wrong_answers ORDER BY id ASC")
+    suspend fun allWrongOnce(): List<WrongAnswerEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertWrongWithId(item: WrongAnswerEntity): Long
+
+    // ---- v3: goals & tasks ----
+
+    @Query("SELECT * FROM goals ORDER BY archived ASC, createdAt DESC")
+    fun observeGoals(): Flow<List<GoalEntity>>
+
+    @Insert
+    suspend fun insertGoal(goal: GoalEntity): Long
+
+    @Update
+    suspend fun updateGoal(goal: GoalEntity)
+
+    @Query("DELETE FROM goals WHERE id = :id")
+    suspend fun deleteGoal(id: Long)
+
+    @Query("DELETE FROM goal_tasks WHERE goalId = :goalId")
+    suspend fun deleteTasksOfGoal(goalId: Long)
+
+    @Query("SELECT * FROM goal_tasks ORDER BY dateKey ASC, id ASC")
+    fun observeGoalTasks(): Flow<List<GoalTaskEntity>>
+
+    @Insert
+    suspend fun insertGoalTask(task: GoalTaskEntity): Long
+
+    @Update
+    suspend fun updateGoalTask(task: GoalTaskEntity)
+
+    @Query("DELETE FROM goal_tasks WHERE id = :id")
+    suspend fun deleteGoalTask(id: Long)
+
+    @Query("SELECT * FROM goals ORDER BY id ASC")
+    suspend fun allGoalsOnce(): List<GoalEntity>
+
+    @Query("SELECT * FROM goal_tasks ORDER BY id ASC")
+    suspend fun allGoalTasksOnce(): List<GoalTaskEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertGoalWithId(goal: GoalEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertGoalTaskWithId(task: GoalTaskEntity): Long
+
+    // ---- v3: growth ----
+
+    @Query("SELECT * FROM growth WHERE id = 1")
+    fun observeGrowth(): Flow<GrowthEntity?>
+
+    @Query("SELECT * FROM growth WHERE id = 1")
+    suspend fun growthOnce(): GrowthEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGrowth(growth: GrowthEntity)
+
     // ---- Clear all ----
 
     @Query("DELETE FROM sessions")
@@ -145,4 +252,19 @@ interface PlenaraDao {
 
     @Query("DELETE FROM quiz_attempts")
     suspend fun deleteAllQuizAttempts()
+
+    @Query("DELETE FROM sources")
+    suspend fun deleteAllSources()
+
+    @Query("DELETE FROM wrong_answers")
+    suspend fun deleteAllWrongAnswers()
+
+    @Query("DELETE FROM goals")
+    suspend fun deleteAllGoals()
+
+    @Query("DELETE FROM goal_tasks")
+    suspend fun deleteAllGoalTasks()
+
+    @Query("DELETE FROM growth")
+    suspend fun deleteAllGrowth()
 }
