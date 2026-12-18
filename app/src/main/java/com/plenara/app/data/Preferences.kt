@@ -188,6 +188,14 @@ data class AppPreferences(
     val ocrOnImport: Boolean = false,
     val delegateEnabled: Boolean = true,
     val askUserEnabled: Boolean = true,
+    // v0.11.0 learning loop / polish / MCP / updates
+    val diagnosisMode: String = "manual",
+    val weeklyReportMondayHint: Boolean = true,
+    val shareAutoSend: Boolean = false,
+    val mcpServersJson: String = "[]",
+    val mcpEnabled: Boolean = false,
+    val updateCheckEnabled: Boolean = true,
+    val lastUpdateCheckAt: Long = 0L,
 ) {
     /** The active profile, falling back to the first one if the id is stale. */
     fun activeProfile(): ProviderProfile? =
@@ -294,6 +302,16 @@ fun AppPreferences.toJson(): String {
     root.put("ocrOnImport", ocrOnImport)
     root.put("delegateEnabled", delegateEnabled)
     root.put("askUserEnabled", askUserEnabled)
+    root.put(
+        "diagnosisMode",
+        diagnosisMode.takeIf { it in setOf("always", "manual", "off") } ?: "manual",
+    )
+    root.put("weeklyReportMondayHint", weeklyReportMondayHint)
+    root.put("shareAutoSend", shareAutoSend)
+    root.put("mcpServersJson", mcpServersJson)
+    root.put("mcpEnabled", mcpEnabled)
+    root.put("updateCheckEnabled", updateCheckEnabled)
+    root.put("lastUpdateCheckAt", lastUpdateCheckAt)
     return root.toString()
 }
 
@@ -390,9 +408,9 @@ fun appPreferencesFromJson(json: String): AppPreferences {
         } else {
             defaults.accentColor
         },
-        fontScale = float("fontScale", defaults.fontScale),
+        fontScale = float("fontScale", defaults.fontScale).takeIf { it.isFinite() }?.coerceIn(0.7f, 1.6f) ?: defaults.fontScale,
         bubbleStyle = str("bubbleStyle", defaults.bubbleStyle),
-        cornerRadius = float("cornerRadius", defaults.cornerRadius),
+        cornerRadius = float("cornerRadius", defaults.cornerRadius).takeIf { it.isFinite() }?.coerceIn(0f, 40f) ?: defaults.cornerRadius,
         showAvatar = bool("showAvatar", defaults.showAvatar),
         showTimestamp = bool("showTimestamp", defaults.showTimestamp),
         personaId = str("personaId", defaults.personaId),
@@ -400,8 +418,8 @@ fun appPreferencesFromJson(json: String): AppPreferences {
         customPromptMode = str("customPromptMode", defaults.customPromptMode),
         replyLanguage = str("replyLanguage", defaults.replyLanguage),
         replyLength = str("replyLength", defaults.replyLength),
-        temperature = float("temperature", defaults.temperature),
-        topP = float("topP", defaults.topP),
+        temperature = float("temperature", defaults.temperature).takeIf { it.isFinite() }?.coerceIn(0f, 2f) ?: defaults.temperature,
+        topP = float("topP", defaults.topP).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: defaults.topP,
         maxTokens = int("maxTokens", defaults.maxTokens),
         contextLimit = int("contextLimit", defaults.contextLimit),
         streaming = bool("streaming", defaults.streaming),
@@ -460,5 +478,20 @@ fun appPreferencesFromJson(json: String): AppPreferences {
         ocrOnImport = bool("ocrOnImport", defaults.ocrOnImport),
         delegateEnabled = bool("delegateEnabled", defaults.delegateEnabled),
         askUserEnabled = bool("askUserEnabled", defaults.askUserEnabled),
+        diagnosisMode = str("diagnosisMode", defaults.diagnosisMode)
+            .takeIf { it in setOf("always", "manual", "off") }
+            ?: defaults.diagnosisMode,
+        weeklyReportMondayHint = bool(
+            "weeklyReportMondayHint", defaults.weeklyReportMondayHint,
+        ),
+        shareAutoSend = bool("shareAutoSend", defaults.shareAutoSend),
+        mcpServersJson = str("mcpServersJson", defaults.mcpServersJson),
+        mcpEnabled = bool("mcpEnabled", defaults.mcpEnabled),
+        updateCheckEnabled = bool("updateCheckEnabled", defaults.updateCheckEnabled),
+        lastUpdateCheckAt = if (root.has("lastUpdateCheckAt") && !root.isNull("lastUpdateCheckAt")) {
+            root.optLong("lastUpdateCheckAt", defaults.lastUpdateCheckAt)
+        } else {
+            defaults.lastUpdateCheckAt
+        },
     )
 }

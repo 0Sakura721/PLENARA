@@ -24,8 +24,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LongMemoryEntity::class,
         ConceptEvidenceEntity::class,
         ReminderEntity::class,
+        DiagnosisRecordEntity::class,
+        WeeklyReportEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = false,
 )
 abstract class PlenaraDatabase : RoomDatabase() {
@@ -198,6 +200,103 @@ abstract class PlenaraDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v6 -> v7: learning loop. Wrong-answer conquest state columns
+         * (mastered rows backfilled as conquered), concept createdAt
+         * (backfilled from updatedAt), evidence kind/weight, quiz attempt
+         * concept/source, plus diagnosis_records and weekly_reports
+         * tables. Purely additive; all v6 data is preserved.
+         */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE wrong_answers ADD COLUMN state " +
+                        "TEXT NOT NULL DEFAULT 'pending'",
+                )
+                db.execSQL(
+                    "ALTER TABLE wrong_answers ADD COLUMN variantCount " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE wrong_answers ADD COLUMN variantCorrectCount " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE wrong_answers ADD COLUMN lastVariantAt " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE wrong_answers ADD COLUMN nextRetestAt " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE wrong_answers ADD COLUMN conqueredAt " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE wrong_answers ADD COLUMN lastAttemptAt " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+                // Legacy mastered rows are already conquered; their
+                // retest gets scheduled on next interaction.
+                db.execSQL(
+                    "UPDATE wrong_answers SET state = 'conquered', " +
+                        "conqueredAt = createdAt WHERE mastered = 1",
+                )
+                db.execSQL(
+                    "ALTER TABLE concepts ADD COLUMN createdAt " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "UPDATE concepts SET createdAt = updatedAt " +
+                        "WHERE updatedAt > 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE concept_evidence ADD COLUMN kind " +
+                        "TEXT NOT NULL DEFAULT 'model'",
+                )
+                db.execSQL(
+                    "ALTER TABLE concept_evidence ADD COLUMN weight " +
+                        "REAL NOT NULL DEFAULT 0.0",
+                )
+                db.execSQL("ALTER TABLE quiz_attempts ADD COLUMN concept TEXT")
+                db.execSQL(
+                    "ALTER TABLE quiz_attempts ADD COLUMN source " +
+                        "TEXT NOT NULL DEFAULT 'quiz'",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS diagnosis_records (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "topic TEXT NOT NULL, createdAt INTEGER NOT NULL, " +
+                        "questionCount INTEGER NOT NULL, " +
+                        "correctCount INTEGER NOT NULL, " +
+                        "masteredConceptsJson TEXT NOT NULL, " +
+                        "gapConceptsJson TEXT NOT NULL, " +
+                        "pathJson TEXT NOT NULL, summary TEXT NOT NULL)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS " +
+                        "index_diagnosis_records_createdAt " +
+                        "ON diagnosis_records (createdAt)",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS weekly_reports (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "weekStartKey TEXT NOT NULL, " +
+                        "weekEndKey TEXT NOT NULL, " +
+                        "createdAt INTEGER NOT NULL, " +
+                        "updatedAt INTEGER NOT NULL, " +
+                        "statsJson TEXT NOT NULL, reportText TEXT NOT NULL, " +
+                        "modelComment TEXT)",
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                        "index_weekly_reports_weekStartKey " +
+                        "ON weekly_reports (weekStartKey)",
+                )
+            }
+        }
+
         @Volatile
         private var instance: PlenaraDatabase? = null
 
@@ -207,9 +306,12 @@ abstract class PlenaraDatabase : RoomDatabase() {
                     context.applicationContext,
                     PlenaraDatabase::class.java,
                     "plenara.db",
-                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                ).addMigrations(
+                    MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
+                    MIGRATION_5_6, MIGRATION_6_7,
+                )
                     // Last resort only (e.g. downgrade / unknown version):
-                    // the 2->3, 3->4, 4->5 and 5->6 paths above preserve all data.
+                    // the 2->3 .. 6->7 paths above preserve all data.
                     .fallbackToDestructiveMigration()
                     .build().also { instance = it }
             }

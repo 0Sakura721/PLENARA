@@ -58,6 +58,15 @@ interface PlenaraDao {
     @Query("SELECT createdAt FROM messages ORDER BY createdAt ASC")
     fun observeMessageTimestamps(): Flow<List<Long>>
 
+    @Query("SELECT createdAt FROM messages ORDER BY createdAt ASC")
+    suspend fun messageTimestampsOnce(): List<Long>
+
+    @Query("SELECT * FROM quiz_attempts")
+    suspend fun allQuizAttemptsOnce(): List<QuizAttemptEntity>
+
+    @Query("SELECT * FROM wrong_answers WHERE id = :id")
+    suspend fun wrongAnswerById(id: Long): WrongAnswerEntity?
+
     /** v5: per-reply token usage rows for 今日 / 我的 usage stats. */
     @Query(
         "SELECT createdAt, promptTokens, completionTokens, reasoningTokens, " +
@@ -261,6 +270,21 @@ interface PlenaraDao {
     @Query("SELECT * FROM long_memory ORDER BY updatedAt DESC, id DESC")
     fun observeLongMemory(): Flow<List<LongMemoryEntity>>
 
+    @Query("SELECT * FROM long_memory ORDER BY id ASC")
+    suspend fun allLongMemoryOnce(): List<LongMemoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertLongMemoryWithId(e: LongMemoryEntity): Long
+
+    @Query("SELECT * FROM reminders ORDER BY id ASC")
+    suspend fun allRemindersOnce(): List<ReminderEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertReminderWithId(e: ReminderEntity): Long
+
+    @Query("SELECT * FROM plan_states")
+    suspend fun allPlanStatesOnce(): List<PlanStateEntity>
+
     @Insert
     suspend fun insertLongMemory(e: LongMemoryEntity): Long
 
@@ -325,6 +349,87 @@ interface PlenaraDao {
     @Query("SELECT COUNT(*) FROM source_embeddings")
     suspend fun countEmbeddings(): Int
 
+    // ---- DB v7: learning loop (evidence counts / diagnosis / weekly) ----
+
+    /** Per-concept evidence count + latest time, for confidence display. */
+    @Query(
+        "SELECT concept, COUNT(*) AS count, MAX(createdAt) AS lastAt " +
+            "FROM concept_evidence GROUP BY concept",
+    )
+    fun observeEvidenceCounts(): Flow<List<ConceptEvidenceCount>>
+
+    @Query("SELECT COUNT(*) FROM concept_evidence WHERE concept = :concept")
+    suspend fun evidenceCountFor(concept: String): Int
+
+    @Query(
+        "SELECT * FROM concept_evidence WHERE createdAt >= :since " +
+            "ORDER BY createdAt ASC, id ASC",
+    )
+    suspend fun evidenceSince(since: Long): List<ConceptEvidenceEntity>
+
+    @Query("SELECT * FROM concept_evidence ORDER BY id ASC")
+    suspend fun allEvidenceOnce(): List<ConceptEvidenceEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEvidenceWithId(e: ConceptEvidenceEntity): Long
+
+    @Query(
+        "SELECT * FROM quiz_attempts WHERE createdAt >= :since " +
+            "ORDER BY createdAt ASC",
+    )
+    suspend fun quizAttemptsSince(since: Long): List<QuizAttemptEntity>
+
+    @Query("SELECT * FROM wrong_answers WHERE id = :id")
+    suspend fun wrongById(id: Long): WrongAnswerEntity?
+
+    /** Conquered items whose interval retest is due. */
+    @Query(
+        "SELECT * FROM wrong_answers WHERE state = 'conquered' " +
+            "AND nextRetestAt >= 1 AND nextRetestAt <= :now " +
+            "ORDER BY nextRetestAt ASC, id ASC",
+    )
+    fun observeDueRetests(now: Long): Flow<List<WrongAnswerEntity>>
+
+    @Insert
+    suspend fun insertDiagnosisRecord(record: DiagnosisRecordEntity): Long
+
+    @Query(
+        "SELECT * FROM diagnosis_records ORDER BY createdAt DESC, id DESC " +
+            "LIMIT :limit",
+    )
+    fun observeDiagnosisRecords(limit: Int = 20): Flow<List<DiagnosisRecordEntity>>
+
+    @Query(
+        "SELECT * FROM diagnosis_records WHERE topic = :topic " +
+            "ORDER BY createdAt DESC, id DESC LIMIT 1",
+    )
+    suspend fun latestDiagnosisForTopic(topic: String): DiagnosisRecordEntity?
+
+    @Query("DELETE FROM diagnosis_records WHERE id = :id")
+    suspend fun deleteDiagnosisRecord(id: Long)
+
+    @Query("SELECT * FROM diagnosis_records ORDER BY id ASC")
+    suspend fun allDiagnosisOnce(): List<DiagnosisRecordEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDiagnosisWithId(record: DiagnosisRecordEntity): Long
+
+    /** Insert or replace the cached report for its week (unique week key). */
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWeeklyReport(report: WeeklyReportEntity): Long
+
+    @Query("SELECT * FROM weekly_reports ORDER BY weekStartKey DESC")
+    fun observeWeeklyReports(): Flow<List<WeeklyReportEntity>>
+
+    @Query("SELECT * FROM weekly_reports WHERE weekStartKey = :weekStartKey")
+    suspend fun weeklyReportForWeek(weekStartKey: String): WeeklyReportEntity?
+
+    @Query("SELECT * FROM weekly_reports ORDER BY id ASC")
+    suspend fun allWeeklyReportsOnce(): List<WeeklyReportEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertWeeklyReportWithId(report: WeeklyReportEntity): Long
+
     // ---- Clear all ----
 
     @Query("DELETE FROM sessions")
@@ -371,7 +476,20 @@ interface PlenaraDao {
 
     @Query("DELETE FROM reminders")
     suspend fun deleteAllReminders()
+
+    @Query("DELETE FROM diagnosis_records")
+    suspend fun deleteAllDiagnosisRecords()
+
+    @Query("DELETE FROM weekly_reports")
+    suspend fun deleteAllWeeklyReports()
 }
+
+/** DB v7: evidence aggregate per concept (Room POJO). */
+data class ConceptEvidenceCount(
+    val concept: String,
+    val count: Int,
+    val lastAt: Long,
+)
 
 /** v5: one assistant reply's token usage (Room POJO for aggregate stats). */
 data class UsageRow(

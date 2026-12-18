@@ -88,6 +88,8 @@ data class ConceptEntity(
     val updatedAt: Long = 0,
     /** v3: JSON array of related concept names, for the knowledge map. */
     @ColumnInfo(defaultValue = "'[]'") val relationsJson: String = "[]",
+    /** DB v7: first tracked time (0 = unknown, weekly report falls back). */
+    @ColumnInfo(defaultValue = "0") val createdAt: Long = 0,
 )
 
 /**
@@ -131,6 +133,10 @@ data class QuizAttemptEntity(
     val selectedIndex: Int,
     val correct: Boolean,
     val createdAt: Long,
+    /** DB v7: concept this attempt tested, for evidence/weekly stats. */
+    val concept: String? = null,
+    /** DB v7: "quiz" / "diagnosis" / "variant". */
+    @ColumnInfo(defaultValue = "'quiz'") val source: String = "quiz",
 )
 
 /** v3: a user-supplied source document for grounded answers （资料库）. */
@@ -145,6 +151,40 @@ data class SourceEntity(
     val origin: String = "粘贴",
 )
 
+/**
+ * DB v7 错题攻克状态：待攻克 / 变式中 / 已攻克 / 复测中。
+ * 取值存 wrong_answers.state，状态机见 agent.WrongConquest。
+ */
+object WrongStates {
+    const val PENDING = "pending"
+    const val VARIANT = "variant"
+    const val CONQUERED = "conquered"
+    const val RETESTING = "retesting"
+
+    val ALL: List<String> = listOf(PENDING, VARIANT, CONQUERED, RETESTING)
+
+    fun label(state: String): String = when (state) {
+        VARIANT -> "变式中"
+        CONQUERED -> "已攻克"
+        RETESTING -> "复测中"
+        else -> "待攻克"
+    }
+}
+
+/**
+ * 有效状态：已攻克但复测到期时显示为复测中（派生，不必写库）；
+ * 旧代码只写 mastered 时也认作已攻克，保证迁移期兼容。
+ */
+fun WrongAnswerEntity.effectiveWrongState(
+    now: Long = System.currentTimeMillis(),
+): String = when {
+    state == WrongStates.CONQUERED && nextRetestAt in 1..now ->
+        WrongStates.RETESTING
+    state in WrongStates.ALL && state != WrongStates.PENDING -> state
+    mastered -> WrongStates.CONQUERED
+    else -> WrongStates.PENDING
+}
+
 /** v3: one wrong quiz answer collected into the 错题本. */
 @Entity(tableName = "wrong_answers")
 data class WrongAnswerEntity(
@@ -157,8 +197,24 @@ data class WrongAnswerEntity(
     val explanation: String = "",
     val concept: String? = null,
     val createdAt: Long,
+    /** Kept in sync with state == conquered for legacy stats/exports. */
     val mastered: Boolean = false,
     val redoCount: Int = 0,
+    /** DB v7: one of [WrongStates]. */
+    @ColumnInfo(defaultValue = "'pending'")
+    val state: String = WrongStates.PENDING,
+    /** DB v7: variant/retest attempts so far. */
+    @ColumnInfo(defaultValue = "0") val variantCount: Int = 0,
+    /** DB v7: variant/retest attempts answered correctly. */
+    @ColumnInfo(defaultValue = "0") val variantCorrectCount: Int = 0,
+    /** DB v7: last variant generated/answered time, 0 = never. */
+    @ColumnInfo(defaultValue = "0") val lastVariantAt: Long = 0,
+    /** DB v7: scheduled retest time after conquering, 0 = none. */
+    @ColumnInfo(defaultValue = "0") val nextRetestAt: Long = 0,
+    /** DB v7: when last conquered, 0 = never (weekly report counts). */
+    @ColumnInfo(defaultValue = "0") val conqueredAt: Long = 0,
+    /** DB v7: last redo/variant attempt time, 0 = never. */
+    @ColumnInfo(defaultValue = "0") val lastAttemptAt: Long = 0,
 )
 
 /** v3: a learning goal with a deadline and daily time budget. */
@@ -251,6 +307,13 @@ data class ConceptEvidenceEntity(
     /** Concept mastery (0.0..1.0) after this evidence was applied. */
     val masteryAfter: Double,
     val createdAt: Long,
+    /**
+     * DB v7: evidence source id, see agent.MasteryEvidenceKind
+     * (quiz / variant / diagnosis / review / model / manual).
+     */
+    @ColumnInfo(defaultValue = "'model'") val kind: String = "model",
+    /** DB v7: calibration weight actually applied (0 = legacy row). */
+    @ColumnInfo(defaultValue = "0.0") val weight: Double = 0.0,
 )
 
 /** DB v6: one user/model-created reminder. */
@@ -262,4 +325,51 @@ data class ReminderEntity(
     val triggerAt: Long,
     val done: Boolean = false,
     val createdAt: Long,
+)
+
+/**
+ * DB v7: one completed 入门诊断 record (topic, verdicts, learning path).
+ * Concept lists and path steps are JSON, shapes owned by agent.Diagnosis.
+ */
+@Entity(
+    tableName = "diagnosis_records",
+    indices = [Index("createdAt")],
+)
+data class DiagnosisRecordEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val topic: String,
+    val createdAt: Long,
+    val questionCount: Int,
+    val correctCount: Int,
+    /** JSON array of mastered concept names. */
+    val masteredConceptsJson: String,
+    /** JSON array of gap + shaky concept names. */
+    val gapConceptsJson: String,
+    /** JSON array of {"concept","action","reason"} path steps. */
+    val pathJson: String,
+    val summary: String,
+)
+
+/**
+ * DB v7: cached weekly report, one row per natural week (Monday key).
+ * Regenerating the same week replaces the row via the unique index.
+ */
+@Entity(
+    tableName = "weekly_reports",
+    indices = [Index(value = ["weekStartKey"], unique = true)],
+)
+data class WeeklyReportEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    /** Monday date key "yyyy-MM-dd". */
+    val weekStartKey: String,
+    /** Sunday date key "yyyy-MM-dd". */
+    val weekEndKey: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+    /** JSON stats snapshot, shape owned by agent.WeeklyReports. */
+    val statsJson: String,
+    /** Locally generated report body (Markdown). */
+    val reportText: String,
+    /** Optional model commentary; null = pure local report. */
+    val modelComment: String? = null,
 )

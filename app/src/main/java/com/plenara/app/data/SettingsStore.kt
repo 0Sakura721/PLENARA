@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "plenara_settings")
@@ -38,7 +39,9 @@ class SettingsStore(private val context: Context) {
     private val legacyModelKey = stringPreferencesKey("model")
     private val legacyEncryptedApiKeyKey = stringPreferencesKey("api_key_encrypted")
 
-    val prefs: Flow<AppPreferences> = context.dataStore.data.map { decode(it) }
+    val prefs: Flow<AppPreferences> = context.dataStore.data
+        .catch { emit(androidx.datastore.preferences.core.emptyPreferences()) }
+        .map { decode(it) }
 
     suspend fun currentPrefs(): AppPreferences = prefs.first()
 
