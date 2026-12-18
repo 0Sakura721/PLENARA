@@ -1220,6 +1220,107 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
         }
 
         }
+        // 9.5 Agent 工具（模型满血包）
+        if (matchesSettings(
+                "agent", "工具", "复核", "抓取", "js", "执行", "轮次",
+            )
+        ) {
+        SettingsSection(
+            title = "Agent 工具",
+            glyph = "具",
+            collapsible = true,
+            initiallyExpanded = settingsQuery.isNotBlank(),
+            motionLevel = prefs.motionLevel,
+        ) {
+            Text(
+                "开启原生 ToolCall 后，模型可以查你的学习状态、错题、" +
+                    "资料与历史会话，联网搜索、抓取网页，并用 JS 沙箱" +
+                    "验证计算。工具调用过程会在回复上方以时间线显示。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            Text("工具调用轮次上限", style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(8.dp))
+            OptionChips(
+                options = listOf(
+                    "3" to "3 轮",
+                    "5" to "5 轮",
+                    "8" to "8 轮（推荐）",
+                    "12" to "12 轮",
+                ),
+                selected = prefs.agentToolRounds.toString(),
+                onSelect = { value ->
+                    viewModel.updatePrefs {
+                        it.copy(agentToolRounds = value.toInt())
+                    }
+                },
+            )
+            Text(
+                "轮次越多模型查证越充分，但耗时与 token 消耗也越多；" +
+                    "最后一轮会收回工具，强制模型给出回答。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            Spacer(Modifier.height(8.dp))
+            SwitchRow(
+                label = "允许模型抓取网页",
+                description = "模型可打开链接读取正文（已拦截内网地址）",
+                checked = prefs.agentWebFetchEnabled,
+                onCheckedChange = { checked ->
+                    viewModel.updatePrefs {
+                        it.copy(agentWebFetchEnabled = checked)
+                    }
+                },
+            )
+            SwitchRow(
+                label = "允许模型主动搜索",
+                description = "模型可在思考中途自行联网搜索（需先配置上方搜索密钥）",
+                checked = prefs.agentWebSearchToolEnabled,
+                onCheckedChange = { checked ->
+                    viewModel.updatePrefs {
+                        it.copy(agentWebSearchToolEnabled = checked)
+                    }
+                },
+            )
+            SwitchRow(
+                label = "允许模型执行 JS",
+                description = "在设备沙箱中运行 JS 验证计算（无网络、无文件访问）",
+                checked = prefs.agentJsEnabled,
+                onCheckedChange = { checked ->
+                    viewModel.updatePrefs {
+                        it.copy(agentJsEnabled = checked)
+                    }
+                },
+            )
+            Spacer(Modifier.height(8.dp))
+            Text("答案复核", style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(8.dp))
+            OptionChips(
+                options = listOf(
+                    "off" to "关",
+                    "hard" to "难题自动",
+                    "always" to "总是",
+                ),
+                selected = prefs.answerReviewMode,
+                onSelect = { value ->
+                    viewModel.updatePrefs {
+                        it.copy(answerReviewMode = value)
+                    }
+                },
+            )
+            Text(
+                "回答显示后，用第二个模型（DeepSeek 时为 Pro）检查" +
+                    "事实与计算错误，发现问题会给出复核修正。" +
+                    "会多一次调用、增加耗时与费用。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+
+        }
         // 10. 新手引导
         if (matchesSettings("新手", "引导", "教程")) {
         SettingsSection(

@@ -6,6 +6,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -101,7 +102,7 @@ private val planCache = BoundedParseCache<PlanData?>(64)
 private val deckCache = BoundedParseCache<DeckData?>(64)
 private val audioCache = BoundedParseCache<AudioData?>(64)
 private val tasksCache = BoundedParseCache<TasksData?>(64)
-private val toolChipCache = BoundedParseCache<List<String>>(64)
+private val toolChipCache = BoundedParseCache<List<ToolChipInfo>>(64)
 private val widgetHtmlCache = BoundedParseCache<String>(32)
 
 private fun parseSegmentsCached(raw: String): List<Segment> =
@@ -291,47 +292,136 @@ fun MessageContent(
     }
 }
 
-/** Chips for native tool calls made while producing this reply. */
+/** One tool-call timeline record parsed from toolCallsJson. */
+private data class ToolChipInfo(
+    val label: String,
+    val args: String = "",
+    val result: String = "",
+    val ok: Boolean = true,
+    val durationMs: Long = 0,
+)
+
+/**
+ * Expandable tool timeline for native tool calls made while
+ * producing this reply: chips row, tap to expand per-tool detail
+ * (args summary, result summary, duration, success/failure).
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ToolCallChips(toolCallsJson: String?) {
-    val labels = remember(toolCallsJson) {
+    val items = remember(toolCallsJson) {
         if (toolCallsJson.isNullOrBlank()) {
             emptyList()
         } else {
             toolChipCache.get(toolCallsJson) ?: runCatching {
                 val array = JSONArray(toolCallsJson)
                 (0 until array.length()).mapNotNull { index ->
-                    val obj = array.optJSONObject(index) ?: return@mapNotNull null
-                    obj.optString("label").takeIf { it.isNotBlank() }
-                        ?: obj.optString("name").takeIf { it.isNotBlank() }
+                    val obj = array.optJSONObject(index)
+                        ?: return@mapNotNull null
+                    val label = obj.optString("label")
+                        .takeIf { it.isNotBlank() }
+                        ?: obj.optString("name")
+                            .takeIf { it.isNotBlank() }
+                        ?: return@mapNotNull null
+                    ToolChipInfo(
+                        label = label,
+                        args = obj.optString("args"),
+                        result = obj.optString("result"),
+                        ok = obj.optBoolean("ok", true),
+                        durationMs = obj.optLong("ms", 0),
+                    )
                 }
             }.getOrDefault(emptyList()).also { parsed ->
                 toolChipCache.put(toolCallsJson, value = parsed)
             }
         }
     }
-    if (labels.isEmpty()) return
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.padding(vertical = 4.dp),
-    ) {
-        labels.forEach { label ->
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(
-                        MaterialTheme.colorScheme.primaryContainer
-                            .copy(alpha = 0.65f),
+    if (items.isEmpty()) return
+    var expanded by remember(toolCallsJson) { mutableStateOf(false) }
+    Column(modifier = Modifier.padding(vertical = 4.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.clickable { expanded = !expanded },
+        ) {
+            items.forEach { item ->
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (item.ok) {
+                                MaterialTheme.colorScheme.primaryContainer
+                                    .copy(alpha = 0.65f)
+                            } else {
+                                MaterialTheme.colorScheme.errorContainer
+                                    .copy(alpha = 0.8f)
+                            },
+                        )
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "工具 · ${item.label}" +
+                            if (item.ok) "" else "（失败）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (item.ok) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        },
                     )
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                }
+            }
+            Text(
+                text = if (expanded) "收起" else "详情",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(vertical = 4.dp),
+            )
+        }
+        if (expanded) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(top = 6.dp),
             ) {
-                Text(
-                    text = "工具 · $label",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
+                items.forEach { item ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                MaterialTheme.colorScheme.surfaceVariant
+                                    .copy(alpha = 0.5f),
+                            )
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = item.label +
+                                if (item.durationMs > 0) {
+                                    " · ${item.durationMs}ms"
+                                } else {
+                                    ""
+                                } +
+                                if (item.ok) "" else " · 失败",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        if (item.args.isNotBlank()) {
+                            Text(
+                                text = "参数：${item.args}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                            )
+                        }
+                        if (item.result.isNotBlank()) {
+                            Text(
+                                text = item.result,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

@@ -180,6 +180,8 @@ val selectedConfigId by viewModel.selectedConfigId.collectAsState()
 val queueWaiting by viewModel.queueWaiting.collectAsState()
 val streamingToolNames by viewModel.streamingToolNames.collectAsState()
 val summarizing by viewModel.summarizing.collectAsState()
+val reviewing by viewModel.reviewing.collectAsState()
+val contextSnapshot by viewModel.contextSnapshot.collectAsState()
 val bottomBarInset = LocalBottomBarInset.current
 
 val adaptive = LocalAdaptive.current
@@ -206,6 +208,7 @@ var editTarget by remember { mutableStateOf<MessageEntity?>(null)}
 var deleteMessageTarget by remember { mutableStateOf<MessageEntity?>(null)}
 var editText by remember { mutableStateOf("")}
 var showSourcesDialog by remember { mutableStateOf(false)}
+var showContextInspector by remember { mutableStateOf(false)}
 var showDrawingPad by remember { mutableStateOf(false)}
 var pendingMediaPath by remember { mutableStateOf<String?>(null)}
 var pendingMediaKind by remember { mutableStateOf<String?>(null)}
@@ -650,6 +653,14 @@ viewModel.summarizeNow()
 },
 )
 DropdownMenuItem(
+text = { Text("本轮上下文")},
+enabled = contextSnapshot != null,
+onClick = {
+headerMenuExpanded = false
+showContextInspector = true
+},
+)
+DropdownMenuItem(
 text = { Text("删除会话")},
 enabled = currentSession!= null,
 onClick = {
@@ -1014,7 +1025,7 @@ color = MaterialTheme.colorScheme.primary,
 
             // 排队 / 工具调用 / 总结状态
             if (queueWaiting > 0 || streamingToolNames.isNotEmpty() ||
-                summarizing
+                summarizing || reviewing
             ) {
                 FlowRow(
                     modifier = centered.padding(horizontal = 12.dp, vertical = 2.dp),
@@ -1026,6 +1037,9 @@ color = MaterialTheme.colorScheme.primary,
                     }
                     if (summarizing) {
                         StatusChip("正在总结此前对话…")
+                    }
+                    if (reviewing) {
+                        StatusChip("正在复核答案…")
                     }
                     streamingToolNames.forEach { label ->
                         StatusChip("工具 · $label")
@@ -1699,6 +1713,48 @@ modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                         gateTarget = null
                     },
                 ) { Text("取消") }
+            },
+        )
+    }
+
+    // 本轮上下文检视器
+    if (showContextInspector) {
+        val snapshot = contextSnapshot
+        AlertDialog(
+            onDismissRequest = { showContextInspector = false },
+            title = { Text("本轮上下文") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 480.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = snapshot?.text
+                            ?: "还没有发送过消息，发送一轮后这里会显示" +
+                                "实际发给模型的内容构成。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        snapshot?.let {
+                            clipboard.setText(
+                                androidx.compose.ui.text.AnnotatedString(
+                                    it.text,
+                                ),
+                            )
+                        }
+                    },
+                    enabled = snapshot != null,
+                ) { Text("复制") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showContextInspector = false },
+                ) { Text("关闭") }
             },
         )
     }
