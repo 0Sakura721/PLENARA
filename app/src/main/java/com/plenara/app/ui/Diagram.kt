@@ -280,7 +280,7 @@ private fun parseMindmap(lines: List<String>): DiagramModel.Mind? {
             continue
         }
         val indent = rawLine.takeWhile { it == ' ' || it == '\t' }
-            .sumOf { c: Char -> if (c == '\t') 2 else 1 }
+            .fold(0) { acc, c -> acc + if (c == '\t') 2 else 1 }
         val text = trimmed.removePrefix("-").removePrefix("*").trim()
         if (text.isEmpty()) continue
         items += (indent / 2) to text
