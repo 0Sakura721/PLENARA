@@ -1,12 +1,10 @@
 package com.plenara.app.ui
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.AnimationVector4D
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -92,18 +90,21 @@ fun rememberMotionMillis(standard: Int, light: Int): Int =
 @Composable
 fun rememberAnimatedColor(target: Color, durationMillis: Int = 200): Color {
     val level = LocalMotionLevel.current
-    val animatable = remember {
-        Animatable<Color, AnimationVector4D>(target, Color.VectorConverter)
-    }
+    val millis = motionMillisFor(level, durationMillis, durationMillis * 2 / 3)
+    val previous = remember { androidx.compose.runtime.mutableStateOf(target) }
+    val progress = remember { Animatable(1f) }
     LaunchedEffect(target, level) {
-        val millis = motionMillisFor(level, durationMillis, durationMillis * 2 / 3)
         if (millis <= 0) {
-            animatable.snapTo(target)
-        } else {
-            animatable.animateTo(target, tween(millis))
+            previous.value = target
+            progress.snapTo(1f)
+        } else if (previous.value != target) {
+            progress.snapTo(0f)
+            progress.animateTo(1f, tween(millis))
+            previous.value = target
         }
     }
-    return animatable.value
+    return if (progress.value >= 1f) target
+    else androidx.compose.ui.graphics.lerp(previous.value, target, progress.value)
 }
 
 /**

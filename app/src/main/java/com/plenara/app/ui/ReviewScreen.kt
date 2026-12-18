@@ -595,7 +595,7 @@ fun ReviewScreen(
                 item { ReviewSectionTitle("到期概念") }
                 items(
                     dueConcepts.chunked(gridColumns),
-                    key = { row -> "due-" + row.joinToString("-") { it.id.toString() } },
+                    key = { row -> "due-" + row.joinToString("-") { it.name } },
                     contentType = { "conceptRow" },
                 ) { rowConcepts ->
                     Row(
@@ -628,7 +628,7 @@ fun ReviewScreen(
                 item { ReviewSectionTitle("全部概念") }
                 items(
                     concepts.sortedBy { it.mastery }.chunked(gridColumns),
-                    key = { row -> "all-" + row.joinToString("-") { it.id.toString() } },
+                    key = { row -> "all-" + row.joinToString("-") { it.name } },
                     contentType = { "conceptRow" },
                 ) { rowConcepts ->
                     Row(
