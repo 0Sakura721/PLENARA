@@ -73,11 +73,11 @@ data class AppPreferences(
     val themeMode: String = "system",
     val useDynamicColor: Boolean = false,
     /** ARGB accent color. */
-    val accentColor: Long = 0xFF0E5A63,
+    val accentColor: Long = 0xFF2AABEE,
     val fontScale: Float = 1.0f,
     /** "bubble" / "card" / "minimal". */
     val bubbleStyle: String = "bubble",
-    val cornerRadius: Float = 16f,
+    val cornerRadius: Float = 18f,
     val showAvatar: Boolean = true,
     val showTimestamp: Boolean = true,
     val personaId: String = "professor",
@@ -117,6 +117,11 @@ data class AppPreferences(
     /** Keystore-encrypted search API key. */
     val searchEncryptedKey: String = "",
     val onboardingDone: Boolean = false,
+    // ---- v4 ----
+    /** "telegram" （电报风， default) / "classic" / "custom". */
+    val stylePreset: String = "telegram",
+    /** Chat backdrop: "doodle" / "gradient" / "plain". */
+    val chatBackground: String = "doodle",
 ) {
     /** The active profile, falling back to the first one if the id is stale. */
     fun activeProfile(): ProviderProfile? =
@@ -201,6 +206,8 @@ fun AppPreferences.toJson(): String {
     root.put("searchEndpoint", searchEndpoint)
     root.put("searchEncryptedKey", searchEncryptedKey)
     root.put("onboardingDone", onboardingDone)
+    root.put("stylePreset", stylePreset)
+    root.put("chatBackground", chatBackground)
     return root.toString()
 }
 
@@ -277,7 +284,14 @@ fun appPreferencesFromJson(json: String): AppPreferences {
         themeMode = str("themeMode", defaults.themeMode),
         useDynamicColor = bool("useDynamicColor", defaults.useDynamicColor),
         accentColor = if (root.has("accentColor") && !root.isNull("accentColor")) {
-            root.optLong("accentColor", defaults.accentColor)
+            val stored = root.optLong("accentColor", defaults.accentColor)
+            // Pre-v4 installs that never changed the old teal default get the
+            // new Telegram-blue default; any other stored accent is kept.
+            if (!root.has("stylePreset") && stored == 0xFF0E5A63L) {
+                defaults.accentColor
+            } else {
+                stored
+            }
         } else {
             defaults.accentColor
         },
@@ -312,5 +326,7 @@ fun appPreferencesFromJson(json: String): AppPreferences {
         searchEndpoint = str("searchEndpoint", defaults.searchEndpoint),
         searchEncryptedKey = str("searchEncryptedKey", defaults.searchEncryptedKey),
         onboardingDone = bool("onboardingDone", defaults.onboardingDone),
+        stylePreset = str("stylePreset", defaults.stylePreset),
+        chatBackground = str("chatBackground", defaults.chatBackground),
     )
 }
