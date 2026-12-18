@@ -8,6 +8,8 @@ data class ConceptUpdate(
     val mastery: Double,
     val misconception: String?,
     val reviewInDays: Int,
+    /** Related concept names for the knowledge map (v3, optional). */
+    val relations: List<String> = emptyList(),
 )
 
 /**
@@ -41,11 +43,20 @@ object MemoryParser {
                 val misconception = obj.optString("misconception")
                     .trim()
                     .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                val relations = obj.optJSONArray("relations")?.let { array ->
+                    buildList {
+                        for (j in 0 until array.length()) {
+                            val rel = array.optString(j).trim()
+                            if (rel.isNotEmpty() && rel != name) add(rel)
+                        }
+                    }
+                } ?: emptyList()
                 updates += ConceptUpdate(
                     name = name,
                     mastery = mastery.coerceIn(0.0, 1.0),
                     misconception = misconception,
                     reviewInDays = obj.optInt("reviewInDays", 1).coerceIn(1, 60),
+                    relations = relations,
                 )
             }
         }

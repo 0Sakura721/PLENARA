@@ -1,0 +1,123 @@
+package com.plenara.app.agent
+
+import com.plenara.app.data.SourceEntity
+
+/** One retrieved excerpt from a source document. */
+data class SourceExcerpt(
+val sourceTitle: String,
+val text: String,
+val score: Double,
+)
+
+/**
+* Original lightweight retrieval over the user's 资料库： documents are
+* chunked by paragraph, and chunks are scored against the query by
+* keyword overlap (Latin words + CJK bigrams, TF-style with a title
+* bonus). No embeddings, no network — fast and fully on-device.
+*/
+object SourceRetrieval {
+
+private const val CHUNK_TARGET = 600
+private const val CHUNK_MAX = 1000
+
+fun chunk(content: String): List<String> {
+val paragraphs = content.replace("\r\n", "\n")
+.split(Regex("\n\\s*\n"))
+.map { it.trim()}
+.filter { it.isNotEmpty()}
+if (paragraphs.isEmpty()) return emptyList()
+val chunks = mutableListOf<String>()
+val current = StringBuilder()
+for (paragraph in paragraphs) {
+if (paragraph.length > CHUNK_MAX) {
+if (current.isNotEmpty()) {
+chunks += current.toString()
+current.clear()
+}
+// Hard-split very long paragraphs on sentence boundaries.
+var rest = paragraph
+while (rest.length > CHUNK_MAX) {
+val cut = rest.lastIndexOfAny(
+charArrayOf('。', '！', '？', '.', '!', '?', '\n'),
+CHUNK_MAX,
+).takeIf { it > CHUNK_MAX / 2}?: CHUNK_MAX
+chunks += rest.substring(0, cut + 1).trim()
+rest = rest.substring(cut + 1).trim()
+}
+if (rest.isNotEmpty()) chunks += rest
+continue
+}
+if (current.length + paragraph.length > CHUNK_TARGET && current.isNotEmpty()) {
+chunks += current.toString()
+current.clear()
+}
+if (current.isNotEmpty()) current.append("\n\n")
+current.append(paragraph)
+}
+if (current.isNotEmpty()) chunks += current.toString()
+return chunks
+}
+
+/** Query terms: Latin/digit words (len>=2) + CJK bigrams. */
+fun terms(text: String): Set<String> {
+val result = mutableSetOf<String>()
+val lower = text.lowercase()
+Regex("[a-z0-9][a-z0-9_\\-]{1,}").findAll(lower).forEach {
+result += it.value
+}
+val cjk = lower.filter { it in '\u4e00'..'\u9fff'}
+for (i in 0 until cjk.length - 1) {
+result += cjk.substring(i, i + 2)
+}
+// Single CJK chars from short queries still count.
+if (cjk.length in 1..2) cjk.forEach { result += it.toString()}
+return result
+}
+
+/**
+* Top [limit] excerpts from [sources] relevant to [query]. Falls back
+* to the opening chunk of each source when nothing matches, so the
+* model still sees what the material is about.
+*/
+fun retrieve(
+sources: List<SourceEntity>,
+query: String,
+limit: Int = 4,
+): List<SourceExcerpt> {
+if (sources.isEmpty()) return emptyList()
+val queryTerms = terms(query)
+val scored = mutableListOf<SourceExcerpt>()
+for (source in sources) {
+val titleTerms = terms(source.title)
+val titleBonus = queryTerms.count { it in titleTerms} * 2.0
+for (chunkText in chunk(source.content)) {
+val chunkTerms = terms(chunkText)
+if (chunkTerms.isEmpty()) continue
+val hits = queryTerms.count { it in chunkTerms}
+if (hits == 0) continue
+val score = hits.toDouble() / kotlin.math.sqrt(chunkTerms.size.toDouble()) +
+titleBonus
+scored += SourceExcerpt(source.title, chunkText, score)
+}
+}
+if (scored.isEmpty()) {
+return sources.take(limit).mapNotNull { source ->
+chunk(source.content).firstOrNull()
+?.let { SourceExcerpt(source.title, it, 0.0)}
+}
+}
+return scored.sortedByDescending { it.score}.take(limit)
+}
+
+/** Formats excerpts as a system-prompt section with citation markers. */
+fun contextSection(excerpts: List<SourceExcerpt>): String {
+if (excerpts.isEmpty()) return ""
+val body = excerpts.joinToString("\n\n") { excerpt ->
+"\n${excerpt.text}"
+}
+return "## 学习者提供的资料（优先依据这些内容回答）\n" +
+"引用资料中的事实时，在句末标注 [资料名]，例如 [${excerpts.first().sourceTitle}]。" +
+"资料没有覆盖的部分可以补充你的知识，但要说明那是资料之外的补充，不要假装出自资料。\n\n" +
+body
+}
+}
