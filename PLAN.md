@@ -190,3 +190,28 @@ course marketplace, built-in content library.
 ## v0.10.0 全实力（2026-12-18）
 
 感知（PDF/Office/EPUB 摄入、embedding 混合检索、网页深读）、行动（写工具扩容、ask_user、delegate 子代理、自定义 HTTP 工具、文件生成、生图）、表达（原生公式、图表 DSL、语音对话）、自治（任务计划、长期记忆分层、证据链、分享/小部件/提醒）。DB v6 真实迁移；新功能默认保守（生图/embedding/自定义工具/提醒默认关或需配置）。
+
+## v0.10.1 零点击延迟（2026-12-18）
+
+入场动画去 stagger delay、首帧即大部分可见；转场/展开全部显式
+≤160ms（轻 ≤110ms、关 0）；设置详情 LazyColumn 化、模型配置
+折叠区以下卡片延迟一帧组合；偏好乐观更新 + DataStore 写入合并；
+文件导入/导出/附件复制移 IO 线程；空闲预热设置页；派生列表
+remember 缓存。无 DB/Preferences 变更。
+
+## 性能红线（以后每个版本都必须守）
+
+1. 点击反馈 ≤1 帧：按下即有 ripple/缩放，松手立即响应；禁止用
+   delay、长动画或等待 IO 才能更新的 UI 状态。
+2. 转场无 delay，时长标准 ≤180ms / 轻 ≤120ms / 关 0；新页面在
+   转场中立即可交互，旧页不得吃点击。
+3. 入场动画总延迟封顶 ≤120ms 且内容首帧大部分可见、可点击；
+   禁止 index * N 的 stagger 累积延迟；已访问页不重播。
+4. 长页面必须 Lazy 化（LazyColumn/LazyRow，key + contentType
+   齐全）；折叠区未展开不组合内容；超长表单折叠区以下延迟组合。
+5. 点击路径无同步 IO / JSON 解析 / 加解密 / 大列表排序过滤；
+   一律 IO/Default 线程或 remember 缓存；偏好写入乐观更新先行。
+6. 高频状态（流式、输入、滚动、动画值）不得牵连整页重组；
+   不可见页的无限动画必须停（LocalPageVisible 门控）。
+7. 新页面/新组件合并前自查：跑 scripts/perf-check.sh，逐项核对
+   上面 1–6；发现反模式先修再合。
