@@ -27,7 +27,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DiagnosisRecordEntity::class,
         WeeklyReportEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 abstract class PlenaraDatabase : RoomDatabase() {
@@ -297,6 +297,41 @@ abstract class PlenaraDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v7 -> v8: trash (soft delete) + session auto-expire + draft.
+         * Purely additive: deletedAt on sessions / sources /
+         * wrong_answers / flashcards, autoDeleteDays + draft on
+         * sessions. All v7 data is preserved and starts out live.
+         */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE sessions ADD COLUMN deletedAt " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE sessions ADD COLUMN autoDeleteDays " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE sessions ADD COLUMN draft " +
+                        "TEXT NOT NULL DEFAULT ''",
+                )
+                db.execSQL(
+                    "ALTER TABLE sources ADD COLUMN deletedAt " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE wrong_answers ADD COLUMN deletedAt " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE flashcards ADD COLUMN deletedAt " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+            }
+        }
+
         @Volatile
         private var instance: PlenaraDatabase? = null
 
@@ -308,10 +343,10 @@ abstract class PlenaraDatabase : RoomDatabase() {
                     "plenara.db",
                 ).addMigrations(
                     MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
-                    MIGRATION_5_6, MIGRATION_6_7,
+                    MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
                 )
                     // Last resort only (e.g. downgrade / unknown version):
-                    // the 2->3 .. 6->7 paths above preserve all data.
+                    // the 2->3 .. 7->8 paths above preserve all data.
                     .fallbackToDestructiveMigration()
                     .build().also { instance = it }
             }

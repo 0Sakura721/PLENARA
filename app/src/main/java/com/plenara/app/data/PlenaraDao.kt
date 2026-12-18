@@ -12,7 +12,10 @@ interface PlenaraDao {
 
     // ---- Sessions & messages ----
 
-    @Query("SELECT * FROM sessions ORDER BY pinned DESC, updatedAt DESC")
+    @Query(
+        "SELECT * FROM sessions WHERE deletedAt = 0 " +
+            "ORDER BY pinned DESC, updatedAt DESC",
+    )
     fun observeSessions(): Flow<List<SessionEntity>>
 
     @Insert
@@ -55,10 +58,18 @@ interface PlenaraDao {
     @Query("DELETE FROM messages WHERE sessionId = :sessionId AND id >= :fromId")
     suspend fun deleteMessagesFrom(sessionId: Long, fromId: Long)
 
-    @Query("SELECT createdAt FROM messages ORDER BY createdAt ASC")
+    @Query(
+        "SELECT m.createdAt FROM messages m " +
+            "JOIN sessions s ON s.id = m.sessionId " +
+            "WHERE s.deletedAt = 0 ORDER BY m.createdAt ASC",
+    )
     fun observeMessageTimestamps(): Flow<List<Long>>
 
-    @Query("SELECT createdAt FROM messages ORDER BY createdAt ASC")
+    @Query(
+        "SELECT m.createdAt FROM messages m " +
+            "JOIN sessions s ON s.id = m.sessionId " +
+            "WHERE s.deletedAt = 0 ORDER BY m.createdAt ASC",
+    )
     suspend fun messageTimestampsOnce(): List<Long>
 
     @Query("SELECT * FROM quiz_attempts")
@@ -69,10 +80,12 @@ interface PlenaraDao {
 
     /** v5: per-reply token usage rows for 今日 / 我的 usage stats. */
     @Query(
-        "SELECT createdAt, promptTokens, completionTokens, reasoningTokens, " +
-            "cacheHitTokens, cacheMissTokens FROM messages " +
-            "WHERE role = 'assistant' AND (promptTokens > 0 OR completionTokens > 0) " +
-            "ORDER BY createdAt ASC",
+        "SELECT m.createdAt, m.promptTokens, m.completionTokens, " +
+            "m.reasoningTokens, m.cacheHitTokens, m.cacheMissTokens " +
+            "FROM messages m JOIN sessions s ON s.id = m.sessionId " +
+            "WHERE s.deletedAt = 0 AND m.role = 'assistant' " +
+            "AND (m.promptTokens > 0 OR m.completionTokens > 0) " +
+            "ORDER BY m.createdAt ASC",
     )
     fun observeUsageRows(): Flow<List<UsageRow>>
 
@@ -92,7 +105,10 @@ interface PlenaraDao {
 
     // ---- Flashcards ----
 
-    @Query("SELECT * FROM flashcards ORDER BY nextReviewAt ASC, id ASC")
+    @Query(
+        "SELECT * FROM flashcards WHERE deletedAt = 0 " +
+            "ORDER BY nextReviewAt ASC, id ASC",
+    )
     fun observeFlashcards(): Flow<List<FlashcardEntity>>
 
     @Insert
@@ -104,7 +120,10 @@ interface PlenaraDao {
     @Query("DELETE FROM flashcards WHERE id = :id")
     suspend fun deleteCard(id: Long)
 
-    @Query("SELECT * FROM flashcards WHERE front = :front LIMIT 1")
+    @Query(
+        "SELECT * FROM flashcards WHERE front = :front " +
+            "AND deletedAt = 0 LIMIT 1",
+    )
     suspend fun cardByFront(front: String): FlashcardEntity?
 
     // ---- Plan & quiz state ----
@@ -122,6 +141,9 @@ interface PlenaraDao {
     suspend fun upsertQuizAttempt(attempt: QuizAttemptEntity)
 
     // ---- Export / import ----
+    // NOTE (DB v8): allXOnce below intentionally returns EVERY row,
+    // trash included; the ViewModel filters deletedAt > 0 out when
+    // exporting a backup so trashed items do not come back on import.
 
     @Query("SELECT * FROM sessions ORDER BY id ASC")
     suspend fun allSessionsOnce(): List<SessionEntity>
@@ -172,7 +194,10 @@ interface PlenaraDao {
 
     // ---- v3: sources （资料库） ----
 
-    @Query("SELECT * FROM sources ORDER BY updatedAt DESC")
+    @Query(
+        "SELECT * FROM sources WHERE deletedAt = 0 " +
+            "ORDER BY updatedAt DESC",
+    )
     fun observeSources(): Flow<List<SourceEntity>>
 
     @Insert
@@ -192,7 +217,10 @@ interface PlenaraDao {
 
     // ---- v3: wrong answers （错题本） ----
 
-    @Query("SELECT * FROM wrong_answers ORDER BY mastered ASC, createdAt DESC")
+    @Query(
+        "SELECT * FROM wrong_answers WHERE deletedAt = 0 " +
+            "ORDER BY mastered ASC, createdAt DESC",
+    )
     fun observeWrongAnswers(): Flow<List<WrongAnswerEntity>>
 
     @Insert
@@ -204,7 +232,10 @@ interface PlenaraDao {
     @Query("DELETE FROM wrong_answers WHERE id = :id")
     suspend fun deleteWrongAnswer(id: Long)
 
-    @Query("SELECT * FROM wrong_answers WHERE question = :question AND mastered = 0 LIMIT 1")
+    @Query(
+        "SELECT * FROM wrong_answers WHERE question = :question " +
+            "AND mastered = 0 AND deletedAt = 0 LIMIT 1",
+    )
     suspend fun openWrongByQuestion(question: String): WrongAnswerEntity?
 
     @Query("SELECT * FROM wrong_answers ORDER BY id ASC")
@@ -341,8 +372,10 @@ interface PlenaraDao {
     suspend fun deleteEmbeddingsForSource(sourceId: Long)
 
     @Query(
-        "SELECT * FROM source_embeddings WHERE sourceId IN (:ids) " +
-            "ORDER BY sourceId ASC, chunkIndex ASC",
+        "SELECT e.* FROM source_embeddings e " +
+            "JOIN sources s ON s.id = e.sourceId " +
+            "WHERE s.deletedAt = 0 AND e.sourceId IN (:ids) " +
+            "ORDER BY e.sourceId ASC, e.chunkIndex ASC",
     )
     suspend fun embeddingsForSources(ids: List<Long>): List<SourceEmbeddingEntity>
 
@@ -385,6 +418,7 @@ interface PlenaraDao {
     /** Conquered items whose interval retest is due. */
     @Query(
         "SELECT * FROM wrong_answers WHERE state = 'conquered' " +
+            "AND deletedAt = 0 " +
             "AND nextRetestAt >= 1 AND nextRetestAt <= :now " +
             "ORDER BY nextRetestAt ASC, id ASC",
     )
@@ -429,6 +463,138 @@ interface PlenaraDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertWeeklyReportWithId(report: WeeklyReportEntity): Long
+
+    // ---- DB v8: trash (soft delete) / auto-expire / draft / storage ----
+    // Hard deletes (deleteSession / deleteSource / deleteWrongAnswer /
+    // deleteCard) stay as the trash "delete forever" path. By-id lookups
+    // (sessionById / wrongById / wrongAnswerById) stay unfiltered so the
+    // trash UI can still load a trashed row to restore or preview it.
+
+    @Query(
+        "SELECT * FROM sessions WHERE deletedAt > 0 " +
+            "ORDER BY deletedAt DESC, id DESC",
+    )
+    fun observeTrashSessions(): Flow<List<SessionEntity>>
+
+    @Query(
+        "SELECT * FROM sources WHERE deletedAt > 0 " +
+            "ORDER BY deletedAt DESC, id DESC",
+    )
+    fun observeTrashSources(): Flow<List<SourceEntity>>
+
+    @Query(
+        "SELECT * FROM wrong_answers WHERE deletedAt > 0 " +
+            "ORDER BY deletedAt DESC, id DESC",
+    )
+    fun observeTrashWrong(): Flow<List<WrongAnswerEntity>>
+
+    @Query(
+        "SELECT * FROM flashcards WHERE deletedAt > 0 " +
+            "ORDER BY deletedAt DESC, id DESC",
+    )
+    fun observeTrashCards(): Flow<List<FlashcardEntity>>
+
+    @Query("UPDATE sessions SET deletedAt = :now WHERE id = :id AND deletedAt = 0")
+    suspend fun softDeleteSession(id: Long, now: Long): Int
+
+    @Query("UPDATE sources SET deletedAt = :now WHERE id = :id AND deletedAt = 0")
+    suspend fun softDeleteSource(id: Long, now: Long): Int
+
+    @Query(
+        "UPDATE wrong_answers SET deletedAt = :now " +
+            "WHERE id = :id AND deletedAt = 0",
+    )
+    suspend fun softDeleteWrong(id: Long, now: Long): Int
+
+    @Query(
+        "UPDATE flashcards SET deletedAt = :now " +
+            "WHERE id = :id AND deletedAt = 0",
+    )
+    suspend fun softDeleteCard(id: Long, now: Long): Int
+
+    @Query("UPDATE sessions SET deletedAt = 0 WHERE id = :id")
+    suspend fun restoreSession(id: Long): Int
+
+    @Query("UPDATE sources SET deletedAt = 0 WHERE id = :id")
+    suspend fun restoreSource(id: Long): Int
+
+    @Query("UPDATE wrong_answers SET deletedAt = 0 WHERE id = :id")
+    suspend fun restoreWrong(id: Long): Int
+
+    @Query("UPDATE flashcards SET deletedAt = 0 WHERE id = :id")
+    suspend fun restoreCard(id: Long): Int
+
+    /** Permanently deletes trash older than [cutoff]; one query per table. */
+    @Query("DELETE FROM sessions WHERE deletedAt > 0 AND deletedAt <= :cutoff")
+    suspend fun purgeExpiredTrashSessions(cutoff: Long): Int
+
+    @Query("DELETE FROM sources WHERE deletedAt > 0 AND deletedAt <= :cutoff")
+    suspend fun purgeExpiredTrashSources(cutoff: Long): Int
+
+    @Query(
+        "DELETE FROM wrong_answers WHERE deletedAt > 0 AND deletedAt <= :cutoff",
+    )
+    suspend fun purgeExpiredTrashWrong(cutoff: Long): Int
+
+    @Query(
+        "DELETE FROM flashcards WHERE deletedAt > 0 AND deletedAt <= :cutoff",
+    )
+    suspend fun purgeExpiredTrashCards(cutoff: Long): Int
+
+    /** Live sessions idle past their auto-expire window (SQL arithmetic). */
+    @Query(
+        "SELECT * FROM sessions WHERE deletedAt = 0 AND autoDeleteDays > 0 " +
+            "AND updatedAt + autoDeleteDays * 86400000 <= :now " +
+            "ORDER BY updatedAt ASC, id ASC",
+    )
+    suspend fun sessionsDueAutoDelete(now: Long): List<SessionEntity>
+
+    @Query("UPDATE sessions SET draft = :draft WHERE id = :id")
+    suspend fun updateSessionDraft(id: Long, draft: String): Int
+
+    @Query("UPDATE sessions SET autoDeleteDays = :days WHERE id = :id")
+    suspend fun setSessionAutoDelete(id: Long, days: Int): Int
+
+    /** Total trash items across the four soft-deletable tables. */
+    @Query(
+        "SELECT (SELECT COUNT(*) FROM sessions WHERE deletedAt > 0) + " +
+            "(SELECT COUNT(*) FROM sources WHERE deletedAt > 0) + " +
+            "(SELECT COUNT(*) FROM wrong_answers WHERE deletedAt > 0) + " +
+            "(SELECT COUNT(*) FROM flashcards WHERE deletedAt > 0)",
+    )
+    suspend fun countTrash(): Int
+
+    @Query("SELECT COUNT(*) FROM sessions WHERE deletedAt > 0")
+    suspend fun countTrashSessions(): Int
+
+    @Query("SELECT COUNT(*) FROM sources WHERE deletedAt > 0")
+    suspend fun countTrashSources(): Int
+
+    @Query("SELECT COUNT(*) FROM wrong_answers WHERE deletedAt > 0")
+    suspend fun countTrashWrong(): Int
+
+    @Query("SELECT COUNT(*) FROM flashcards WHERE deletedAt > 0")
+    suspend fun countTrashCards(): Int
+
+    // Storage-page row counts (live rows where trash applies).
+
+    @Query("SELECT COUNT(*) FROM sessions WHERE deletedAt = 0")
+    suspend fun countLiveSessions(): Int
+
+    @Query("SELECT COUNT(*) FROM messages")
+    suspend fun countMessages(): Int
+
+    @Query("SELECT COUNT(*) FROM sources WHERE deletedAt = 0")
+    suspend fun countLiveSources(): Int
+
+    @Query("SELECT COUNT(*) FROM flashcards WHERE deletedAt = 0")
+    suspend fun countLiveCards(): Int
+
+    @Query("SELECT COUNT(*) FROM wrong_answers WHERE deletedAt = 0")
+    suspend fun countLiveWrong(): Int
+
+    @Query("SELECT COUNT(*) FROM concepts")
+    suspend fun countConcepts(): Int
 
     // ---- Clear all ----
 

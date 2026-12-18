@@ -196,6 +196,51 @@ data class AppPreferences(
     val mcpEnabled: Boolean = false,
     val updateCheckEnabled: Boolean = true,
     val lastUpdateCheckAt: Long = 0L,
+    // ---- v0.11.1: backup / WebDAV / storage / trash / app lock ----
+    /** Auto backup cadence: "off" / "daily" / "weekly". */
+    val autoBackupMode: String = "off",
+    /** SAF tree URI the auto backup writes into; empty = not chosen. */
+    val backupTreeUri: String = "",
+    /** Encrypt backup files with a user password (see BackupCrypto). */
+    val backupEncryptEnabled: Boolean = false,
+    /**
+     * Keystore-encrypted backup password (plaintext is the BackupCrypto
+     * password). NEVER include in any export/backup payload.
+     */
+    val backupEncryptedPassword: String = "",
+    val lastAutoBackupAt: Long = 0L,
+    /** JSON array of past backup records, shape owned by the ViewModel. */
+    val backupHistoryJson: String = "[]",
+    val webdavEnabled: Boolean = false,
+    val webdavUrl: String = "",
+    val webdavUser: String = "",
+    /**
+     * Keystore-encrypted WebDAV password.
+     * NEVER include in any export/backup payload (ViewModel strips it).
+     */
+    val webdavEncryptedPassword: String = "",
+    /** Allow plain http WebDAV (default https only). */
+    val webdavAllowHttp: Boolean = false,
+    val lastWebdavSyncAt: Long = 0L,
+    /** Auto-clean cache older than N days: 0 = off, else 3 / 7 / 30. */
+    val cacheAutoCleanDays: Int = 0,
+    /** Trash retention days: 7 / 30 / 90, 0 = keep forever. */
+    val trashRetentionDays: Int = 30,
+    /** Default session auto-expire for new sessions: 0 / 1 / 7 / 30. */
+    val autoDeleteDefaultDays: Int = 0,
+    /** Session auto-expire deletes forever instead of using the trash. */
+    val autoDeleteHard: Boolean = false,
+    val appLockEnabled: Boolean = false,
+    /**
+     * Salted PBKDF2 hash of the app-lock PIN (see PinLock).
+     * NEVER include in any export/backup payload (ViewModel strips it).
+     */
+    val appLockPinHash: String = "",
+    val appLockBiometric: Boolean = false,
+    /** Re-lock after N minutes in background: 0 = immediately, 1 / 5. */
+    val appLockTimeoutMinutes: Int = 0,
+    /** FLAG_SECURE: block screenshots / recents preview. */
+    val flagSecureEnabled: Boolean = false,
 ) {
     /** The active profile, falling back to the first one if the id is stale. */
     fun activeProfile(): ProviderProfile? =
@@ -312,6 +357,50 @@ fun AppPreferences.toJson(): String {
     root.put("mcpEnabled", mcpEnabled)
     root.put("updateCheckEnabled", updateCheckEnabled)
     root.put("lastUpdateCheckAt", lastUpdateCheckAt)
+    root.put(
+        "autoBackupMode",
+        autoBackupMode.takeIf { it in setOf("off", "daily", "weekly") } ?: "off",
+    )
+    root.put("backupTreeUri", backupTreeUri)
+    root.put("backupEncryptEnabled", backupEncryptEnabled)
+    // Persisted locally only; export code must strip this field.
+    root.put("backupEncryptedPassword", backupEncryptedPassword)
+    root.put("lastAutoBackupAt", lastAutoBackupAt.coerceAtLeast(0L))
+    root.put(
+        "backupHistoryJson",
+        backupHistoryJson.takeIf {
+            runCatching { JSONArray(it) }.isSuccess
+        } ?: "[]",
+    )
+    root.put("webdavEnabled", webdavEnabled)
+    root.put("webdavUrl", webdavUrl)
+    root.put("webdavUser", webdavUser)
+    // Persisted locally only; export code must strip this field.
+    root.put("webdavEncryptedPassword", webdavEncryptedPassword)
+    root.put("webdavAllowHttp", webdavAllowHttp)
+    root.put("lastWebdavSyncAt", lastWebdavSyncAt.coerceAtLeast(0L))
+    root.put(
+        "cacheAutoCleanDays",
+        cacheAutoCleanDays.takeIf { it in setOf(0, 3, 7, 30) } ?: 0,
+    )
+    root.put(
+        "trashRetentionDays",
+        trashRetentionDays.takeIf { it in setOf(0, 7, 30, 90) } ?: 30,
+    )
+    root.put(
+        "autoDeleteDefaultDays",
+        autoDeleteDefaultDays.takeIf { it in setOf(0, 1, 7, 30) } ?: 0,
+    )
+    root.put("autoDeleteHard", autoDeleteHard)
+    root.put("appLockEnabled", appLockEnabled)
+    // Persisted locally only; export code must strip this field.
+    root.put("appLockPinHash", appLockPinHash)
+    root.put("appLockBiometric", appLockBiometric)
+    root.put(
+        "appLockTimeoutMinutes",
+        appLockTimeoutMinutes.takeIf { it in setOf(0, 1, 5) } ?: 0,
+    )
+    root.put("flagSecureEnabled", flagSecureEnabled)
     return root.toString()
 }
 
@@ -334,6 +423,9 @@ fun appPreferencesFromJson(json: String): AppPreferences {
 
     fun int(key: String, fallback: Int): Int =
         if (root.has(key) && !root.isNull(key)) root.optInt(key, fallback) else fallback
+
+    fun long(key: String, fallback: Long): Long =
+        if (root.has(key) && !root.isNull(key)) root.optLong(key, fallback) else fallback
 
     val quickPrompts = root.optJSONArray("quickPrompts")?.let { array ->
         buildList {
@@ -488,10 +580,50 @@ fun appPreferencesFromJson(json: String): AppPreferences {
         mcpServersJson = str("mcpServersJson", defaults.mcpServersJson),
         mcpEnabled = bool("mcpEnabled", defaults.mcpEnabled),
         updateCheckEnabled = bool("updateCheckEnabled", defaults.updateCheckEnabled),
-        lastUpdateCheckAt = if (root.has("lastUpdateCheckAt") && !root.isNull("lastUpdateCheckAt")) {
-            root.optLong("lastUpdateCheckAt", defaults.lastUpdateCheckAt)
-        } else {
-            defaults.lastUpdateCheckAt
-        },
+        lastUpdateCheckAt = long("lastUpdateCheckAt", defaults.lastUpdateCheckAt)
+            .coerceAtLeast(0L),
+        autoBackupMode = str("autoBackupMode", defaults.autoBackupMode)
+            .takeIf { it in setOf("off", "daily", "weekly") }
+            ?: defaults.autoBackupMode,
+        backupTreeUri = str("backupTreeUri", defaults.backupTreeUri),
+        backupEncryptEnabled = bool(
+            "backupEncryptEnabled", defaults.backupEncryptEnabled,
+        ),
+        backupEncryptedPassword = str(
+            "backupEncryptedPassword", defaults.backupEncryptedPassword,
+        ),
+        lastAutoBackupAt = long("lastAutoBackupAt", defaults.lastAutoBackupAt)
+            .coerceAtLeast(0L),
+        backupHistoryJson = str("backupHistoryJson", defaults.backupHistoryJson)
+            .takeIf { runCatching { JSONArray(it) }.isSuccess }
+            ?: defaults.backupHistoryJson,
+        webdavEnabled = bool("webdavEnabled", defaults.webdavEnabled),
+        webdavUrl = str("webdavUrl", defaults.webdavUrl),
+        webdavUser = str("webdavUser", defaults.webdavUser),
+        webdavEncryptedPassword = str(
+            "webdavEncryptedPassword", defaults.webdavEncryptedPassword,
+        ),
+        webdavAllowHttp = bool("webdavAllowHttp", defaults.webdavAllowHttp),
+        lastWebdavSyncAt = long("lastWebdavSyncAt", defaults.lastWebdavSyncAt)
+            .coerceAtLeast(0L),
+        cacheAutoCleanDays = int("cacheAutoCleanDays", defaults.cacheAutoCleanDays)
+            .takeIf { it in setOf(0, 3, 7, 30) }
+            ?: defaults.cacheAutoCleanDays,
+        trashRetentionDays = int("trashRetentionDays", defaults.trashRetentionDays)
+            .takeIf { it in setOf(0, 7, 30, 90) }
+            ?: defaults.trashRetentionDays,
+        autoDeleteDefaultDays = int(
+            "autoDeleteDefaultDays", defaults.autoDeleteDefaultDays,
+        ).takeIf { it in setOf(0, 1, 7, 30) }
+            ?: defaults.autoDeleteDefaultDays,
+        autoDeleteHard = bool("autoDeleteHard", defaults.autoDeleteHard),
+        appLockEnabled = bool("appLockEnabled", defaults.appLockEnabled),
+        appLockPinHash = str("appLockPinHash", defaults.appLockPinHash),
+        appLockBiometric = bool("appLockBiometric", defaults.appLockBiometric),
+        appLockTimeoutMinutes = int(
+            "appLockTimeoutMinutes", defaults.appLockTimeoutMinutes,
+        ).takeIf { it in setOf(0, 1, 5) }
+            ?: defaults.appLockTimeoutMinutes,
+        flagSecureEnabled = bool("flagSecureEnabled", defaults.flagSecureEnabled),
     )
 }

@@ -29,6 +29,12 @@ data class SessionEntity(
     @ColumnInfo(defaultValue = "0") val summaryUpToMessageId: Long = 0,
     /** DB v5: bound model-config (profile) id; null = follow the default. */
     val configId: String? = null,
+    /** DB v8: soft-delete time (trash); 0 = live. */
+    @ColumnInfo(defaultValue = "0") val deletedAt: Long = 0,
+    /** DB v8: auto-expire after N idle days (0 = off, 1 / 7 / 30). */
+    @ColumnInfo(defaultValue = "0") val autoDeleteDays: Int = 0,
+    /** DB v8: unsent composer draft for this session. */
+    @ColumnInfo(defaultValue = "''") val draft: String = "",
 )
 
 @Entity(
@@ -116,6 +122,8 @@ data class FlashcardEntity(
     @ColumnInfo(defaultValue = "5.0") val difficulty: Double = 5.0,
     /** v3 FSRS state: 0 new, 1 review, 2 relearning. */
     @ColumnInfo(defaultValue = "0") val fsrsState: Int = 0,
+    /** DB v8: soft-delete time (trash); 0 = live. */
+    @ColumnInfo(defaultValue = "0") val deletedAt: Long = 0,
 )
 
 /** Checked-step state of a plenara-plan block, keyed by its message. */
@@ -149,6 +157,8 @@ data class SourceEntity(
     val updatedAt: Long,
     /** "文件" / "粘贴" / "会话". */
     val origin: String = "粘贴",
+    /** DB v8: soft-delete time (trash); 0 = live. */
+    @ColumnInfo(defaultValue = "0") val deletedAt: Long = 0,
 )
 
 /**
@@ -215,6 +225,8 @@ data class WrongAnswerEntity(
     @ColumnInfo(defaultValue = "0") val conqueredAt: Long = 0,
     /** DB v7: last redo/variant attempt time, 0 = never. */
     @ColumnInfo(defaultValue = "0") val lastAttemptAt: Long = 0,
+    /** DB v8: soft-delete time (trash); 0 = live. */
+    @ColumnInfo(defaultValue = "0") val deletedAt: Long = 0,
 )
 
 /** v3: a learning goal with a deadline and daily time budget. */
