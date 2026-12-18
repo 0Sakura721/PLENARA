@@ -6,8 +6,15 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 
 @Database(
-    entities = [SessionEntity::class, MessageEntity::class, ConceptEntity::class],
-    version = 1,
+    entities = [
+        SessionEntity::class,
+        MessageEntity::class,
+        ConceptEntity::class,
+        FlashcardEntity::class,
+        PlanStateEntity::class,
+        QuizAttemptEntity::class,
+    ],
+    version = 2,
     exportSchema = false,
 )
 abstract class PlenaraDatabase : RoomDatabase() {
@@ -23,7 +30,8 @@ abstract class PlenaraDatabase : RoomDatabase() {
                     context.applicationContext,
                     PlenaraDatabase::class.java,
                     "plenara.db",
-                ).build().also { instance = it }
+                ).fallbackToDestructiveMigration()
+                    .build().also { instance = it }
             }
     }
 }
