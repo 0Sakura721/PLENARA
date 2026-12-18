@@ -10,6 +10,13 @@ that restriction ("可以参考任何东西，但必须是原创，可大改"): 
 any product may inspire PLENARA, but code, UI, and prompts must remain
 original — nothing copied from OpenMAIC or anywhere else.
 
+## v0.10.2（2026-12-18）：亮色状态栏修复 + 视觉增彩
+
+- 状态栏根因：裸 enableEdgeToEdge() 按系统 uiMode 定图标色，应用内亮色主题在深色系统上仍白图标。改为 PlenaraTheme SideEffect 用 WindowInsetsControllerCompat 按应用内 dark 实时设置 isAppearanceLightStatusBars/NavigationBars + 透明栏 + decorView 背景同步；values/values-night 启动背景与 windowLight 标志按系统主题匹配（应用内主题与系统不一致时首帧可能闪一下，进入 Compose 后立即纠正）。
+- 视觉：暖瓷背景 + auroraBackdrop 径向光晕、白色分层卡片 + 彩色投影/顶条、语义色（review/wrong/growth/sources）、Hero 高饱和深渐变 + Canvas 轨道环/星点/波形、发光等级环、PProgressBar 渐变圆头（去 Material 端点黑点）、话题 chip 彩色填充、主按钮渐变、气泡用户侧饱和渐变白字、闪卡堆叠语义色、设置分类语义色。DIY accent/风格预设/动态取色继续派生生效；深色同步加深色调阶梯。
+- 底部遮挡：今日页底部 spacer 加大到 28dp + 底栏 inset；底栏近不透明 + 选中态对比加强。
+- 构建附件改为滚动 latest Release 直链 PLENARA.apk（workflow 已改，上传须包含 .github/workflows/build.yml）。
+
 ## Thesis
 
 PLENARA is not a courseware player and not a chat box. A learning session is
