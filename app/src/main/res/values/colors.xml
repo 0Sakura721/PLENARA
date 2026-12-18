@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#0D1420</color>
-    <!-- v0.7.0: dark-safe window background (Telegram dark) so cold start
-         never flashes white/blue before Compose draws. A single values/
-         theme cannot adapt to the in-app light/dark setting; dark-safe was
-         chosen over a white flash for the default dark-leaning palette. -->
-    <color name="plenara_window_background">#0A0C11</color>
+    <!-- v0.10.2: startup window follows the SYSTEM theme via
+         values/ + values-night/ so a light-mode phone never flashes
+         dark (and vice versa). An in-app theme override that differs
+         from the system can still flash briefly until Compose draws;
+         PlenaraTheme then syncs bars + backdrop to the in-app theme. -->
+    <color name="plenara_window_background">#F6F2EA</color>
 </resources>
