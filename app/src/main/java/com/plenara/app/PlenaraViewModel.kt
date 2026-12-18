@@ -55,6 +55,8 @@ import com.plenara.app.net.ChatTurn
 import com.plenara.app.net.EmbeddingClient
 import com.plenara.app.net.VectorMath
 import com.plenara.app.widget.WidgetData
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import com.plenara.app.net.CompletionResult
 import com.plenara.app.net.ModelParams
 import com.plenara.app.net.RequestOptions
@@ -2738,18 +2740,16 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             val request = okhttp3.Request.Builder().url(url)
                 .header("Authorization", "Bearer $key")
                 .post(
-                    okhttp3.RequestBody.create(
-                        okhttp3.MediaType.parse("application/json"), body,
-                    ),
+body.toRequestBody("application/json".toMediaType()),
                 ).build()
             client.newCall(request).execute().use { response ->
-                val text = response.body()?.string().orEmpty()
+                val text = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw ChatException(
-                        "生图失败 HTTP ${response.code()}：" +
+                        "生图失败 HTTP ${response.code}：" +
                             text.take(200) +
                             "（该提供商可能不支持生图）",
-                        response.code(),
+                        response.code,
                     )
                 }
                 val data = JSONObject(text).optJSONArray("data")
@@ -2767,9 +2767,9 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                         .url(imageUrl).build()
                     client.newCall(download).execute().use { img ->
                         if (!img.isSuccessful) {
-                            throw ChatException("生图下载失败 HTTP ${img.code()}")
+                            throw ChatException("生图下载失败 HTTP ${img.code}")
                         }
-                        img.body()?.bytes()
+                        img.body?.bytes()
                             ?: throw ChatException("生图下载为空")
                     }
                 }
