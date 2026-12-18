@@ -62,6 +62,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -80,6 +81,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.plenara.app.PlenaraViewModel
+import com.plenara.app.agent.DeepSeek
 import com.plenara.app.agent.MemoryParser
 import com.plenara.app.agent.SystemPrompt
 import com.plenara.app.data.MessageEntity
@@ -90,6 +92,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.delay
 
 private val depthLabels = listOf("入门", "基础", "进阶", "深入", "专家")
 
@@ -135,6 +138,11 @@ val selectedSourceIds by viewModel.selectedSourceIds.collectAsState()
 val webSearchOn by viewModel.webSearchOn.collectAsState()
 val streamingSpeakerName by viewModel.streamingSpeakerName.collectAsState()
 val streamingSpeakerColor by viewModel.streamingSpeakerColor.collectAsState()
+val streamingReasoning by viewModel.streamingReasoning.collectAsState()
+val streamingModelName by viewModel.streamingModelName.collectAsState()
+val streamingStartedAt by viewModel.streamingStartedAt.collectAsState()
+val isDeepSeek = DeepSeek.isDeepSeek(settings.baseUrl)
+val bottomBarInset = LocalBottomBarInset.current
 
 val adaptive = LocalAdaptive.current
 val context = LocalContext.current
@@ -297,8 +305,13 @@ val modeName = SystemPrompt.MODES.firstOrNull { it.id == selectedMode}?.name
 val headerSubtitle = if (selectedRoundtable) {
 val names = prefs.tutors.filter { it.enabled}.joinToString("、") { it.name}
 if (names.isBlank()) "圆桌导师" else "圆桌 · $names"
-} else if (settings.isConfigured && settings.model.isNotBlank()) {
+ } else if (settings.isConfigured && settings.model.isNotBlank()) {
+if (isDeepSeek) {
+"$modeName · ${DeepSeek.displayName(settings.model)} · 思考${DeepSeek.thinkingLabel(prefs.deepSeekThinking)}" +
+if (prefs.smartRouting) " · 智能路由" else ""
+} else {
 "$modeName · ${settings.model}"
+}
 } else {
 modeName
 }
@@ -366,7 +379,8 @@ MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
 Column(
 modifier = Modifier
 .weight(1f)
-.fillMaxHeight(),
+.fillMaxHeight()
+.padding(bottom = bottomBarInset),
 horizontalAlignment = Alignment.CenterHorizontally,
 ) {
 // 顶栏（Telegram 风格：头像 + 标题 + 副标题，底部发丝线）
@@ -579,6 +593,47 @@ label = { Text("联网")},
 )
 }
 }
+if (isDeepSeek) {
+LazyRow(
+modifier = centered.padding(horizontal = 12.dp),
+horizontalArrangement = Arrangement.spacedBy(8.dp),
+verticalAlignment = Alignment.CenterVertically,
+) {
+item {
+Text("思考", style = MaterialTheme.typography.labelLarge)
+}
+items(DeepSeek.THINKING_LEVELS, key = { it.first}) { (level, label) ->
+FilterChip(
+selected = prefs.deepSeekThinking == level,
+onClick = {
+viewModel.updatePrefs { it.copy(deepSeekThinking = level)}
+},
+label = { Text(label)},
+)
+}
+item {
+FilterChip(
+selected = prefs.smartRouting,
+onClick = {
+viewModel.updatePrefs {
+it.copy(smartRouting = !it.smartRouting)
+}
+},
+label = { Text("智能路由")},
+)
+}
+}
+Text(
+if (prefs.smartRouting) {
+"智能路由：日常用 Flash，深度讲解/刷题/考试冲刺自动升级 Pro + 最高思考。"
+} else {
+"思考越高想得越深、越慢也越贵；日常学习用「高」即可，难题开「最高」。"
+},
+style = MaterialTheme.typography.bodySmall,
+color = MaterialTheme.colorScheme.onSurfaceVariant,
+modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
+)
+}
 if (selectedRoundtable) {
 val enabledTutors = prefs.tutors.filter { it.enabled}
 if (enabledTutors.isEmpty()) {
@@ -683,6 +738,11 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text(message, style = MaterialTheme.typography.bodyMedium)
                         Row {
+                            if (settings.isConfigured && messages.isNotEmpty()) {
+                                TextButton(onClick = { viewModel.retryLast() }) {
+                                    Text("重试")
+                                }
+                            }
                             if (!settings.isConfigured) {
                                 TextButton(onClick = onOpenSettings) { Text("去设置") }
                             }
@@ -761,6 +821,8 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
                                 widgetsEnabled = prefs.widgetsEnabled,
                                 isLastUser = message.id == lastUserMessageId,
                                 isLastAssistant = message.id == lastAssistantMessageId,
+                                isDeepSeek = isDeepSeek,
+                                reasoningDisplay = prefs.reasoningDisplay,
                                 quizAttempt = quizAttempts[message.id],
                                 planChecked = planStates[message.id] ?: emptySet(),
                                 onCopy = {
@@ -785,6 +847,10 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
                                     speakerName = streamingSpeakerName,
                                     speakerColor = streamingSpeakerColor,
                                     text = streamingText,
+                                    reasoning = streamingReasoning,
+                                    modelName = streamingModelName,
+                                    startedAt = streamingStartedAt,
+                                    reasoningDisplay = prefs.reasoningDisplay,
                                     cornerRadius = prefs.cornerRadius,
                                     showAvatar = prefs.showAvatar,
                                 )
@@ -792,6 +858,23 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
                         }
                     }
                 }
+            }
+
+            // 本会话用量（DeepSeek 等返回 usage 时显示）
+            val sessionPrompt = messages.sumOf { it.promptTokens }
+            val sessionCompletion = messages.sumOf { it.completionTokens }
+            if (sessionPrompt > 0 || sessionCompletion > 0) {
+                val sessionCacheHit = messages.sumOf { it.cacheHitTokens }
+                val sessionCacheMiss = messages.sumOf { it.cacheMissTokens }
+                val hitRate = DeepSeek.cacheHitRate(sessionCacheHit, sessionCacheMiss)
+                Text(
+                    "本会话用量：输入 ${DeepSeek.formatTokens(sessionPrompt)} · " +
+                        "输出 ${DeepSeek.formatTokens(sessionCompletion)} tokens" +
+                        (hitRate?.let { " · 缓存命中 $it" } ?: ""),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
+                )
             }
 
             // 快捷动作与快捷指令
@@ -1304,6 +1387,10 @@ private fun StreamingBubble(
     speakerName: String?,
     speakerColor: Long,
     text: String,
+    reasoning: String,
+    modelName: String?,
+    startedAt: Long,
+    reasoningDisplay: String,
     cornerRadius: Float,
     showAvatar: Boolean,
 ) {
@@ -1336,11 +1423,35 @@ private fun StreamingBubble(
                 SpeakerLabel(name = name, colorArgb = speakerColor)
                 Spacer(Modifier.height(4.dp))
             }
+            if (reasoning.isNotBlank() && reasoningDisplay != "hidden") {
+                ReasoningCard(
+                    reasoning = reasoning,
+                    streaming = text.isBlank(),
+                    startedAt = startedAt,
+                    defaultExpanded = reasoningDisplay == "expanded" ||
+                        text.isBlank(),
+                )
+                Spacer(Modifier.height(6.dp))
+            }
             if (text.isBlank()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(12.dp))
-                    Text("思考中…")
+                    Text(
+                        if (reasoning.isNotBlank()) {
+                            "正在思考…"
+                        } else {
+                            "思考中…"
+                        },
+                    )
+                    modelName?.takeIf { it.isNotBlank() }?.let { model ->
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            DeepSeek.displayName(model),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             } else {
                 MarkdownText(text = MemoryParser.stripForDisplay(text))
@@ -1360,6 +1471,8 @@ private fun MessageRow(
     widgetsEnabled: Boolean,
     isLastUser: Boolean,
     isLastAssistant: Boolean,
+    isDeepSeek: Boolean,
+    reasoningDisplay: String,
     quizAttempt: QuizAttemptEntity?,
     planChecked: Set<Int>,
     onCopy: () -> Unit,
@@ -1465,6 +1578,18 @@ private fun MessageRow(
                         Spacer(Modifier.height(8.dp))
                     }
                 }
+                if (!isUser && !message.reasoning.isNullOrBlank() &&
+                    reasoningDisplay != "hidden"
+                ) {
+                    ReasoningCard(
+                        reasoning = message.reasoning,
+                        streaming = false,
+                        startedAt = 0L,
+                        defaultExpanded = reasoningDisplay == "expanded",
+                        reasoningTokens = message.reasoningTokens,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
                 if (message.content.isNotBlank()) {
                     if (isUser) {
                         MarkdownText(text = message.content)
@@ -1486,6 +1611,47 @@ private fun MessageRow(
                 }
                 // Timestamp (+ read ticks for own messages) inside the
                 // bubble's bottom-end corner, Telegram style.
+                if (!isUser && (message.promptTokens > 0 ||
+                        message.completionTokens > 0 ||
+                        !message.modelName.isNullOrBlank())
+                ) {
+                    val hitRate = DeepSeek.cacheHitRate(
+                        message.cacheHitTokens, message.cacheMissTokens,
+                    )
+                    val usageText = buildString {
+                        message.modelName?.takeIf { it.isNotBlank() }?.let {
+                            append(DeepSeek.displayName(it))
+                        }
+                        if (message.promptTokens > 0 ||
+                            message.completionTokens > 0
+                        ) {
+                            if (isNotEmpty()) append(" · ")
+                            append("输入 ")
+                            append(DeepSeek.formatTokens(message.promptTokens))
+                            append(" · 输出 ")
+                            append(
+                                DeepSeek.formatTokens(message.completionTokens),
+                            )
+                            if (message.reasoningTokens > 0) {
+                                append("（思考 ")
+                                append(
+                                    DeepSeek.formatTokens(
+                                        message.reasoningTokens,
+                                    ),
+                                )
+                                append("）")
+                            }
+                            append(" tokens")
+                            hitRate?.let { append(" · 缓存命中 $it") }
+                        }
+                    }
+                    Text(
+                        text = usageText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
                 if (bubbleStyle != "minimal" && (showTimestamp || isUser)) {
                     Row(
                         modifier = Modifier
@@ -1561,6 +1727,15 @@ private fun MessageRow(
                                     viewModel.regenerate()
                                 },
                             )
+                            if (isDeepSeek) {
+                                DropdownMenuItem(
+                                    text = { Text("用 Pro 重答（最高思考）") },
+                                    onClick = {
+                                        menuExpanded = false
+                                        viewModel.regenerateWithPro()
+                                    },
+                                )
+                            }
                         }
                         DropdownMenuItem(
                             text = { Text("删除") },
@@ -1614,5 +1789,72 @@ private fun queryDisplayName(context: Context, uri: Uri): String? {
         } ?: uri.lastPathSegment
     } catch (e: Exception) {
         uri.lastPathSegment
+    }
+}
+
+/**
+ * Collapsible chain-of-thought card (DeepSeek reasoning_content).
+ * While streaming it shows a live elapsed timer and stays expanded;
+ * once the answer starts / for history it follows the user's
+ * reasoningDisplay preference and can be tapped to expand.
+ */
+@Composable
+private fun ReasoningCard(
+    reasoning: String,
+    streaming: Boolean,
+    startedAt: Long,
+    defaultExpanded: Boolean,
+    reasoningTokens: Int = 0,
+) {
+    var expanded by remember(reasoning.length == 0, defaultExpanded) {
+        mutableStateOf(defaultExpanded)
+    }
+    // Auto-collapse when the answer starts arriving.
+    LaunchedEffect(streaming) {
+        if (!streaming && !defaultExpanded) expanded = false
+        if (streaming) expanded = true
+    }
+    var elapsedSeconds by remember(startedAt) { mutableLongStateOf(0L) }
+    LaunchedEffect(streaming, startedAt) {
+        if (streaming && startedAt > 0L) {
+            while (true) {
+                elapsedSeconds =
+                    ((System.currentTimeMillis() - startedAt) / 1000).coerceAtLeast(0)
+                delay(500)
+            }
+        }
+    }
+    val header = buildString {
+        append(if (streaming) "正在思考" else "思考过程")
+        if (streaming && elapsedSeconds > 0) append(" · ${elapsedSeconds}s")
+        if (!streaming && reasoningTokens > 0) {
+            append(" · ${DeepSeek.formatTokens(reasoningTokens)} tokens")
+        }
+        append(if (expanded) "  ▾" else "  ▸")
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            )
+            .clickable { expanded = !expanded }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = header,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        if (expanded) {
+            Text(
+                text = reasoning.trim(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
     }
 }

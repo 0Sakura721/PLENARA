@@ -68,6 +68,7 @@ fun ReviewScreen(
     val sessions by viewModel.sessions.collectAsState()
     val timestamps by viewModel.messageTimestamps.collectAsState()
     val adaptive = LocalAdaptive.current
+    val bottomBarInset = LocalBottomBarInset.current
     val gridColumns = if (adaptive.isWide) minOf(adaptive.gridColumns, 3) else 1
 
     val now = remember(concepts, flashcards) { System.currentTimeMillis() }
@@ -161,6 +162,7 @@ fun ReviewScreen(
                 when (section) {
                     1 -> LazyColumn(
                         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                        contentPadding = PaddingValues(bottom = 16.dp + bottomBarInset),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         item { WrongBookSection(viewModel = viewModel) }
@@ -168,6 +170,7 @@ fun ReviewScreen(
                     }
                     2 -> LazyColumn(
                         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                        contentPadding = PaddingValues(bottom = 16.dp + bottomBarInset),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         item {
@@ -187,6 +190,7 @@ fun ReviewScreen(
                     )
                     else -> LazyColumn(
                         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                        contentPadding = PaddingValues(bottom = 16.dp + bottomBarInset),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
 

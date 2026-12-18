@@ -2,19 +2,27 @@ package com.plenara.app.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -27,11 +35,13 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -42,9 +52,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.plenara.app.PlenaraViewModel
@@ -73,7 +85,18 @@ private fun PlenaraAppContent(viewModel: PlenaraViewModel) {
     var showSources by rememberSaveable { mutableStateOf(false) }
     val notice by viewModel.notice.collectAsState()
     val prefs by viewModel.prefs.collectAsState()
+    val flashcards by viewModel.flashcards.collectAsState()
+    val concepts by viewModel.concepts.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+    // Due-review badge on the 复习 tab (flashcards + concepts due now).
+    val nowMs = System.currentTimeMillis()
+    val dueReviewCount = flashcards.count { it.nextReviewAt <= nowMs } +
+        concepts.count { it.nextReviewAt in 1..nowMs }
+    val floatingBar = adaptive.widthClass == WindowWidthClass.Compact &&
+        prefs.floatingBottomBar
+    // Screens pad their scrollable content / chat input by this much so
+    // nothing hides behind the floating pill bar.
+    val bottomBarInset = if (floatingBar) 96.dp else 0.dp
 
     // prefs 初始值 onboardingDone=false，稍等 DataStore 首帧加载，避免老用户闪现引导。
     var onboardingReady by remember { mutableStateOf(false) }
@@ -93,12 +116,26 @@ private fun PlenaraAppContent(viewModel: PlenaraViewModel) {
         showSources = false
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(
+                snackbarHostState,
+                modifier = Modifier.padding(bottom = bottomBarInset),
+            )
+        },
         containerColor = MaterialTheme.colorScheme.background,
+        // With the floating bar, content extends under it (screens add
+        // LocalBottomBarInset padding); only the status bar is reserved.
+        contentWindowInsets = if (floatingBar) {
+            WindowInsets.statusBars
+        } else {
+            ScaffoldDefaults.contentWindowInsets
+        },
         bottomBar = {
-            // Compact (phone portrait): Telegram-style flat bottom bar.
-            if (adaptive.widthClass == WindowWidthClass.Compact) {
+            // Compact classic style: Telegram-style flat bottom bar.
+            // (Floating pill style renders as an overlay below instead.)
+            if (adaptive.widthClass == WindowWidthClass.Compact && !floatingBar) {
                 Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
                     HorizontalDivider(
                         thickness = 0.6.dp,
@@ -113,10 +150,18 @@ private fun PlenaraAppContent(viewModel: PlenaraViewModel) {
                                 selected = tab == entry && !showSources,
                                 onClick = { select(entry) },
                                 icon = {
-                                    Icon(
-                                        painterResource(entry.iconRes),
-                                        contentDescription = entry.label,
-                                    )
+                                    Box {
+                                        Icon(
+                                            painterResource(entry.iconRes),
+                                            contentDescription = entry.label,
+                                        )
+                                        if (entry == Tab.REVIEW && dueReviewCount > 0) {
+                                            TabBadge(
+                                                dueReviewCount,
+                                                Modifier.align(Alignment.TopEnd),
+                                            )
+                                        }
+                                    }
                                 },
                                 label = { Text(entry.label) },
                                 colors = NavigationBarItemDefaults.colors(
@@ -157,10 +202,18 @@ private fun PlenaraAppContent(viewModel: PlenaraViewModel) {
                                 selected = tab == entry && !showSources,
                                 onClick = { select(entry) },
                                 icon = {
-                                    Icon(
-                                        painterResource(entry.iconRes),
-                                        contentDescription = entry.label,
-                                    )
+                                    Box {
+                                        Icon(
+                                            painterResource(entry.iconRes),
+                                            contentDescription = entry.label,
+                                        )
+                                        if (entry == Tab.REVIEW && dueReviewCount > 0) {
+                                            TabBadge(
+                                                dueReviewCount,
+                                                Modifier.align(Alignment.TopEnd),
+                                            )
+                                        }
+                                    }
                                 },
                                 label = { Text(entry.label) },
                                 colors = NavigationRailItemDefaults.colors(
@@ -191,6 +244,9 @@ private fun PlenaraAppContent(viewModel: PlenaraViewModel) {
             }
 
             Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+              CompositionLocalProvider(
+                LocalBottomBarInset provides bottomBarInset,
+              ) {
                 if (showSources) {
                     Column(modifier = Modifier.fillMaxSize()) {
                         Row(
@@ -240,12 +296,28 @@ private fun PlenaraAppContent(viewModel: PlenaraViewModel) {
                         Tab.SETTINGS -> SettingsScreen(viewModel = viewModel)
                     }
                 }
+              }
             }
         }
     }
 
+    // Floating pill bottom bar (Compact), hovering above the bottom
+    // edge like Telegram's newer bar; content scrolls underneath.
+    if (floatingBar) {
+        FloatingBottomBar(
+            tab = tab,
+            showSources = showSources,
+            dueReviewCount = dueReviewCount,
+            onSelect = { select(it) },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
+    }
+
+    // Onboarding as an in-window overlay (not a Dialog) so its buttons
+    // can never clip behind the gesture bar.
     if (onboardingReady && !prefs.onboardingDone) {
-        OnboardingDialog(onFinish = { viewModel.completeOnboarding() })
+        OnboardingOverlay(onFinish = { viewModel.completeOnboarding() })
+    }
     }
 }
 
@@ -382,5 +454,122 @@ private fun SidePanelItem(
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             color = if (selected) MaterialTheme.colorScheme.onSurface else tint,
         )
+    }
+}
+
+/** Small count badge pinned to a tab icon's top-end corner. */
+@Composable
+private fun TabBadge(count: Int, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .offset(x = 10.dp, y = (-7).dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primary)
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = if (count > 99) "99+" else count.toString(),
+            style = MaterialTheme.typography.labelSmall,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onPrimary,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * Telegram-style floating pill bottom bar: a rounded-full translucent
+ * bar hovering above the bottom edge with side margins. The selected
+ * item sits on a pill highlight with accent icon/label; unselected
+ * items are grey. 复习 carries a due-count badge; 我的 shows a round
+ * avatar. Hidden while the keyboard is up so it never covers the IME.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FloatingBottomBar(
+    tab: Tab,
+    showSources: Boolean,
+    dueReviewCount: Int,
+    onSelect: (Tab) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (WindowInsets.isImeVisible) return
+    val shape = RoundedCornerShape(50)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 10.dp)
+            .shadow(elevation = 14.dp, shape = shape, clip = false)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))
+            .border(
+                width = 0.6.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                shape = shape,
+            )
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Tab.entries.forEach { entry ->
+            val selected = tab == entry && !showSources
+            val tint = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(56.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(
+                        if (selected) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        } else {
+                            Color.Transparent
+                        },
+                    )
+                    .clickable { onSelect(entry) }
+                    .padding(vertical = 5.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (entry == Tab.SETTINGS) {
+                        ChatAvatar(name = "PLENARA", size = 26.dp)
+                    } else {
+                        Icon(
+                            painterResource(entry.iconRes),
+                            contentDescription = entry.label,
+                            tint = tint,
+                            modifier = Modifier.size(25.dp),
+                        )
+                    }
+                    if (entry == Tab.REVIEW && dueReviewCount > 0) {
+                        TabBadge(
+                            dueReviewCount,
+                            Modifier.align(Alignment.TopEnd),
+                        )
+                    }
+                }
+                Text(
+                    text = entry.label,
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
+                    fontWeight = if (selected) {
+                        FontWeight.SemiBold
+                    } else {
+                        FontWeight.Normal
+                    },
+                    color = tint,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }

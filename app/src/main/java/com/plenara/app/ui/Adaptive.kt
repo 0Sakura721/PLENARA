@@ -67,6 +67,14 @@ val LocalAdaptive = staticCompositionLocalOf {
     AdaptiveInfo(400f, 800f, WindowWidthClass.Compact)
 }
 
+/**
+ * Extra bottom content padding screens must add so scrollable content
+ * and the chat input clear the floating pill bottom bar (Compact width,
+ * floating style). 0.dp in every other configuration. Provided by
+ * PlenaraApp; content scrolls underneath the translucent bar.
+ */
+val LocalBottomBarInset = staticCompositionLocalOf { 0.dp }
+
 fun adaptiveInfoFor(widthDp: Float, heightDp: Float): AdaptiveInfo {
     val widthClass = when {
         widthDp >= 840f -> WindowWidthClass.Expanded

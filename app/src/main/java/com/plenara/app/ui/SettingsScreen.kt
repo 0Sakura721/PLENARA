@@ -55,16 +55,29 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.plenara.app.PlenaraViewModel
+import com.plenara.app.agent.DeepSeek
 import com.plenara.app.agent.Growth
 import com.plenara.app.agent.SystemPrompt
 import com.plenara.app.data.ProviderProfile
 import com.plenara.app.data.TutorProfile
 import java.util.UUID
 
-private data class ProviderPreset(val label: String, val baseUrl: String, val model: String)
+private data class ProviderPreset(
+    val label: String,
+    val baseUrl: String,
+    val model: String,
+    val description: String = "",
+)
 
 private val providerPresets = listOf(
-    ProviderPreset("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
+    ProviderPreset(
+        "深度求索 Flash", DeepSeek.BASE_URL, DeepSeek.MODEL_FLASH,
+        "日常学习 · 快 · 便宜，支持思考模式",
+    ),
+    ProviderPreset(
+        "深度求索 Pro", DeepSeek.BASE_URL, DeepSeek.MODEL_PRO,
+        "难题 · 深度推理，家族最强",
+    ),
     ProviderPreset("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
     ProviderPreset("OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"),
     ProviderPreset("Moonshot", "https://api.moonshot.cn/v1", "moonshot-v1-8k"),
@@ -90,7 +103,14 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
     val modelList by viewModel.modelList.collectAsState()
     val connectionState by viewModel.connectionState.collectAsState()
     val growth by viewModel.growth.collectAsState()
+    val balanceState by viewModel.balanceState.collectAsState()
+    val usageRows by viewModel.usageRows.collectAsState()
     val context = LocalContext.current
+    val activeProfile = prefs.activeProfile()
+    val activeIsDeepSeek = activeProfile != null &&
+        DeepSeek.isDeepSeek(activeProfile.baseUrl)
+    val deepSeekThinkingOn = activeIsDeepSeek &&
+        DeepSeek.thinkingEnabled(prefs.deepSeekThinking)
 
     // 档案编辑状态
     var showProfileEditor by remember { mutableStateOf(false) }
@@ -191,12 +211,13 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
 
     // Centered single column (max 680dp) on wide screens; Scaffold insets
     // are handled by PlenaraApp, so no status-bar padding here.
+    val bottomBarInset = LocalBottomBarInset.current
     AdaptiveCenter(maxWidth = 680.dp, modifier = modifier) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(bottom = 24.dp),
+            .padding(bottom = 24.dp + bottomBarInset),
     ) {
         Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp)) {
             Text("我的", style = MaterialTheme.typography.headlineSmall)
@@ -313,6 +334,26 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                                 MaterialTheme.colorScheme.error
                             },
                         )
+                        if (DeepSeek.isDeepSeek(profile.baseUrl) &&
+                            DeepSeek.isRetiredModel(profile.model)
+                        ) {
+                            Text(
+                                "模型 ${profile.model} 已退役，请切换到新模型。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            TextButton(
+                                onClick = {
+                                    viewModel.switchRetiredModel(profile.id)
+                                },
+                            ) {
+                                Text(
+                                    "一键切换到 " +
+                                        (DeepSeek.replacementFor(profile.model)
+                                            ?: DeepSeek.MODEL_FLASH),
+                                )
+                            }
+                        }
                     }
                     TextButton(
                         onClick = {
@@ -366,6 +407,17 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                             label = { Text(preset.label) },
                         )
                     }
+                }
+                providerPresets.firstOrNull {
+                    it.baseUrl.isNotEmpty() && profileBaseUrl == it.baseUrl &&
+                        profileModel == it.model
+                }?.description?.takeIf { it.isNotBlank() }?.let { description ->
+                    Text(
+                        description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
                 }
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
@@ -477,6 +529,195 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
             }
         }
 
+
+        // 1.5 DeepSeek 全家桶（当前档案为 DeepSeek 时显示）
+        if (activeIsDeepSeek && activeProfile != null) {
+            SettingsSection(title = "深度求索 DeepSeek") {
+                Text(
+                    "当前模型：${DeepSeek.displayName(activeProfile.model)}" +
+                        "（${activeProfile.model}）",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(8.dp))
+                DeepSeek.FAMILY.forEach { family ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                viewModel.saveProfile(
+                                    activeProfile.copy(model = family.id), "",
+                                )
+                            }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = activeProfile.model == family.id,
+                            onClick = {
+                                viewModel.saveProfile(
+                                    activeProfile.copy(model = family.id), "",
+                                )
+                            },
+                        )
+                        ChatAvatar(name = family.name, size = 38.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "${family.name} · ${family.tagline}",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                family.strengths,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("默认思考档位", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(8.dp))
+                OptionChips(
+                    options = DeepSeek.THINKING_LEVELS,
+                    selected = prefs.deepSeekThinking,
+                    onSelect = { value ->
+                        viewModel.updatePrefs { it.copy(deepSeekThinking = value) }
+                    },
+                )
+                Text(
+                    "学习页里也能随时切换。思考过程会以可折叠卡片显示在回答上方。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                SwitchRow(
+                    label = "智能路由",
+                    description = "日常用 Flash（快而便宜）；深度讲解、刷题训练、" +
+                        "考试冲刺自动升级 Pro + 最高思考。每条回复会标注实际模型。",
+                    checked = prefs.smartRouting,
+                    onCheckedChange = { checked ->
+                        viewModel.updatePrefs { it.copy(smartRouting = checked) }
+                    },
+                )
+                Spacer(Modifier.height(8.dp))
+                Text("思考过程显示", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(8.dp))
+                OptionChips(
+                    options = listOf(
+                        "collapsed" to "折叠",
+                        "expanded" to "展开",
+                        "hidden" to "隐藏",
+                    ),
+                    selected = prefs.reasoningDisplay,
+                    onSelect = { value ->
+                        viewModel.updatePrefs { it.copy(reasoningDisplay = value) }
+                    },
+                )
+                Spacer(Modifier.height(16.dp))
+                Text("账户余额", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(8.dp))
+                val balance = balanceState
+                when {
+                    balance == null -> Text(
+                        "点下方按钮查询 DeepSeek 账户余额（只查询，不产生费用）。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    balance.loading -> Text(
+                        "正在查询余额…",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    balance.error != null -> Text(
+                        balance.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    balance.info != null -> {
+                        val info: com.plenara.app.net.BalanceInfo =
+                            balance.info
+                        Text(
+                            "总余额 ${info.totalBalance} ${info.currency}" +
+                                "（赠送 ${info.grantedBalance} · " +
+                                "充值 ${info.toppedUpBalance}）",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (!info.isAvailable) {
+                            Text(
+                                "账户当前不可用（可能余额不足），请到 DeepSeek " +
+                                    "开放平台充值后再继续。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        } else if ((info.totalValue ?: 99.0) < 5.0) {
+                            Text(
+                                "余额偏低，建议提前充值，避免学习中途中断。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { viewModel.refreshBalance() },
+                    enabled = balanceState?.loading != true,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("查询余额") }
+                Spacer(Modifier.height(16.dp))
+                Text("用量统计", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(8.dp))
+                if (usageRows.isEmpty()) {
+                    Text(
+                        "还没有用量记录。聊几轮后，这里会显示输入/输出/思考 " +
+                            "tokens 与缓存命中率。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    val dayStart = java.util.Calendar.getInstance().apply {
+                        set(java.util.Calendar.HOUR_OF_DAY, 0)
+                        set(java.util.Calendar.MINUTE, 0)
+                        set(java.util.Calendar.SECOND, 0)
+                        set(java.util.Calendar.MILLISECOND, 0)
+                    }.timeInMillis
+                    val todayRows = usageRows.filter { it.createdAt >= dayStart }
+                    fun usageLine(label: String, rows: List<com.plenara.app.data.UsageRow>): String {
+                        val hit = rows.sumOf { it.cacheHitTokens }
+                        val miss = rows.sumOf { it.cacheMissTokens }
+                        val rate = DeepSeek.cacheHitRate(hit, miss)
+                        return label + "：输入 " +
+                            DeepSeek.formatTokens(rows.sumOf { it.promptTokens }) +
+                            " · 输出 " +
+                            DeepSeek.formatTokens(rows.sumOf { it.completionTokens }) +
+                            "（思考 " +
+                            DeepSeek.formatTokens(rows.sumOf { it.reasoningTokens }) +
+                            "）tokens" +
+                            (rate?.let { " · 缓存命中 $it" } ?: "")
+                    }
+                    Text(
+                        usageLine("今日", todayRows),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        usageLine("累计", usageRows),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    Text(
+                        "系统提示词与学习者记忆保持稳定前缀，DeepSeek 上下文缓存" +
+                            "命中时更便宜；实际费用以 DeepSeek 账单为准" +
+                            "（高峰/低谷时段价格不同）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+            }
+        }
+
         // 2. 外观
         SettingsSection(title = "外观") {
             Text("风格预设", style = MaterialTheme.typography.titleSmall)
@@ -564,6 +805,15 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                     )
                 }
             }
+            SwitchRow(
+                label = "悬浮底栏",
+                description = "手机竖屏时底部导航变成悬浮胶囊（电报新版样式）；" +
+                    "关闭则用经典扁平底栏",
+                checked = prefs.floatingBottomBar,
+                onCheckedChange = { checked ->
+                    viewModel.updatePrefs { it.copy(floatingBottomBar = checked) }
+                },
+            )
             Spacer(Modifier.height(16.dp))
             Text("主题模式", style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(8.dp))
@@ -804,6 +1054,15 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
 
         // 4. 模型参数
         SettingsSection(title = "模型参数") {
+            if (deepSeekThinkingOn) {
+                Text(
+                    "DeepSeek 思考模式下温度与 Top P 不生效，PLENARA 不会发送" +
+                        "这两个参数（关掉思考后恢复）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+            }
             ValueLabel(
                 "温度（越高越发散）",
                 String.format("%.2f", prefs.temperature),
@@ -814,6 +1073,7 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                     viewModel.updatePrefs { it.copy(temperature = value) }
                 },
                 valueRange = 0f..2f,
+                enabled = !deepSeekThinkingOn,
                 modifier = Modifier.fillMaxWidth(),
             )
             ValueLabel("Top P", String.format("%.2f", prefs.topP))
@@ -823,6 +1083,7 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                     viewModel.updatePrefs { it.copy(topP = value) }
                 },
                 valueRange = 0f..1f,
+                enabled = !deepSeekThinkingOn,
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(8.dp))
@@ -840,6 +1101,15 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (activeIsDeepSeek) {
+                Text(
+                    "思考 tokens 也计入最大输出长度；思考开启时 PLENARA 会把" +
+                        "过小的上限自动抬高，避免正文被截断。0 表示用服务商默认。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
             Spacer(Modifier.height(12.dp))
             ValueLabel("上下文消息数", "${prefs.contextLimit} 条")
             Slider(
@@ -847,9 +1117,17 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                 onValueChange = { value ->
                     viewModel.updatePrefs { it.copy(contextLimit = value.toInt()) }
                 },
-                valueRange = 5f..100f,
+                valueRange = 5f..300f,
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (activeIsDeepSeek) {
+                Text(
+                    "DeepSeek 是长上下文模型：实际至少发送最近 120 条，" +
+                        "长会话也能保持连贯（缓存命中时费用更低）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             SwitchRow(
                 label = "流式输出",
                 description = "逐字显示回复，而不是等全部生成完",
@@ -1140,6 +1418,16 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
 
         // 8. 深度思考
         SettingsSection(title = "深度思考") {
+            if (activeIsDeepSeek) {
+                Text(
+                    "当前是 DeepSeek：思考档位在上方「深度求索 DeepSeek」里调" +
+                        "（关/低/高/最高），学习页也能切换。下面这组是给其他" +
+                        "服务商的 reasoning_effort 开关。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+            }
             SwitchRow(
                 label = "深度思考",
                 description = "发送 reasoning_effort 参数让模型先想后答；" +
@@ -1296,7 +1584,7 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                 modifier = Modifier.padding(top = 4.dp),
             )
             Text(
-                "版本 0.4.0",
+                "版本 0.5.0",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 8.dp),
             )

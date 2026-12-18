@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.plenara.app.PlenaraViewModel
+import com.plenara.app.agent.DeepSeek
 import com.plenara.app.agent.Growth
 import com.plenara.app.agent.SystemPrompt
 import com.plenara.app.data.GoalEntity
@@ -75,7 +76,9 @@ fun HomeScreen(
     val goalTasks by viewModel.goalTasks.collectAsState()
     val sources by viewModel.sources.collectAsState()
     val wrongAnswers by viewModel.wrongAnswers.collectAsState()
+    val usageRows by viewModel.usageRows.collectAsState()
     val adaptive = LocalAdaptive.current
+    val bottomBarInset = LocalBottomBarInset.current
 
     var showNewGoal by remember { mutableStateOf(false) }
     var showAddTask by remember { mutableStateOf(false) }
@@ -524,7 +527,57 @@ fun HomeScreen(
                 }
             }
 
-            item { Spacer(Modifier.height(16.dp)) }
+            if (usageRows.isNotEmpty()) {
+                item {
+                    HomeFlatCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            HomeSectionTitle("模型用量")
+                            val dayStart = Calendar.getInstance().apply {
+                                set(Calendar.HOUR_OF_DAY, 0)
+                                set(Calendar.MINUTE, 0)
+                                set(Calendar.SECOND, 0)
+                                set(Calendar.MILLISECOND, 0)
+                            }.timeInMillis
+                            val todayRows = usageRows.filter {
+                                it.createdAt >= dayStart
+                            }
+                            val hitRate = DeepSeek.cacheHitRate(
+                                usageRows.sumOf { it.cacheHitTokens },
+                                usageRows.sumOf { it.cacheMissTokens },
+                            )
+                            Text(
+                                "今日：输入 " + DeepSeek.formatTokens(
+                                    todayRows.sumOf { it.promptTokens },
+                                ) + " · 输出 " + DeepSeek.formatTokens(
+                                    todayRows.sumOf { it.completionTokens },
+                                ) + " tokens",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                            Text(
+                                "累计：输入 " + DeepSeek.formatTokens(
+                                    usageRows.sumOf { it.promptTokens },
+                                ) + " · 输出 " + DeepSeek.formatTokens(
+                                    usageRows.sumOf { it.completionTokens },
+                                ) + "（思考 " + DeepSeek.formatTokens(
+                                    usageRows.sumOf { it.reasoningTokens },
+                                ) + "）tokens" +
+                                    (hitRate?.let { " · 缓存命中 $it" } ?: ""),
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                            Text(
+                                "缓存命中越多越省钱；费用以服务商账单为准。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            item { Spacer(Modifier.height(16.dp + bottomBarInset)) }
         }
 
     }

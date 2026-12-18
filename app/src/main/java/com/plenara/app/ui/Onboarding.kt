@@ -14,9 +14,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -46,8 +45,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.activity.compose.BackHandler
 import kotlin.math.min
 
 private data class OnboardingPage(
@@ -83,13 +81,16 @@ private val onboardingPages = listOf(
  * First-launch introduction. Four pages, swipe or use the buttons; both
  * 「跳过」 and the final 「开始学习」 finish through [onFinish].
  *
- * Full-screen dialog, so the content applies status/navigation bar
- * padding itself — otherwise the bottom buttons sit under the gesture
- * navigation bar. Landscape / short windows put the illustration beside
- * the text; the text column scrolls so nothing clips at large font scales.
+ * Rendered as a full-screen overlay in the main window (NOT a Dialog):
+ * dialog-window insets proved unreliable on gesture-nav devices and the
+ * bottom buttons clipped behind the gesture bar. The overlay applies
+ * safeDrawingPadding plus an explicit 28dp bottom margin, so the buttons
+ * always clear the navigation bar. Landscape / short windows put the
+ * illustration beside the text; the text column scrolls so nothing
+ * clips at large font scales.
  */
 @Composable
-fun OnboardingDialog(onFinish: () -> Unit) {
+fun OnboardingOverlay(onFinish: () -> Unit) {
     var page by rememberSaveable { mutableIntStateOf(0) }
     val lastPage = onboardingPages.lastIndex
     val current = onboardingPages[page]
@@ -99,24 +100,22 @@ fun OnboardingDialog(onFinish: () -> Unit) {
     val illustrationHeight = when {
         sideBySide -> null // fills the row height instead
         adaptive.shortHeight -> 150.dp
-        else -> (adaptive.heightDp * 0.34f).coerceIn(200f, 280f).dp
+        else -> (adaptive.heightDp * 0.30f).coerceIn(190f, 260f).dp
     }
 
-    Dialog(
-        onDismissRequest = onFinish,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+    // Back behaves like 跳过, matching the old dialog's dismiss.
+    BackHandler { onFinish() }
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        modifier = Modifier.fillMaxSize(),
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.background,
-            modifier = Modifier.fillMaxSize(),
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .padding(horizontal = 24.dp)
+                .padding(top = 8.dp, bottom = 28.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 24.dp, vertical = 8.dp),
-            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
@@ -252,8 +251,6 @@ fun OnboardingDialog(onFinish: () -> Unit) {
                         Text(if (page < lastPage) "下一页" else "开始学习")
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-            }
         }
     }
 }
