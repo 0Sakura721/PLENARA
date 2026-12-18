@@ -28,12 +28,39 @@ object LearningTools {
         "update_memory" to "更新学习记忆",
         "generate_deck" to "生成讲义",
         "generate_audio_script" to "生成音频讲解",
+        "get_learner_state" to "查看学习状态",
+        "search_wrong_answers" to "查错题本",
+        "search_sources" to "查资料库",
+        "list_sources" to "列资料库",
+        "get_review_queue" to "查复习队列",
+        "search_sessions" to "查历史会话",
+        "web_search" to "联网搜索",
+        "fetch_url" to "抓取网页",
+        "run_js" to "执行 JS 验证",
     )
+
+    /** Tools that only read local state / the web; safe to run in parallel. */
+    val READ_TOOLS: Set<String> = setOf(
+        "get_learner_state", "search_wrong_answers", "search_sources",
+        "list_sources", "get_review_queue", "search_sessions",
+        "web_search", "fetch_url",
+    )
+
+    fun isReadTool(name: String): Boolean = name in READ_TOOLS
 
     fun label(name: String): String = LABELS[name] ?: name
 
-    /** OpenAI-format tools array (JSON string) for ModelParams.toolsJson. */
-    fun toolsJson(): String = JSONArray().apply {
+    /**
+     * OpenAI-format tools array (JSON string) for ModelParams.toolsJson.
+     * Web/JS tools are included only when the corresponding user toggle
+     * (and, for search, a configured search key) allows them, so the
+     * system prompt never promises tools that are not actually offered.
+     */
+    fun toolsJson(
+        includeWebSearch: Boolean = false,
+        includeFetchUrl: Boolean = true,
+        includeRunJs: Boolean = true,
+    ): String = JSONArray().apply {
         put(
             tool(
                 name = "create_quiz",
@@ -216,7 +243,174 @@ object LearningTools {
                 required = listOf("title", "lines"),
             ),
         )
+
+        // ---- v0.8.0 read tools: give the model eyes on local state ----
+        put(
+            tool(
+                name = "get_learner_state",
+                description = "查看学习者当前状态：概念掌握度与误解、到期复习、" +
+                    "连续天数/XP/等级、学习目标与今日任务。制定教学计划、" +
+                    "决定下一步教什么、或学习者问「我学得怎么样」时调用。" +
+                    "简单问题不要调用。",
+                properties = JSONObject().apply {
+                    put(
+                        "conceptLimit",
+                        JSONObject().apply {
+                            put("type", "integer")
+                            put("minimum", 1)
+                            put("maximum", 60)
+                            put("description", "最多返回几个概念，默认 30")
+                        },
+                    )
+                },
+                required = emptyList(),
+            ),
+        )
+        put(
+            tool(
+                name = "search_wrong_answers",
+                description = "查错题本：按概念或关键词找学习者答错过的题" +
+                    "（题干/选项/正确答案/学习者当时的选择/解析）。复习错题、" +
+                    "出变式题、分析薄弱点前调用。",
+                properties = JSONObject().apply {
+                    put("query", stringProp("概念名或关键词，可空"))
+                    put(
+                        "mastered",
+                        JSONObject().apply {
+                            put("type", "boolean")
+                            put("description", "true 只查已掌握，false 只查未掌握，省略查全部")
+                        },
+                    )
+                    put(
+                        "limit",
+                        JSONObject().apply {
+                            put("type", "integer")
+                            put("minimum", 1)
+                            put("maximum", 20)
+                            put("description", "最多返回几道，默认 8")
+                        },
+                    )
+                },
+                required = emptyList(),
+            ),
+        )
+        put(
+            tool(
+                name = "search_sources",
+                description = "在学习者的资料库中按关键词检索原文摘录。" +
+                    "回答需要依据学习者自己的资料时调用，引用时标注 [资料名]。",
+                properties = JSONObject().apply {
+                    put("query", stringProp("检索关键词或问题"))
+                    put(
+                        "limit",
+                        JSONObject().apply {
+                            put("type", "integer")
+                            put("minimum", 1)
+                            put("maximum", 8)
+                            put("description", "最多返回几段摘录，默认 4")
+                        },
+                    )
+                },
+                required = listOf("query"),
+            ),
+        )
+        put(
+            tool(
+                name = "list_sources",
+                description = "列出资料库中所有资料的标题与字数。不知道资料库里" +
+                    "有什么时先调用这个，再用 search_sources 检索。",
+                properties = JSONObject(),
+                required = emptyList(),
+            ),
+        )
+        put(
+            tool(
+                name = "get_review_queue",
+                description = "查看到期复习队列：到期闪卡与到期概念的概要。" +
+                    "安排复习、学习者问今天该复习什么时调用。",
+                properties = JSONObject(),
+                required = emptyList(),
+            ),
+        )
+        put(
+            tool(
+                name = "search_sessions",
+                description = "搜索以往学习会话的标题与消息片段，回忆之前学过" +
+                    "什么、讲到哪里。学习者提到「上次/之前讲的」时调用。",
+                properties = JSONObject().apply {
+                    put("query", stringProp("关键词"))
+                    put(
+                        "limit",
+                        JSONObject().apply {
+                            put("type", "integer")
+                            put("minimum", 1)
+                            put("maximum", 10)
+                            put("description", "最多返回几条，默认 5")
+                        },
+                    )
+                },
+                required = listOf("query"),
+            ),
+        )
+        if (includeWebSearch) {
+            put(
+                tool(
+                    name = "web_search",
+                    description = "联网搜索实时信息（新闻、最新数据、时效性事实）。" +
+                        "只在答案依赖最新信息或你不确定时调用；引用结果时" +
+                        "标注编号并在末尾列参考链接。",
+                    properties = JSONObject().apply {
+                        put("query", stringProp("搜索查询词"))
+                    },
+                    required = listOf("query"),
+                ),
+            )
+        }
+        if (includeFetchUrl) {
+            put(
+                tool(
+                    name = "fetch_url",
+                    description = "抓取一个网页并返回可读正文。学习者给出链接、" +
+                        "或搜索结果需要读全文时调用；引用时标注来源链接。",
+                    properties = JSONObject().apply {
+                        put("url", stringProp("完整的 http/https 链接"))
+                    },
+                    required = listOf("url"),
+                ),
+            )
+        }
+        if (includeRunJs) {
+            put(
+                tool(
+                    name = "run_js",
+                    description = "在设备沙箱中执行 JavaScript（无网络、无文件），" +
+                        "返回 console.log 输出与表达式结果。数学计算、数值验证、" +
+                        "算法/代码逻辑核对时调用，不要心算硬撑。用 console.log " +
+                        "打印中间量；最后表达式的值会作为结果返回。" +
+                        "不支持顶层 return/await，异步用 (async () => {...})()。",
+                    properties = JSONObject().apply {
+                        put("code", stringProp("要执行的 JS 代码"))
+                    },
+                    required = listOf("code"),
+                ),
+            )
+        }
     }.toString()
+
+    /** One-line human summary of tool arguments for the timeline UI. */
+    fun argsSummary(call: ToolCallData): String {
+        val args = parseArgs(call.argumentsJson) ?: return ""
+        val keys = listOf(
+            "query", "url", "concept", "title", "question", "code",
+        )
+        for (key in keys) {
+            val value = args.optString(key).trim()
+            if (value.isNotEmpty()) {
+                return value.replace(Regex("\\s+"), " ").take(80)
+            }
+        }
+        return ""
+    }
 
     /**
      * Synthesizes the equivalent ```plenara-* block text from a tool
@@ -242,8 +436,9 @@ object LearningTools {
             "已执行「${label(call.name)}」，内容已呈现给学习者。" +
                 "请继续讲解，不要重复输出相同内容。"
         } else {
-            "「${label(call.name)}」执行失败：参数不完整或格式有误。" +
-                "请改用文字继续，或修正参数后重试一次。"
+            "「${label(call.name)}」执行失败：参数不完整或格式有误" +
+                "（必填字段缺失或类型不对）。请检查参数后修正并重试一次；" +
+                "若仍失败，改用文字继续，不要反复重试。"
         }
 
     // ---- Block synthesis (shapes mirror BlockParser / MemoryParser) ----
