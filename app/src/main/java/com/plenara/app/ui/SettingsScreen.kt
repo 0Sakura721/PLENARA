@@ -48,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,11 +64,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.plenara.app.PlenaraViewModel
+import com.plenara.app.agent.CustomToolDef
+import com.plenara.app.agent.CustomTools
 import com.plenara.app.agent.DeepSeek
 import com.plenara.app.agent.Growth
 import com.plenara.app.agent.SystemPrompt
 import com.plenara.app.data.modelList
 import com.plenara.app.data.TutorProfile
+import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 private val accentPresets = listOf(
     "极光蓝" to 0xFF2AABEEL,
@@ -104,8 +109,17 @@ private data class SettingsSearchEntry(
 private val settingsSearchIndex = listOf(
     SettingsSearchEntry("模型配置", SettingsCategory.MODEL, "模型 配置 密钥 api key 服务商 端点 提供商"),
     SettingsSearchEntry("深度求索 DeepSeek", SettingsCategory.MODEL, "deepseek 深度求索 思考 余额 智能路由 用量"),
-    SettingsSearchEntry("Agent 工具", SettingsCategory.MODEL, "agent 工具 轮次 抓取 js 执行 复核 toolcall"),
+    SettingsSearchEntry("Agent 工具", SettingsCategory.MODEL, "agent 工具 轮次 抓取 js 执行 复核 toolcall 子代理 委派 提问"),
     SettingsSearchEntry("联网搜索", SettingsCategory.MODEL, "联网 搜索 tavily 搜索密钥"),
+    SettingsSearchEntry("向量检索模型", SettingsCategory.MODEL, "向量 embedding 嵌入 资料检索 语义"),
+    SettingsSearchEntry("生图", SettingsCategory.MODEL, "生图 图片生成 画图 image"),
+    SettingsSearchEntry("子代理", SettingsCategory.MODEL, "子代理 委派 delegate 分工 并行"),
+    SettingsSearchEntry("结构化提问", SettingsCategory.MODEL, "提问 结构化 ask 选项 澄清"),
+    SettingsSearchEntry("自定义 HTTP 工具", SettingsCategory.MODEL, "自定义 工具 http api 接口 请求 内网 导入导出工具"),
+    SettingsSearchEntry("自动长期记忆", SettingsCategory.LEARN, "自动 长期记忆 记忆 提取"),
+    SettingsSearchEntry("导入 OCR", SettingsCategory.LEARN, "ocr 识别 图片 pdf 导入 文字识别"),
+    SettingsSearchEntry("每日复习提醒", SettingsCategory.DATA, "提醒 每日 复习 通知 时间"),
+    SettingsSearchEntry("资料向量化", SettingsCategory.DATA, "资料 向量化 向量 索引 embedding"),
     SettingsSearchEntry("导师人格", SettingsCategory.LEARN, "导师 人格 提示词 回复 语言 长度 系统提示词"),
     SettingsSearchEntry("多导师圆桌", SettingsCategory.LEARN, "圆桌 多导师 讨论 圈数"),
     SettingsSearchEntry("快捷指令", SettingsCategory.LEARN, "快捷指令 快捷 指令"),
@@ -124,6 +138,12 @@ fun SettingsScreen(
     viewModel: PlenaraViewModel,
     modifier: Modifier = Modifier,
     onOpenSources: () -> Unit = {},
+    /**
+     * Called after the daily-reminder prefs change so the caller can
+     * (re)schedule or cancel the reminder; prefs are already saved.
+     */
+    onDailyReminderChanged: (enabled: Boolean, hour: Int, minute: Int) -> Unit =
+        { _, _, _ -> },
 ) {
     val prefs by viewModel.prefs.collectAsState()
     val growth by viewModel.growth.collectAsState()
@@ -184,6 +204,92 @@ fun SettingsScreen(
         )
     }
     var searchKeyInput by remember { mutableStateOf("") }
+
+    // v0.10.0：向量 / 生图模型名（全局偏好，输入即保存）
+    var embeddingModelInput by remember { mutableStateOf(prefs.embeddingModel) }
+    var imageModelInput by remember { mutableStateOf(prefs.imageModel) }
+    val settingsScope = rememberCoroutineScope()
+
+    // v0.10.0：自定义 HTTP 工具
+    val customTools = remember(prefs.customToolsJson) {
+        CustomTools.parse(prefs.customToolsJson)
+    }
+    fun saveCustomTools(list: List<CustomToolDef>) {
+        viewModel.updatePrefs {
+            it.copy(customToolsJson = CustomTools.toJson(list))
+        }
+    }
+    var showToolEditor by remember { mutableStateOf(false) }
+    var editingToolId by remember { mutableStateOf<String?>(null) }
+    var toolNameInput by remember { mutableStateOf("") }
+    var toolDescInput by remember { mutableStateOf("") }
+    var toolParamsInput by remember { mutableStateOf("") }
+    var toolUrlInput by remember { mutableStateOf("") }
+    var toolMethodInput by remember { mutableStateOf("GET") }
+    var toolHeadersInput by remember { mutableStateOf("{}") }
+    var toolBodyInput by remember { mutableStateOf("") }
+    var toolEnabledInput by remember { mutableStateOf(true) }
+    var toolEditorError by remember { mutableStateOf("") }
+    var deleteToolTarget by remember { mutableStateOf<CustomToolDef?>(null) }
+    var showIntranetConfirm by remember { mutableStateOf(false) }
+    var toolsMessage by remember { mutableStateOf("") }
+    // 工具测试对话框
+    var testToolTarget by remember { mutableStateOf<CustomToolDef?>(null) }
+    var testArgsInput by remember { mutableStateOf("{}") }
+    var testRunning by remember { mutableStateOf(false) }
+    var testResult by remember { mutableStateOf("") }
+    var pendingToolsExport by remember { mutableStateOf("") }
+
+    val exportToolsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri: Uri? ->
+        if (uri != null && pendingToolsExport.isNotEmpty()) {
+            try {
+                context.contentResolver.openOutputStream(uri)?.use { output ->
+                    output.write(pendingToolsExport.toByteArray(Charsets.UTF_8))
+                }
+                toolsMessage = "自定义工具已导出。"
+            } catch (e: Exception) {
+                toolsMessage = "导出失败，请换个位置再试。"
+            }
+        }
+    }
+
+    val importToolsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                val text = context.contentResolver.openInputStream(uri)
+                    ?.bufferedReader()?.use { it.readText() }
+                val imported = text?.let { CustomTools.parse(it) }.orEmpty()
+                if (imported.isEmpty()) {
+                    toolsMessage = "没有读到可导入的工具，请确认文件是导出的工具 JSON。"
+                } else {
+                    val existingIds = customTools.map { it.id }.toMutableSet()
+                    val merged = customTools + imported.map { def ->
+                        if (def.id in existingIds) {
+                            def.copy(id = CustomTools.newId()).also {
+                                existingIds.add(it.id)
+                            }
+                        } else {
+                            existingIds.add(def.id)
+                            def
+                        }
+                    }
+                    saveCustomTools(merged)
+                    toolsMessage = "已导入 ${imported.size} 个工具。" +
+                        if (prefs.customToolsEnabled) {
+                            ""
+                        } else {
+                            "总开关还没开启，开启后模型才能调用。"
+                        }
+                }
+            } catch (e: Exception) {
+                toolsMessage = "导入失败，请确认文件可读且是工具 JSON。"
+            }
+        }
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
@@ -260,7 +366,7 @@ fun SettingsScreen(
             }"
         }
         SettingsCategory.DATA -> "资料库 · 导出 / 导入 / 清空"
-        SettingsCategory.ABOUT -> "PLENARA 0.9.0 · 新手引导"
+        SettingsCategory.ABOUT -> "PLENARA 0.10.0 · 新手引导"
     }
 
     @Composable
@@ -1149,6 +1255,24 @@ fun SettingsScreen(
                     viewModel.updatePrefs { it.copy(keepScreenOn = checked) }
                 },
             )
+            SwitchRow(
+                label = "自动长期记忆",
+                description = "对话后自动把你的目标、偏好与易错点沉淀为" +
+                    "长期记忆，下次讲解时带上；关闭则只在你明确要求时记录",
+                checked = prefs.autoLongMemory,
+                onCheckedChange = { checked ->
+                    viewModel.updatePrefs { it.copy(autoLongMemory = checked) }
+                },
+            )
+            SwitchRow(
+                label = "图片 / PDF 导入 OCR",
+                description = "导入图片或扫描版 PDF 资料时，先识别文字" +
+                    "再入库，方便检索与引用；识别在本机进行",
+                checked = prefs.ocrOnImport,
+                onCheckedChange = { checked ->
+                    viewModel.updatePrefs { it.copy(ocrOnImport = checked) }
+                },
+            )
         }
 
         }
@@ -1469,6 +1593,281 @@ fun SettingsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp),
             )
+            Spacer(Modifier.height(8.dp))
+            SwitchRow(
+                label = "子代理委派",
+                description = "复杂任务时，模型可把子问题委派给子代理并行" +
+                    "处理再汇总；会增加调用次数与耗时",
+                checked = prefs.delegateEnabled,
+                onCheckedChange = { checked ->
+                    viewModel.updatePrefs { it.copy(delegateEnabled = checked) }
+                },
+            )
+            SwitchRow(
+                label = "结构化提问",
+                description = "信息不足时，模型可弹出带选项的问题请你" +
+                    "选择，而不是自己猜测",
+                checked = prefs.askUserEnabled,
+                onCheckedChange = { checked ->
+                    viewModel.updatePrefs { it.copy(askUserEnabled = checked) }
+                },
+            )
+        }
+
+        }
+        // 9.6 向量与生图（v0.10.0）
+        if (cat == SettingsCategory.MODEL) {
+        SettingsSection(
+            title = "向量与生图",
+            glyph = "向",
+            collapsible = true,
+            initiallyExpanded = true,
+            motionLevel = prefs.motionLevel,
+        ) {
+            OutlinedTextField(
+                value = embeddingModelInput,
+                onValueChange = { text ->
+                    embeddingModelInput = text
+                    viewModel.updatePrefs { it.copy(embeddingModel = text.trim()) }
+                },
+                label = { Text("向量（Embedding）模型名") },
+                placeholder = { Text("例如：text-embedding-3-small") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                "用于资料的向量（语义）检索：填了之后，提问时能按意思" +
+                    "找到相关段落，而不只是匹配关键词。未填则只用关键词" +
+                    "检索。模型名按你的服务商文档填写。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            Spacer(Modifier.height(8.dp))
+            SwitchRow(
+                label = "允许模型生图",
+                description = "讲解需要配图时，模型可调用生图模型生成图片",
+                checked = prefs.imageGenEnabled,
+                onCheckedChange = { checked ->
+                    viewModel.updatePrefs { it.copy(imageGenEnabled = checked) }
+                },
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = imageModelInput,
+                onValueChange = { text ->
+                    imageModelInput = text
+                    viewModel.updatePrefs { it.copy(imageModel = text.trim()) }
+                },
+                label = { Text("生图模型名") },
+                placeholder = { Text("按服务商文档填写") },
+                singleLine = true,
+                enabled = prefs.imageGenEnabled,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                "生图会产生额外费用；未填模型名时即使开启开关也不会生图。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+
+        }
+        // 9.7 自定义 HTTP 工具（v0.10.0）
+        if (cat == SettingsCategory.MODEL) {
+        SettingsSection(
+            title = "自定义 HTTP 工具",
+            glyph = "订",
+            collapsible = true,
+            initiallyExpanded = true,
+            motionLevel = prefs.motionLevel,
+        ) {
+            Text(
+                "把任意 HTTP 接口变成模型可调用的工具：地址、请求头与" +
+                    "请求体里可用 {{参数名}} 占位，模型调用时自动填入。" +
+                    "只在你开启总开关、且工具本身启用时，模型才能调用。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            SwitchRow(
+                label = "启用自定义工具",
+                description = "关闭时模型看不到也调用不了下面这些工具",
+                checked = prefs.customToolsEnabled,
+                onCheckedChange = { checked ->
+                    viewModel.updatePrefs {
+                        it.copy(customToolsEnabled = checked)
+                    }
+                },
+            )
+            SwitchRow(
+                label = "允许访问内网地址",
+                description = "默认拦截本机与内网地址；只有工具接口在家里" +
+                    "或局域网设备上时才需要开启",
+                checked = prefs.allowIntranetTools,
+                onCheckedChange = { checked ->
+                    if (checked) {
+                        showIntranetConfirm = true
+                    } else {
+                        viewModel.updatePrefs {
+                            it.copy(allowIntranetTools = false)
+                        }
+                    }
+                },
+            )
+            Spacer(Modifier.height(8.dp))
+            if (customTools.isEmpty()) {
+                Text(
+                    "还没有自定义工具。点下方「添加工具」，填一个接口" +
+                        "地址就能让模型调用它。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+            customTools.forEach { tool ->
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconChip(
+                            glyph = tool.name.trim().firstOrNull()
+                                ?.toString() ?: "具",
+                            color = avatarColorFor(tool.name.ifBlank { tool.id }),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                tool.name.ifBlank { "未命名工具" },
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                "${tool.method} ${tool.url}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                                maxLines = 2,
+                            )
+                        }
+                        Switch(
+                            checked = tool.enabled,
+                            onCheckedChange = { checked ->
+                                saveCustomTools(
+                                    customTools.map {
+                                        if (it.id == tool.id) {
+                                            it.copy(enabled = checked)
+                                        } else {
+                                            it
+                                        }
+                                    },
+                                )
+                            },
+                        )
+                    }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(
+                            onClick = {
+                                testToolTarget = tool
+                                testArgsInput =
+                                    CustomTools.sampleArgs(tool).toString(2)
+                                testResult = ""
+                                testRunning = false
+                            },
+                        ) { Text("测试") }
+                        TextButton(
+                            onClick = {
+                                editingToolId = tool.id
+                                toolNameInput = tool.name
+                                toolDescInput = tool.description
+                                toolParamsInput = tool.parametersJson
+                                toolUrlInput = tool.url
+                                toolMethodInput = tool.method
+                                toolHeadersInput = tool.headersJson
+                                toolBodyInput = tool.bodyTemplate
+                                toolEnabledInput = tool.enabled
+                                toolEditorError = ""
+                                showToolEditor = true
+                            },
+                        ) { Text("编辑") }
+                        TextButton(
+                            onClick = { deleteToolTarget = tool },
+                        ) { Text("删除") }
+                    }
+                    HairlineDivider(indent = 40.dp)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    editingToolId = null
+                    toolNameInput = ""
+                    toolDescInput = ""
+                    toolParamsInput = "{\n  \"type\": \"object\",\n" +
+                        "  \"properties\": {\n    \"query\": {\n" +
+                        "      \"type\": \"string\",\n" +
+                        "      \"description\": \"参数说明\"\n    }\n  },\n" +
+                        "  \"required\": [\"query\"]\n}"
+                    toolUrlInput = ""
+                    toolMethodInput = "GET"
+                    toolHeadersInput = "{}"
+                    toolBodyInput = ""
+                    toolEnabledInput = true
+                    toolEditorError = ""
+                    showToolEditor = true
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("添加工具") }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        pendingToolsExport = CustomTools.toJson(
+                            customTools,
+                            includeHeaderValues = false,
+                        )
+                        exportToolsLauncher.launch(
+                            "plenara-custom-tools.json",
+                        )
+                    },
+                    enabled = customTools.isNotEmpty(),
+                    modifier = Modifier.weight(1f),
+                ) { Text("导出（不含请求头值）") }
+                OutlinedButton(
+                    onClick = {
+                        importToolsLauncher.launch(
+                            arrayOf("application/json", "text/plain", "*/*"),
+                        )
+                    },
+                    modifier = Modifier.weight(1f),
+                ) { Text("导入工具") }
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    pendingToolsExport = CustomTools.toJson(
+                        customTools,
+                        includeHeaderValues = true,
+                    )
+                    exportToolsLauncher.launch(
+                        "plenara-custom-tools-with-headers.json",
+                    )
+                },
+                enabled = customTools.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("导出（含请求头值，可能含密钥，谨慎分享）") }
+            if (toolsMessage.isNotEmpty()) {
+                Text(
+                    toolsMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
         }
 
         }
@@ -1510,6 +1909,143 @@ fun SettingsScreen(
                     onClick = onOpenSources,
                 )
             }
+        }
+        // 10.5 每日复习提醒 + 资料向量化状态（v0.10.0）
+        if (cat == SettingsCategory.DATA) {
+        SettingsSection(
+            title = "每日复习提醒",
+            glyph = "醒",
+            collapsible = true,
+            initiallyExpanded = true,
+            motionLevel = prefs.motionLevel,
+        ) {
+            SwitchRow(
+                label = "每日复习提醒",
+                description = "每天到点提醒你回来复习到期闪卡与错题",
+                checked = prefs.dailyReminderEnabled,
+                onCheckedChange = { checked ->
+                    viewModel.updatePrefs {
+                        it.copy(dailyReminderEnabled = checked)
+                    }
+                    onDailyReminderChanged(
+                        checked,
+                        prefs.dailyReminderHour,
+                        prefs.dailyReminderMinute,
+                    )
+                },
+            )
+            Spacer(Modifier.height(8.dp))
+            ValueLabel(
+                "提醒时间",
+                "每天 " + prefs.dailyReminderHour.toString()
+                    .padStart(2, '0') + ":" +
+                    prefs.dailyReminderMinute.toString().padStart(2, '0'),
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("时", style = MaterialTheme.typography.bodyMedium)
+                OutlinedButton(
+                    onClick = {
+                        val hour = (prefs.dailyReminderHour + 23) % 24
+                        viewModel.updatePrefs {
+                            it.copy(dailyReminderHour = hour)
+                        }
+                        onDailyReminderChanged(
+                            prefs.dailyReminderEnabled,
+                            hour,
+                            prefs.dailyReminderMinute,
+                        )
+                    },
+                    enabled = prefs.dailyReminderEnabled,
+                ) { Text("−") }
+                Text(
+                    prefs.dailyReminderHour.toString().padStart(2, '0'),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                OutlinedButton(
+                    onClick = {
+                        val hour = (prefs.dailyReminderHour + 1) % 24
+                        viewModel.updatePrefs {
+                            it.copy(dailyReminderHour = hour)
+                        }
+                        onDailyReminderChanged(
+                            prefs.dailyReminderEnabled,
+                            hour,
+                            prefs.dailyReminderMinute,
+                        )
+                    },
+                    enabled = prefs.dailyReminderEnabled,
+                ) { Text("＋") }
+                Spacer(Modifier.width(8.dp))
+                Text("分", style = MaterialTheme.typography.bodyMedium)
+                OutlinedButton(
+                    onClick = {
+                        val minute = (prefs.dailyReminderMinute + 55) % 60
+                        viewModel.updatePrefs {
+                            it.copy(dailyReminderMinute = minute)
+                        }
+                        onDailyReminderChanged(
+                            prefs.dailyReminderEnabled,
+                            prefs.dailyReminderHour,
+                            minute,
+                        )
+                    },
+                    enabled = prefs.dailyReminderEnabled,
+                ) { Text("−") }
+                Text(
+                    prefs.dailyReminderMinute.toString().padStart(2, '0'),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                OutlinedButton(
+                    onClick = {
+                        val minute = (prefs.dailyReminderMinute + 5) % 60
+                        viewModel.updatePrefs {
+                            it.copy(dailyReminderMinute = minute)
+                        }
+                        onDailyReminderChanged(
+                            prefs.dailyReminderEnabled,
+                            prefs.dailyReminderHour,
+                            minute,
+                        )
+                    },
+                    enabled = prefs.dailyReminderEnabled,
+                ) { Text("＋") }
+            }
+            Text(
+                "分钟以 5 分钟为步进。提醒在后台到点发出，" +
+                    "可能需要在系统设置里允许 PLENARA 发送通知。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+        SettingsSection(
+            title = "资料向量化",
+            glyph = "量",
+            collapsible = true,
+            initiallyExpanded = true,
+            motionLevel = prefs.motionLevel,
+        ) {
+            Text(
+                if (prefs.embeddingModel.isBlank()) {
+                    "尚未填写向量（Embedding）模型名，资料检索目前只用" +
+                        "关键词匹配。在「模型与 Agent → 向量与生图」里" +
+                        "填好模型名后，资料会建立向量索引，提问时可按" +
+                        "语义找到相关段落。"
+                } else {
+                    "向量模型：${prefs.embeddingModel}。资料的向量索引" +
+                        "状态（已索引份数 / 待处理份数）将在此显示；" +
+                        "新增或修改资料后会自动补建索引。"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
         }
         // 11. 数据
         if (cat == SettingsCategory.DATA) {
@@ -1562,7 +2098,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(top = 4.dp),
             )
             Text(
-                "版本 0.9.0",
+                "版本 0.10.0",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 8.dp),
             )
@@ -1799,6 +2335,299 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { editQuickIndex = null }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showToolEditor) {
+        AlertDialog(
+            onDismissRequest = { showToolEditor = false },
+            title = {
+                Text(if (editingToolId == null) "添加自定义工具" else "编辑自定义工具")
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                ) {
+                    OutlinedTextField(
+                        value = toolNameInput,
+                        onValueChange = { toolNameInput = it },
+                        label = { Text("工具名称") },
+                        placeholder = { Text("例如：查天气") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = toolDescInput,
+                        onValueChange = { toolDescInput = it },
+                        label = { Text("工具描述（给模型看）") },
+                        placeholder = { Text("说明这个工具能做什么、什么时候用") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = toolParamsInput,
+                        onValueChange = { toolParamsInput = it },
+                        label = { Text("参数 Schema（JSON）") },
+                        placeholder = { Text("{\"type\":\"object\",\"properties\":{}}") },
+                        minLines = 4,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        "OpenAI function 的 parameters 形状；留空表示无参数。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text("请求方法", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(8.dp))
+                    OptionChips(
+                        options = listOf("GET" to "GET", "POST" to "POST"),
+                        selected = toolMethodInput,
+                        onSelect = { toolMethodInput = it },
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = toolUrlInput,
+                        onValueChange = { toolUrlInput = it },
+                        label = { Text("请求地址 URL") },
+                        placeholder = {
+                            Text("https://api.example.com/search?q={{query}}")
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = toolHeadersInput,
+                        onValueChange = { toolHeadersInput = it },
+                        label = { Text("请求头（JSON 对象）") },
+                        placeholder = {
+                            Text("{\"Authorization\": \"Bearer 你的密钥\"}")
+                        },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        "请求头里若填了密钥，导出时请选「不含请求头值」。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = toolBodyInput,
+                        onValueChange = { toolBodyInput = it },
+                        label = { Text("请求体模板（POST 时发送）") },
+                        placeholder = { Text("{\"query\": \"{{query}}\"}") },
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        "地址、请求头值与请求体里可用 {{参数名}} 占位，" +
+                            "调用时替换为模型传入的参数。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    SwitchRow(
+                        label = "启用该工具",
+                        description = "启用且总开关开启时，模型才能调用",
+                        checked = toolEnabledInput,
+                        onCheckedChange = { toolEnabledInput = it },
+                    )
+                    if (toolEditorError.isNotEmpty()) {
+                        Text(
+                            toolEditorError,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val name = toolNameInput.trim()
+                        val url = toolUrlInput.trim()
+                        val params = toolParamsInput.trim()
+                        val headers = toolHeadersInput.trim()
+                        toolEditorError = when {
+                            name.isEmpty() -> "请填写工具名称。"
+                            url.isEmpty() -> "请填写请求地址。"
+                            !url.startsWith("http://", ignoreCase = true) &&
+                                !url.startsWith("https://", ignoreCase = true) ->
+                                "请求地址需以 http:// 或 https:// 开头。"
+                            params.isNotEmpty() &&
+                                runCatching { JSONObject(params) }.isFailure ->
+                                "参数 Schema 不是合法的 JSON 对象。"
+                            headers.isNotEmpty() &&
+                                runCatching { JSONObject(headers) }.isFailure ->
+                                "请求头不是合法的 JSON 对象。"
+                            else -> ""
+                        }
+                        if (toolEditorError.isEmpty()) {
+                            val def = CustomToolDef(
+                                id = editingToolId ?: CustomTools.newId(),
+                                name = name,
+                                description = toolDescInput.trim(),
+                                parametersJson = params,
+                                url = url,
+                                method = toolMethodInput,
+                                headersJson = headers.ifEmpty { "{}" },
+                                bodyTemplate = toolBodyInput,
+                                enabled = toolEnabledInput,
+                            )
+                            saveCustomTools(
+                                if (editingToolId == null) {
+                                    customTools + def
+                                } else {
+                                    customTools.map {
+                                        if (it.id == def.id) def else it
+                                    }
+                                },
+                            )
+                            showToolEditor = false
+                        }
+                    },
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showToolEditor = false }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+
+    deleteToolTarget?.let { tool ->
+        AlertDialog(
+            onDismissRequest = { deleteToolTarget = null },
+            title = { Text("删除工具？") },
+            text = { Text("确定要删除自定义工具「${tool.name}」吗？") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        saveCustomTools(
+                            customTools.filter { it.id != tool.id },
+                        )
+                        deleteToolTarget = null
+                    },
+                ) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteToolTarget = null }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+
+    if (showIntranetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showIntranetConfirm = false },
+            title = { Text("允许访问内网地址？") },
+            text = {
+                Text(
+                    "开启后，自定义工具可以访问本机与局域网地址" +
+                        "（如 192.168.x.x、localhost）。模型调用工具时" +
+                        "传入的参数可能被用来探测内网服务。" +
+                        "只有你的工具接口确实在内网设备上时才开启。",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.updatePrefs {
+                            it.copy(allowIntranetTools = true)
+                        }
+                        showIntranetConfirm = false
+                    },
+                ) { Text("仍然开启") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showIntranetConfirm = false }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+
+    testToolTarget?.let { tool ->
+        AlertDialog(
+            onDismissRequest = { testToolTarget = null },
+            title = { Text("测试工具：${tool.name}") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        "${tool.method} ${tool.url}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = testArgsInput,
+                        onValueChange = { testArgsInput = it },
+                        label = { Text("测试参数（JSON）") },
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        "已按参数 Schema 预填示例值，可改成真实参数再测。" +
+                            if (prefs.allowIntranetTools) {
+                                "当前允许访问内网地址。"
+                            } else {
+                                "当前会拦截本机与内网地址。"
+                            },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    if (testResult.isNotEmpty()) {
+                        Spacer(Modifier.height(12.dp))
+                        Text("结果", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            testResult,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val args = runCatching {
+                            JSONObject(testArgsInput.trim().ifEmpty { "{}" })
+                        }.getOrNull()
+                        if (args == null) {
+                            testResult = "测试参数不是合法的 JSON 对象。"
+                        } else {
+                            testRunning = true
+                            testResult = "正在请求…"
+                            settingsScope.launch {
+                                testResult = CustomTools.execute(
+                                    def = tool,
+                                    args = args,
+                                    allowIntranet = prefs.allowIntranetTools,
+                                )
+                                testRunning = false
+                            }
+                        }
+                    },
+                    enabled = !testRunning,
+                ) { Text(if (testRunning) "请求中…" else "发送测试请求") }
+            },
+            dismissButton = {
+                TextButton(onClick = { testToolTarget = null }) {
+                    Text("关闭")
+                }
             },
         )
     }

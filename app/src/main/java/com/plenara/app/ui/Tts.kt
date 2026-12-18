@@ -2,6 +2,7 @@ package com.plenara.app.ui
 
 import android.content.Context
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
@@ -23,6 +24,20 @@ class TtsSpeaker(context: Context) {
     @Volatile
     private var pendingText: String? = null
 
+    /**
+     * Invoked when speech starts/stops (queue drained). May be called off
+     * the main thread; write to snapshot state or post to main as needed.
+     * Used by the voice-chat screen to know when to listen again.
+     */
+    @Volatile
+    var onSpeakingChanged: ((Boolean) -> Unit)? = null
+
+    @Volatile
+    private var activeUtterances = 0
+
+    @Volatile
+    private var utteranceCounter = 0
+
     private var tts: TextToSpeech? = TextToSpeech(context.applicationContext) { status ->
         if (status == TextToSpeech.SUCCESS) {
             val engine = tts
@@ -33,6 +48,16 @@ class TtsSpeaker(context: Context) {
                 ) {
                     engine.setLanguage(Locale.CHINESE)
                 }
+                engine.setOnUtteranceProgressListener(
+                    object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) = Unit
+
+                        override fun onDone(utteranceId: String?) = utteranceFinished()
+
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) = utteranceFinished()
+                    },
+                )
                 ready = true
                 pendingText?.let { text ->
                     pendingText = null
@@ -54,20 +79,66 @@ class TtsSpeaker(context: Context) {
         }
     }
 
+    /**
+     * Queues [text] after anything already speaking instead of flushing.
+     * Voice chat feeds one finished sentence at a time while the reply is
+     * still streaming. Before the engine is ready only the latest queued
+     * sentence is kept (same pending slot as [speak]).
+     */
+    fun speakQueued(text: String) {
+        val clean = plainTextForSpeech(text)
+        if (clean.isBlank()) return
+        val engine = tts ?: return
+        if (ready) {
+            synchronized(this) {
+                activeUtterances++
+                if (activeUtterances == 1) onSpeakingChanged?.invoke(true)
+            }
+            engine.speak(
+                clean,
+                TextToSpeech.QUEUE_ADD,
+                null,
+                "$UTTERANCE_ID-${++utteranceCounter}",
+            )
+        } else {
+            pendingText = clean
+        }
+    }
+
     fun stop() {
         pendingText = null
+        val wasSpeaking = synchronized(this) {
+            val active = activeUtterances > 0
+            activeUtterances = 0
+            active
+        }
         tts?.stop()
+        if (wasSpeaking) onSpeakingChanged?.invoke(false)
+    }
+
+    private fun utteranceFinished() {
+        val drained = synchronized(this) {
+            if (activeUtterances > 0) activeUtterances--
+            activeUtterances == 0
+        }
+        if (drained) onSpeakingChanged?.invoke(false)
     }
 
     fun shutdown() {
         pendingText = null
         ready = false
+        synchronized(this) { activeUtterances = 0 }
+        onSpeakingChanged = null
         tts?.stop()
         tts?.shutdown()
         tts = null
     }
 
     private fun speakNow(engine: TextToSpeech, text: String) {
+        synchronized(this) {
+            activeUtterances = 1
+        }
+        onSpeakingChanged?.invoke(true)
         engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, UTTERANCE_ID)
     }
 

@@ -1,6 +1,7 @@
 package com.plenara.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,12 +23,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -36,14 +46,19 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
+import androidx.compose.ui.unit.sp
 
 /**
  * PLENARA's own lightweight Markdown renderer (no external dependency).
  *
  * Supports headings, bold/italic/strikethrough, inline code, links,
  * ordered/unordered lists, blockquotes, horizontal rules, tables,
- * code fences, and $...$ / $$...$$ formulas (styled as italic monospace).
+ * code fences (```plenara-diagram renders a native diagram), and
+ * $...$ / $$...$$ formulas typeset natively by [FormulaText] (inline
+ * formulas are embedded as inline content so they flow with the text).
  * Unmatched markers render literally. Text color inherits
  * [LocalContentColor] so it works inside chat bubbles in both themes.
  */
@@ -79,7 +94,7 @@ private sealed interface MdBlock {
     @Immutable
     data class Table(val header: List<String>, val rows: List<List<String>>) : MdBlock
     @Immutable
-    data class CodeFence(val code: String) : MdBlock
+    data class CodeFence(val code: String, val language: String = "") : MdBlock
     @Immutable
     data class Formula(val text: String) : MdBlock
     @Immutable
@@ -133,6 +148,7 @@ private fun parseBlocks(text: String): List<MdBlock> {
             trimmed.isEmpty() -> i++
 
             trimmed.startsWith("```") -> {
+                val language = trimmed.removePrefix("```").trim().lowercase()
                 val body = StringBuilder()
                 i++
                 while (i < lines.size && !lines[i].trim().startsWith("```")) {
@@ -140,7 +156,7 @@ private fun parseBlocks(text: String): List<MdBlock> {
                     i++
                 }
                 if (i < lines.size) i++ // closing fence
-                blocks += MdBlock.CodeFence(body.toString().trimEnd('\n'))
+                blocks += MdBlock.CodeFence(body.toString().trimEnd('\n'), language)
             }
 
             trimmed.startsWith("$$") -> {
@@ -273,7 +289,13 @@ internal class BoundedParseCache<T>(private val maxEntries: Int) {
 
 private const val MAX_CACHED_TEXT_CHARS = 64 * 1024
 private val blockCache = BoundedParseCache<List<MdBlock>>(128)
-private val inlineCache = BoundedParseCache<AnnotatedString>(256)
+private val inlineCache = BoundedParseCache<InlineBuilt>(256)
+
+/** Inline parse result: styled text plus inline-formula payloads by id. */
+private class InlineBuilt(
+    val annotated: AnnotatedString,
+    val formulas: Map<String, String>,
+)
 
 /**
  * Last index <= [limit] that ends a complete block: the start of the line
@@ -376,7 +398,7 @@ private fun buildInlineCached(
     text: String,
     codeBackground: Color,
     linkColor: Color,
-): AnnotatedString {
+): InlineBuilt {
     // Colors are part of the key (extra) and verified exactly on hit.
     val extra = codeBackground.value to linkColor.value
     inlineCache.get(text, extra)?.let { return it }
@@ -392,14 +414,20 @@ private fun buildInlineCached(
 private const val URL_TAG = "URL"
 private val linkRegex = Regex("""\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)""")
 
-private fun buildInline(text: String, codeBackground: Color, linkColor: Color): AnnotatedString =
-    buildAnnotatedString { appendInline(text, codeBackground, linkColor, depth = 0) }
+private fun buildInline(text: String, codeBackground: Color, linkColor: Color): InlineBuilt {
+    val formulas = mutableMapOf<String, String>()
+    val annotated = buildAnnotatedString {
+        appendInline(text, codeBackground, linkColor, depth = 0, formulas)
+    }
+    return InlineBuilt(annotated, formulas)
+}
 
 private fun AnnotatedString.Builder.appendInline(
     text: String,
     codeBackground: Color,
     linkColor: Color,
     depth: Int,
+    formulas: MutableMap<String, String>,
 ) {
     if (depth > 8) {
         append(text)
@@ -435,7 +463,7 @@ private fun AnnotatedString.Builder.appendInline(
                 val end = text.indexOf(marker, i + 2)
                 if (end > i + 2) {
                     withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                        appendInline(text.substring(i + 2, end), codeBackground, linkColor, depth + 1)
+                        appendInline(text.substring(i + 2, end), codeBackground, linkColor, depth + 1, formulas)
                     }
                     i = end + 2
                 } else {
@@ -448,7 +476,7 @@ private fun AnnotatedString.Builder.appendInline(
                 val end = text.indexOf("~~", i + 2)
                 if (end > i + 2) {
                     withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
-                        appendInline(text.substring(i + 2, end), codeBackground, linkColor, depth + 1)
+                        appendInline(text.substring(i + 2, end), codeBackground, linkColor, depth + 1, formulas)
                     }
                     i = end + 2
                 } else {
@@ -478,7 +506,7 @@ private fun AnnotatedString.Builder.appendInline(
                     withStyle(
                         SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
                     ) {
-                        appendInline(match.groupValues[1], codeBackground, linkColor, depth + 1)
+                        appendInline(match.groupValues[1], codeBackground, linkColor, depth + 1, formulas)
                     }
                     pop()
                     i = match.range.last + 1
@@ -498,13 +526,11 @@ private fun AnnotatedString.Builder.appendInline(
                     !inner.first().isWhitespace() && !inner.last().isWhitespace() &&
                     !inner.contains('\n')
                 ) {
-                    withStyle(
-                        SpanStyle(
-                            fontFamily = FontFamily.Monospace,
-                            fontStyle = FontStyle.Italic,
-                            background = codeBackground,
-                        ),
-                    ) { append(inner) }
+                    // Typeset natively as inline content (see InlineText);
+                    // the alternate text keeps copy/accessibility sensible.
+                    val id = "fx${formulas.size}"
+                    formulas[id] = inner
+                    appendInlineContent(id, inner)
                     i = end + marker.length
                 } else {
                     append(c)
@@ -544,7 +570,7 @@ private fun AnnotatedString.Builder.appendInline(
                 val end = if (intraword) -1 else text.indexOf(c, i + 1)
                 if (end > i + 1 && !text[end - 1].isWhitespace()) {
                     withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                        appendInline(text.substring(i + 1, end), codeBackground, linkColor, depth + 1)
+                        appendInline(text.substring(i + 1, end), codeBackground, linkColor, depth + 1, formulas)
                     }
                     i = end + 1
                 } else {
@@ -569,9 +595,10 @@ private fun AnnotatedString.Builder.appendInline(
 private fun InlineText(text: String, style: TextStyle, modifier: Modifier = Modifier) {
     val codeBackground = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
     val linkColor = MaterialTheme.colorScheme.primary
-    val annotated = remember(text, codeBackground, linkColor) {
+    val built = remember(text, codeBackground, linkColor) {
         buildInlineCached(text, codeBackground, linkColor)
     }
+    val annotated = built.annotated
     val contentColor = LocalContentColor.current
     val effectiveStyle = remember(style, contentColor) {
         if (style.color == Color.Unspecified) style.copy(color = contentColor) else style
@@ -579,21 +606,73 @@ private fun InlineText(text: String, style: TextStyle, modifier: Modifier = Modi
     val hasLinks = remember(annotated) {
         annotated.getStringAnnotations(URL_TAG, 0, annotated.length).isNotEmpty()
     }
-    if (hasLinks) {
-        val uriHandler = LocalUriHandler.current
-        ClickableText(
-            text = annotated,
-            style = effectiveStyle,
-            modifier = modifier,
-            onClick = { offset ->
+    if (built.formulas.isEmpty()) {
+        if (hasLinks) {
+            val uriHandler = LocalUriHandler.current
+            ClickableText(
+                text = annotated,
+                style = effectiveStyle,
+                modifier = modifier,
+                onClick = { offset ->
+                    annotated.getStringAnnotations(URL_TAG, offset, offset)
+                        .firstOrNull()
+                        ?.let { annotation ->
+                            runCatching { uriHandler.openUri(annotation.item) }
+                        }
+                },
+            )
+        } else {
+            Text(text = annotated, style = effectiveStyle, modifier = modifier)
+        }
+        return
+    }
+    // Inline formulas: typeset via inline content placeholders sized from
+    // the formula tree estimate. ClickableText has no inlineContent, so
+    // links (when present) are resolved from tap position + text layout.
+    val formulaFontSize: TextUnit =
+        if (effectiveStyle.fontSize.isSpecified) effectiveStyle.fontSize else 16.sp
+    val inlineContent = remember(built.formulas, formulaFontSize, effectiveStyle.color) {
+        built.formulas.mapValues { (_, latex) ->
+            val (widthEm, heightEm) = estimateFormulaSizeEm(latex)
+            InlineTextContent(
+                Placeholder(
+                    width = (widthEm * formulaFontSize.value).sp,
+                    height = (heightEm * formulaFontSize.value).sp,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
+                ),
+            ) {
+                FormulaText(
+                    latex = latex,
+                    displayMode = false,
+                    color = effectiveStyle.color,
+                    fontSize = formulaFontSize,
+                )
+            }
+        }
+    }
+    var layout by remember(annotated) { mutableStateOf<TextLayoutResult?>(null) }
+    val uriHandler = LocalUriHandler.current
+    val tapModifier = if (hasLinks) {
+        Modifier.pointerInput(annotated) {
+            detectTapGestures { position ->
+                val offset = layout?.getOffsetForPosition(position) ?: return@detectTapGestures
                 annotated.getStringAnnotations(URL_TAG, offset, offset)
                     .firstOrNull()
-                    ?.let { annotation -> runCatching { uriHandler.openUri(annotation.item) } }
-            },
-        )
+                    ?.let { annotation ->
+                        runCatching { uriHandler.openUri(annotation.item) }
+                    }
+            }
+        }
     } else {
-        Text(text = annotated, style = effectiveStyle, modifier = modifier)
+        Modifier
     }
+    Text(
+        text = annotated,
+        style = effectiveStyle,
+        modifier = modifier.then(tapModifier),
+        inlineContent = inlineContent,
+        onTextLayout = { layout = it },
+    )
 }
 
 @Composable
@@ -659,7 +738,9 @@ private fun RenderBlock(block: MdBlock, baseStyle: TextStyle) {
 
         is MdBlock.Table -> TableBlock(block)
 
-        is MdBlock.CodeFence -> Box(
+        is MdBlock.CodeFence -> if (block.language == "plenara-diagram") {
+            DiagramView(source = block.code)
+        } else Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 2.dp)
@@ -684,12 +765,10 @@ private fun RenderBlock(block: MdBlock, baseStyle: TextStyle) {
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
-            Text(
-                text = block.text,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontFamily = FontFamily.Monospace,
-                    fontStyle = FontStyle.Italic,
-                ),
+            FormulaText(
+                latex = block.text,
+                displayMode = true,
+                fontSize = 18.sp,
             )
         }
     }

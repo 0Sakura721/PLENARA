@@ -1,5 +1,6 @@
 package com.plenara.app.ui
 
+import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -30,6 +31,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -55,9 +57,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.plenara.app.PlenaraViewModel
+import com.plenara.app.agent.FileIngest
 import com.plenara.app.data.SourceEntity
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
-import java.io.InputStreamReader
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -66,14 +69,44 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val SOURCE_CHAR_LIMIT = 200_000
+private const val SOURCE_IMPORT_MAX_BYTES = 32 * 1024 * 1024
+
+/** Picker types: PDF / Office / EPUB / CSV / JSON / Markdown / text / images.
+ *  octet-stream is included because many file managers label .md/.epub
+ *  that way; the extension check after picking rejects anything else. */
+private val SOURCE_IMPORT_MIME_TYPES = arrayOf(
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/epub+zip",
+    "text/csv",
+    "application/json",
+    "text/markdown",
+    "text/x-markdown",
+    "text/*",
+    "image/*",
+    "application/octet-stream",
+)
 
 /**
  * 资料库：用户导入/粘贴的学习资料。勾选的资料会在学习会话中被引用
  * （勾选状态由会话侧管理，这里只负责资料本身的增删与查看）。
  * Medium/Expanded 宽度为双栏（左列表 + 右详情），Compact 为单列列表 + 弹窗详情。
+ *
+ * 文档类文件（Word/PowerPoint/Excel/EPUB/CSV/JSON/Markdown/文本）在此
+ * 经 [FileIngest] 提取文本后调 [PlenaraViewModel.addSource]；PDF 与图片
+ * 需要渲染/OCR，交给 [onImportPdf] / [onImportImage] 回调（由调用方接
+ * ViewModel 的 importPdfSource(uri) / importImageSource(uri)，进度与
+ * 结果经 ViewModel 的 notice/error 提示）。回调为空时给出暂未开启提示。
  */
 @Composable
-fun SourcesScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
+fun SourcesScreen(
+    viewModel: PlenaraViewModel,
+    modifier: Modifier = Modifier,
+    onImportPdf: ((Uri) -> Unit)? = null,
+    onImportImage: ((Uri) -> Unit)? = null,
+) {
     val sources by viewModel.sources.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -96,31 +129,16 @@ fun SourcesScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val displayName = querySourceDisplayName(context, uri)
-                    val stream = context.contentResolver.openInputStream(uri)
-                        ?: error("无法打开所选文件")
-                    val text = stream.use { readTextLimited(it, SOURCE_CHAR_LIMIT) }
-                    displayName to text
+                    importPickedFile(context, uri, onImportPdf, onImportImage)
                 }
             }
             importing = false
-            result.onSuccess { (displayName, text) ->
-                if (text.isBlank()) {
-                    importMessage = "文件内容为空，未导入。"
-                } else {
-                    val title = displayName
-                        ?.substringBeforeLast('.')
-                        ?.takeIf { it.isNotBlank() }
-                        ?: text.lineSequence().firstOrNull { it.isNotBlank() }
-                            ?.trim()?.take(40)
-                        ?: "未命名资料"
-                    viewModel.addSource(title, text, "文件")
-                    importMessage = if (text.length >= SOURCE_CHAR_LIMIT) {
-                        "已导入「$title」，内容较长，仅保留前 ${SOURCE_CHAR_LIMIT / 10000} 万字。"
-                    } else {
-                        "已导入「$title」。"
-                    }
+            result.onSuccess { outcome ->
+                outcome.delegate?.invoke()
+                if (outcome.title != null && outcome.text != null) {
+                    viewModel.addSource(outcome.title, outcome.text, "文件")
                 }
+                importMessage = outcome.message
             }.onFailure {
                 importMessage = "导入失败：${it.message ?: "无法读取该文件"}"
             }
@@ -155,7 +173,7 @@ fun SourcesScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                     SourcesActions(
                         importing = importing,
                         onPaste = { showPasteDialog = true },
-                        onImport = { fileLauncher.launch(arrayOf("text/*")) },
+                        onImport = { fileLauncher.launch(SOURCE_IMPORT_MIME_TYPES) },
                     )
                     importMessage?.let { message ->
                         Text(
@@ -258,7 +276,7 @@ fun SourcesScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                 SourcesActions(
                     importing = importing,
                     onPaste = { showPasteDialog = true },
-                    onImport = { fileLauncher.launch(arrayOf("text/*")) },
+                    onImport = { fileLauncher.launch(SOURCE_IMPORT_MIME_TYPES) },
                 )
             }
             importMessage?.let { message ->
@@ -396,8 +414,9 @@ private fun SourcesHeader(compact: Boolean) {
         )
         if (!compact) {
             Text(
-                "把课本、讲义、笔记放进来。勾选的资料会在学习会话中被引用，" +
-                    "PLENARA 会结合资料内容讲解、出题和答疑。",
+                "把课本、讲义、笔记放进来，支持 PDF、Word、PowerPoint、Excel、" +
+                    "EPUB、CSV、JSON、Markdown、文本和图片。勾选的资料会在学习会话中" +
+                    "被引用，PLENARA 会结合资料内容讲解、出题和答疑。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp),
@@ -412,19 +431,31 @@ private fun SourcesActions(
     onPaste: () -> Unit,
     onImport: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Button(
-            onClick = onPaste,
-            modifier = Modifier.weight(1f),
-        ) { Text("粘贴文本") }
-        OutlinedButton(
-            onClick = onImport,
-            enabled = !importing,
-            modifier = Modifier.weight(1f),
-        ) { Text(if (importing) "导入中…" else "导入文件") }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = onPaste,
+                modifier = Modifier.weight(1f),
+            ) { Text("粘贴文本") }
+            OutlinedButton(
+                onClick = onImport,
+                enabled = !importing,
+                modifier = Modifier.weight(1f),
+            ) { Text(if (importing) "导入中…" else "导入文件") }
+        }
+        if (importing) {
+            Spacer(Modifier.height(8.dp))
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            Text(
+                "正在读取并提取文本…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
     }
 }
 
@@ -674,7 +705,8 @@ private fun SourcesEmptyState() {
             fontWeight = FontWeight.Bold,
         )
         Text(
-            "粘贴一段文本，或导入一个文本文件，\n学习时就能让 PLENARA 结合你的资料来讲解。",
+            "粘贴一段文本，或导入 PDF、Word、Excel、EPUB、图片等文件，\n" +
+                "学习时就能让 PLENARA 结合你的资料来讲解。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 6.dp),
@@ -686,7 +718,7 @@ private fun sourceSnippet(content: String): String {
     return content.replace(Regex("\\s+"), " ").trim().take(120)
 }
 
-private fun querySourceDisplayName(context: android.content.Context, uri: Uri): String? {
+private fun querySourceDisplayName(context: Context, uri: Uri): String? {
     return runCatching {
         context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
             val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
@@ -695,17 +727,98 @@ private fun querySourceDisplayName(context: android.content.Context, uri: Uri): 
     }.getOrNull()
 }
 
-private fun readTextLimited(stream: InputStream, limit: Int): String {
-    val reader = InputStreamReader(stream, Charsets.UTF_8)
-    val builder = StringBuilder()
-    val buffer = CharArray(8192)
-    while (builder.length < limit) {
-        val read = reader.read(buffer)
-        if (read <= 0) break
-        val take = minOf(read, limit - builder.length)
-        builder.append(buffer, 0, take)
+/** Outcome of picking one file: a message to show, plus either extracted
+ *  text to save via addSource or a [delegate] (PDF/image) to invoke. */
+private class ImportOutcome(
+    val message: String,
+    val title: String? = null,
+    val text: String? = null,
+    val delegate: (() -> Unit)? = null,
+)
+
+private const val UNSUPPORTED_IMPORT_MESSAGE =
+    "暂不支持这种文件。支持 PDF、Word、PowerPoint、Excel、EPUB、CSV、JSON、Markdown、文本和图片。"
+
+/** Reads and classifies a picked file. Blocking; call on the IO dispatcher. */
+private fun importPickedFile(
+    context: Context,
+    uri: Uri,
+    onImportPdf: ((Uri) -> Unit)?,
+    onImportImage: ((Uri) -> Unit)?,
+): ImportOutcome {
+    val displayName = querySourceDisplayName(context, uri)?.takeIf { it.isNotBlank() }
+        ?: "未命名文件"
+    val mimeType = context.contentResolver.getType(uri).orEmpty().lowercase()
+    if (!FileIngest.isSupported(displayName)) {
+        if (FileIngest.isPdf(displayName) || mimeType == "application/pdf") {
+            return if (onImportPdf != null) {
+                ImportOutcome(
+                    message = "正在导入 PDF，完成后会出现在资料库中。",
+                    delegate = { onImportPdf(uri) },
+                )
+            } else {
+                ImportOutcome("PDF 导入暂未开启，请先把内容粘贴进来。")
+            }
+        }
+        if (isImageFile(displayName, mimeType)) {
+            return if (onImportImage != null) {
+                ImportOutcome(
+                    message = "正在识别图片，完成后会出现在资料库中。",
+                    delegate = { onImportImage(uri) },
+                )
+            } else {
+                ImportOutcome("图片导入暂未开启，请先把内容粘贴进来。")
+            }
+        }
+        if (!mimeType.startsWith("text/") && mimeType != "application/json") {
+            return ImportOutcome(UNSUPPORTED_IMPORT_MESSAGE)
+        }
     }
-    return builder.toString()
+    val stream = context.contentResolver.openInputStream(uri)
+        ?: error("无法打开所选文件")
+    val bytes = stream.use { readBytesLimited(it, SOURCE_IMPORT_MAX_BYTES) }
+        ?: return ImportOutcome("文件过大（超过 32 MB），未导入。")
+    // Unknown extension but a text type: extract as plain text.
+    val ingestName = if (FileIngest.isSupported(displayName)) {
+        displayName
+    } else {
+        "$displayName.txt"
+    }
+    val result = FileIngest.extractText(ingestName, bytes)
+    result.error?.let { return ImportOutcome(it) }
+    val title = result.title.takeIf { it.isNotBlank() && it != "未命名资料" }
+        ?: result.text.lineSequence().firstOrNull { it.isNotBlank() }
+            ?.trim()?.take(40)
+        ?: "未命名资料"
+    val truncated = result.text.length > SOURCE_CHAR_LIMIT
+    return ImportOutcome(
+        message = if (truncated) {
+            "已导入「$title」，内容较长，仅保留前 ${SOURCE_CHAR_LIMIT / 10000} 万字。"
+        } else {
+            "已导入「$title」。"
+        },
+        title = title,
+        text = result.text.take(SOURCE_CHAR_LIMIT),
+    )
+}
+
+private fun isImageFile(fileName: String, mimeType: String): Boolean {
+    if (mimeType.startsWith("image/")) return true
+    val ext = fileName.substringAfterLast('.', "").lowercase()
+    return ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif")
+}
+
+/** Reads at most [limit] bytes; null when the stream is larger. */
+private fun readBytesLimited(stream: InputStream, limit: Int): ByteArray? {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(16 * 1024)
+    while (true) {
+        val read = stream.read(buffer)
+        if (read <= 0) break
+        if (out.size() + read > limit) return null
+        out.write(buffer, 0, read)
+    }
+    return out.toByteArray()
 }
 
 private fun sourceCharCountText(count: Int): String {

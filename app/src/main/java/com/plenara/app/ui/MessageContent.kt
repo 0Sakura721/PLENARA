@@ -1,11 +1,15 @@
 package com.plenara.app.ui
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.graphics.BitmapFactory
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,7 +23,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
@@ -40,11 +48,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -65,7 +78,11 @@ import com.plenara.app.data.QuizAttemptEntity
 import java.io.ByteArrayInputStream
 import java.io.File
 import org.json.JSONArray
+import org.json.JSONObject
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Immutable
 private sealed interface Segment {
@@ -87,6 +104,15 @@ private sealed interface Segment {
     data class Audio(val body: String) : Segment
     @Immutable
     data class Tasks(val body: String) : Segment
+    @Immutable
+    data class Diagram(val body: String) : Segment
+    @Immutable
+    data class GeneratedFile(val body: String) : Segment
+    @Immutable
+    data class GeneratedImage(val body: String) : Segment
+    /** plenara-ask is rendered by the ask UI elsewhere; skipped here. */
+    @Immutable
+    data class Ask(val body: String) : Segment
 }
 
 // ---------------------------------------------------------------------------
@@ -147,6 +173,10 @@ private fun parseSegments(raw: String): List<Segment> {
                 "plenara-deck" -> Segment.Deck(content)
                 "plenara-audio" -> Segment.Audio(content)
                 "plenara-tasks" -> Segment.Tasks(content)
+                "plenara-diagram" -> Segment.Diagram(content)
+                "plenara-file" -> Segment.GeneratedFile(content)
+                "plenara-image" -> Segment.GeneratedImage(content)
+                "plenara-ask" -> Segment.Ask(content)
                 else -> Segment.Code(language, content)
             }
         } else {
@@ -179,6 +209,17 @@ fun MessageContent(
     planChecked: Set<Int> = emptySet(),
     onQuizAnswer: (quiz: QuizData, selected: Int, correct: Boolean) -> Unit = { _, _, _ -> },
     onPlanToggle: (index: Int, checked: Boolean) -> Unit = { _, _ -> },
+    /**
+     * plenara-file actions: action is "share" or "save" (preview is
+     * built in). Null = built-in fallbacks (text share sheet / copy into
+     * filesDir/plenara-library). Wire this to really save into the
+     * source library (SourceEntity) or share via FileProvider.
+     */
+    onFileAction: ((action: String, name: String, path: String, kind: String) -> Unit)? = null,
+    /**
+     * plenara-image "存资料库". Null = copy into filesDir/plenara-library.
+     */
+    onSaveImageToLibrary: ((path: String, prompt: String) -> Unit)? = null,
 ) {
     val segments = remember(raw) { parseSegmentsCached(raw) }
     Column(
@@ -287,6 +328,26 @@ fun MessageContent(
                         CodeBlock(language = "plenara-tasks", code = segment.body)
                     }
                 }
+
+                is Segment.Diagram -> DiagramView(
+                    source = segment.body,
+                    modifier = Modifier.padding(vertical = 2.dp),
+                )
+
+                is Segment.GeneratedFile -> GeneratedFileCard(
+                    body = segment.body,
+                    onFileAction = onFileAction,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+
+                is Segment.GeneratedImage -> GeneratedImageCard(
+                    body = segment.body,
+                    onSaveImageToLibrary = onSaveImageToLibrary,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+
+                // plenara-ask is handled by the ask UI, not the bubble.
+                is Segment.Ask -> Unit
             }
         }
     }
@@ -710,5 +771,480 @@ private fun wrapWidgetHtml(html: String): String {
     } else {
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\">$csp$viewport$baseStyle</head>" +
             "<body>$html</body></html>"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// v0.10.0 generated file / image cards (plenara-file / plenara-image)
+// ---------------------------------------------------------------------------
+
+private data class GeneratedFileInfo(
+    val name: String,
+    val path: String,
+    val sizeBytes: Long,
+    val kind: String,
+)
+
+private fun parseGeneratedFile(body: String): GeneratedFileInfo? = runCatching {
+    val obj = JSONObject(body.trim())
+    val path = obj.optString("path").trim()
+    if (path.isEmpty()) return@runCatching null
+    val name = obj.optString("name").trim().ifBlank { File(path).name }
+    val size = obj.optLong("size", 0L).takeIf { it > 0 }
+        ?: File(path).takeIf { it.exists() }?.length() ?: 0L
+    val kind = obj.optString("kind").trim().lowercase().ifBlank {
+        name.substringAfterLast('.', "").lowercase()
+    }
+    GeneratedFileInfo(name, path, size, kind)
+}.getOrNull()
+
+private fun formatFileSize(bytes: Long): String = when {
+    bytes <= 0L -> "大小未知"
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> "%.1f KB".format(bytes / 1024.0)
+    bytes < 1024 * 1024 * 1024 -> "%.1f MB".format(bytes / (1024.0 * 1024))
+    else -> "%.2f GB".format(bytes / (1024.0 * 1024 * 1024))
+}
+
+private fun fileKindIcon(kind: String): PIconKind = when (kind) {
+    "image", "png", "jpg", "jpeg", "webp", "gif" -> PIconKind.Spark
+    "code", "kt", "java", "py", "js", "ts", "html", "css", "json" -> PIconKind.Code
+    "doc", "pdf", "md", "txt", "docx", "pptx", "xlsx" -> PIconKind.Book
+    "data", "csv", "db", "sqlite" -> PIconKind.Database
+    else -> PIconKind.Data
+}
+
+private fun fileKindLabel(kind: String): String = when (kind) {
+    "image" -> "图片"
+    "doc" -> "文档"
+    "code" -> "代码"
+    "data" -> "数据"
+    "audio" -> "音频"
+    "video" -> "视频"
+    "" -> "文件"
+    else -> kind.uppercase()
+}
+
+private val previewTextKinds = setOf(
+    "txt", "md", "markdown", "json", "csv", "kt", "java", "py", "js", "ts",
+    "html", "css", "xml", "yaml", "yml", "toml", "log", "sh", "c", "cpp",
+    "h", "rs", "go", "doc", "code", "data",
+)
+
+private val previewImageKinds = setOf(
+    "image", "png", "jpg", "jpeg", "webp", "gif", "bmp",
+)
+
+/**
+ * Fallback "save to library" when no callback is wired: copies the file
+ * into filesDir/plenara-library. Returns true on success. The real source
+ * library lives in the database, so the parent should pass onFileAction /
+ * onSaveImageToLibrary to register it properly.
+ */
+private fun copyToLocalLibrary(context: Context, path: String, name: String): Boolean =
+    runCatching {
+        val source = File(path)
+        if (!source.exists() || !source.isFile) return@runCatching false
+        val dir = File(context.filesDir, "plenara-library").apply { mkdirs() }
+        val safeName = name.replace(Regex("[^A-Za-z0-9._\\-\\u4e00-\\u9fff]"), "_")
+            .ifBlank { source.name }
+        val target = File(dir, safeName)
+        if (source.canonicalPath == target.canonicalPath) return@runCatching true
+        source.inputStream().use { input ->
+            target.outputStream().use { output -> input.copyTo(output) }
+        }
+        target.exists() && target.length() > 0
+    }.getOrDefault(false)
+
+/** Downsampled bitmap decode off the main thread; null while loading/bad. */
+@Composable
+private fun rememberMessageBitmap(path: String, maxDim: Int): ImageBitmap? {
+    val state = produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = path,
+        key2 = maxDim,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(path, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    return@runCatching null
+                }
+                var sample = 1
+                var width = bounds.outWidth
+                var height = bounds.outHeight
+                while (width > maxDim || height > maxDim) {
+                    sample *= 2
+                    width /= 2
+                    height /= 2
+                }
+                val options = BitmapFactory.Options().apply { inSampleSize = sample }
+                BitmapFactory.decodeFile(path, options)?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    return state.value
+}
+
+@Composable
+private fun GeneratedFileCard(
+    body: String,
+    onFileAction: ((action: String, name: String, path: String, kind: String) -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val info = remember(body) { parseGeneratedFile(body) }
+    if (info == null) {
+        CodeBlock(language = "plenara-file", code = body)
+        return
+    }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var previewOpen by remember(body) { mutableStateOf(false) }
+    var saved by remember(body) { mutableStateOf(false) }
+    var saveFailed by remember(body) { mutableStateOf(false) }
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(PDim.radiusM),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+        border = BorderStroke(
+            PDim.hairline,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(PDim.cardPad),
+            verticalArrangement = Arrangement.spacedBy(PDim.gapS),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PIcon(
+                        kind = fileKindIcon(info.kind),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        size = 22.dp,
+                    )
+                }
+                Spacer(Modifier.width(PDim.gapM))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = info.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 2,
+                    )
+                    Text(
+                        text = "${fileKindLabel(info.kind)} · ${formatFileSize(info.sizeBytes)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(PDim.gapS)) {
+                TextButton(onClick = { previewOpen = true }) { Text("预览") }
+                TextButton(onClick = {
+                    if (onFileAction != null) {
+                        onFileAction("share", info.name, info.path, info.kind)
+                    } else {
+                        // No FileProvider wired here: share name + path as
+                        // text rather than a file:// uri (which throws).
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, info.name)
+                            putExtra(Intent.EXTRA_TEXT, "${info.name}\n${info.path}")
+                        }
+                        runCatching {
+                            context.startActivity(
+                                Intent.createChooser(intent, "分享文件"),
+                            )
+                        }
+                    }
+                }) { Text("分享") }
+                TextButton(
+                    onClick = {
+                        if (saved) return@TextButton
+                        if (onFileAction != null) {
+                            onFileAction("save", info.name, info.path, info.kind)
+                            saved = true
+                        } else {
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) {
+                                    copyToLocalLibrary(context, info.path, info.name)
+                                }
+                                saved = ok
+                                saveFailed = !ok
+                            }
+                        }
+                    },
+                ) {
+                    Text(
+                        when {
+                            saved -> "已存资料库"
+                            saveFailed -> "保存失败，重试"
+                            else -> "存资料库"
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    if (previewOpen) {
+        Dialog(
+            onDismissRequest = { previewOpen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .safeDrawingPadding()
+                        .padding(PDim.pageH),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = info.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                        )
+                        TextButton(onClick = { previewOpen = false }) { Text("关闭") }
+                    }
+                    Spacer(Modifier.height(PDim.gapS))
+                    when {
+                        info.kind in previewImageKinds -> {
+                            val bitmap = rememberMessageBitmap(info.path, maxDim = 1600)
+                            if (bitmap != null) {
+                                Image(
+                                    bitmap = bitmap,
+                                    contentDescription = info.name,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f),
+                                    contentScale = ContentScale.Fit,
+                                )
+                            } else {
+                                Text(
+                                    "图片加载中或文件不可读。",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        info.kind in previewTextKinds -> {
+                            val textState = produceState<String?>(
+                                initialValue = null,
+                                key1 = info.path,
+                            ) {
+                                value = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        File(info.path).bufferedReader().use { reader ->
+                                            val buffer = CharArray(12_000)
+                                            val read = reader.read(buffer)
+                                            if (read <= 0) {
+                                                "（空文件）"
+                                            } else {
+                                                String(buffer, 0, read) +
+                                                    if (read == buffer.size) {
+                                                        "\n\n…（仅预览前 12000 字）"
+                                                    } else {
+                                                        ""
+                                                    }
+                                            }
+                                        }
+                                    }.getOrElse { "文件不可读：${it.message ?: "未知错误"}" }
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(PDim.radiusS))
+                                    .background(
+                                        MaterialTheme.colorScheme.onSurface
+                                            .copy(alpha = 0.05f),
+                                    )
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(12.dp),
+                            ) {
+                                SelectionContainer {
+                                    Text(
+                                        text = textState.value ?: "加载中…",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                }
+                            }
+                        }
+                        else -> Text(
+                            text = "这种文件暂不支持应用内预览。\n" +
+                                "类型：${fileKindLabel(info.kind)} · " +
+                                "${formatFileSize(info.sizeBytes)}\n路径：${info.path}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GeneratedImageCard(
+    body: String,
+    onSaveImageToLibrary: ((path: String, prompt: String) -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val parsed = remember(body) {
+        runCatching {
+            val obj = JSONObject(body.trim())
+            val path = obj.optString("path").trim()
+            if (path.isEmpty()) null else path to obj.optString("prompt").trim()
+        }.getOrNull()
+    }
+    if (parsed == null) {
+        CodeBlock(language = "plenara-image", code = body)
+        return
+    }
+    val (path, prompt) = parsed
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var fullscreen by remember(body) { mutableStateOf(false) }
+    var saved by remember(body) { mutableStateOf(false) }
+    var saveFailed by remember(body) { mutableStateOf(false) }
+    val bitmap = rememberMessageBitmap(path, maxDim = 1024)
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(PDim.radiusM),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+        border = BorderStroke(
+            PDim.hairline,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(PDim.cardPad),
+            verticalArrangement = Arrangement.spacedBy(PDim.gapS),
+        ) {
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = prompt.ifBlank { "生成的图片" },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .clip(RoundedCornerShape(PDim.radiusS))
+                        .clickable { fullscreen = true },
+                    contentScale = ContentScale.FillWidth,
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(4f / 3f)
+                        .clip(RoundedCornerShape(PDim.radiusS))
+                        .background(
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "图片加载中或文件不可读",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (prompt.isNotBlank()) {
+                Text(
+                    text = prompt,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(PDim.gapS)) {
+                TextButton(
+                    onClick = { fullscreen = true },
+                    enabled = bitmap != null,
+                ) { Text("查看大图") }
+                TextButton(
+                    onClick = {
+                        if (saved) return@TextButton
+                        if (onSaveImageToLibrary != null) {
+                            onSaveImageToLibrary(path, prompt)
+                            saved = true
+                        } else {
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) {
+                                    copyToLocalLibrary(
+                                        context,
+                                        path,
+                                        File(path).name,
+                                    )
+                                }
+                                saved = ok
+                                saveFailed = !ok
+                            }
+                        }
+                    },
+                ) {
+                    Text(
+                        when {
+                            saved -> "已存资料库"
+                            saveFailed -> "保存失败，重试"
+                            else -> "存资料库"
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    if (fullscreen && bitmap != null) {
+        Dialog(
+            onDismissRequest = { fullscreen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .safeDrawingPadding()
+                        .padding(PDim.pageH),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = prompt.ifBlank { "图片" },
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                        )
+                        TextButton(onClick = { fullscreen = false }) { Text("关闭") }
+                    }
+                    Image(
+                        bitmap = bitmap,
+                        contentDescription = prompt.ifBlank { "生成的图片" },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentScale = ContentScale.Fit,
+                    )
+                }
+            }
+        }
     }
 }

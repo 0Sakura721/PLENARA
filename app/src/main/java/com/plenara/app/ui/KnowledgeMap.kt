@@ -137,6 +137,7 @@ fun KnowledgeMapSection(
             }
             selected?.let { concept ->
                 ConceptDetailCard(
+                    viewModel = viewModel,
                     concept = concept,
                     knownNames = concepts.map { it.name }.toSet(),
                     onSelectRelation = { selectedName = it },
@@ -303,6 +304,7 @@ private fun LegendDot(color: Color, label: String) {
 
 @Composable
 private fun ConceptDetailCard(
+    viewModel: PlenaraViewModel,
     concept: ConceptEntity,
     knownNames: Set<String>,
     onSelectRelation: (String) -> Unit,
@@ -414,6 +416,39 @@ private fun ConceptDetailCard(
                         }
                     }
                 }
+            }
+            val evidence by viewModel.evidenceFlow(concept.name)
+                .collectAsState(initial = emptyList())
+            if (evidence.isNotEmpty()) {
+                Text(
+                    "掌握证据链",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                evidence.take(5).forEach { item ->
+                    Text(
+                        "· ${item.evidence}（置信度 " +
+                            "${(item.confidence * 100).toInt()}%，掌握度 " +
+                            "${(item.masteryAfter * 100).toInt()}%）",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+            val daysSince = if (concept.lastReviewedAt > 0) {
+                ((now - concept.lastReviewedAt) / 86_400_000L).toInt()
+            } else {
+                -1
+            }
+            if (daysSince >= 0) {
+                val retention = kotlin.math.exp(
+                    -daysSince / (3.0 + mastery * 21.0),
+                )
+                Text(
+                    "遗忘预估：距上次学习 $daysSince 天，预计保留 " +
+                        "${(retention * 100).toInt()}%",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             Button(onClick = onStart, modifier = Modifier.fillMaxWidth()) {
                 Text("开始学习这个概念")

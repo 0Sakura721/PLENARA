@@ -179,6 +179,8 @@ val streamingStartedAt by viewModel.streamingStartedAt.collectAsState()
 val selectedConfigId by viewModel.selectedConfigId.collectAsState()
 val queueWaiting by viewModel.queueWaiting.collectAsState()
 val streamingToolNames by viewModel.streamingToolNames.collectAsState()
+    val askRequest by viewModel.askRequest.collectAsState()
+    val agentPlan by viewModel.agentPlan.collectAsState()
 val summarizing by viewModel.summarizing.collectAsState()
 val reviewing by viewModel.reviewing.collectAsState()
 val contextSnapshot by viewModel.contextSnapshot.collectAsState()
@@ -194,6 +196,7 @@ var input by remember { mutableStateOf("")}
 var showHistory by remember { mutableStateOf(false)}
 var showControlSheet by remember { mutableStateOf(false)}
 var showAttachSheet by remember { mutableStateOf(false)}
+    var showVoiceChat by remember { mutableStateOf(false) }
 var showSetupWizard by remember { mutableStateOf(false)}
 EnsureDefaultConfig(viewModel)
 var searchQuery by remember { mutableStateOf("")}
@@ -1023,6 +1026,123 @@ color = MaterialTheme.colorScheme.primary,
                 )
             }
 
+
+            // v0.10.0: 模型任务计划进度
+            if (agentPlan.isNotEmpty()) {
+                var planExpanded by remember { mutableStateOf(false) }
+                val doneCount = agentPlan.count { it.status == "done" }
+                Column(
+                    modifier = centered.padding(horizontal = 12.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable { planExpanded = !planExpanded }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "任务计划 $doneCount/${agentPlan.size}",
+                            style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            if (planExpanded) "收起" else "展开",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Box(
+                        Modifier.fillMaxWidth().height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Box(
+                            Modifier.fillMaxWidth(
+                                if (agentPlan.isEmpty()) 0f
+                                else doneCount.toFloat() / agentPlan.size,
+                            ).height(4.dp).clip(RoundedCornerShape(2.dp))
+                                .background(MaterialTheme.colorScheme.primary),
+                        )
+                    }
+                    if (planExpanded) {
+                        Spacer(Modifier.height(8.dp))
+                        agentPlan.forEach { step ->
+                            Text(
+                                when (step.status) {
+                                    "done" -> "✓ ${step.title}"
+                                    "doing" -> "● ${step.title}"
+                                    else -> "○ ${step.title}"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (step.status == "done") {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                modifier = Modifier.padding(vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // v0.10.0: ask_user 结构化提问卡
+            askRequest?.let { request ->
+                var freeText by remember(request) { mutableStateOf("") }
+                Column(
+                    modifier = centered.padding(horizontal = 12.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .border(
+                            1.dp, MaterialTheme.colorScheme.primary,
+                            RoundedCornerShape(16.dp),
+                        )
+                        .padding(14.dp),
+                ) {
+                    Text(
+                        "导师想确认一下",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        request.question,
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    request.options.forEach { option ->
+                        Box(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(vertical = 3.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surface)
+                                .clickable { viewModel.answerAsk(option) }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                        ) {
+                            Text(option, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = freeText,
+                            onValueChange = { freeText = it },
+                            placeholder = { Text("或自己输入…") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = { viewModel.answerAsk(freeText) },
+                            enabled = freeText.isNotBlank(),
+                        ) { Text("回答") }
+                    }
+                    TextButton(onClick = { viewModel.cancelAsk() }) {
+                        Text("跳过，你看着办")
+                    }
+                }
+            }
+
             // 排队 / 工具调用 / 总结状态
             if (queueWaiting > 0 || streamingToolNames.isNotEmpty() ||
                 summarizing || reviewing
@@ -1546,6 +1666,26 @@ modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
     }
 
     // + 面板：附件与生成动作
+    if (showVoiceChat) {
+        val latestAssistant = messages.lastOrNull { it.role == "assistant" }
+            ?.content.orEmpty()
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { showVoiceChat = false },
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+            ),
+        ) {
+        VoiceChatScreen(
+            onClose = { showVoiceChat = false },
+            onSendText = { viewModel.send(it) },
+            streamingText = if (isStreaming) streamingText else latestAssistant,
+            isGenerating = isStreaming,
+            onStop = { viewModel.stopGeneration() },
+            modifier = Modifier.fillMaxSize(),
+        )
+        }
+    }
+
     if (showAttachSheet) {
         ModalBottomSheet(
             onDismissRequest = { showAttachSheet = false },
@@ -1591,6 +1731,10 @@ modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                 AttachSheetRow("说", "语音输入", "说话转成文字填入输入框") {
                     showAttachSheet = false
                     launchSpeech()
+                }
+                AttachSheetRow("聊", "语音对话", "和导师连续语音对话，可打断") {
+                    showAttachSheet = false
+                    showVoiceChat = true
                 }
                 AttachSheetRow("画", "手写画板", "写下推导过程，请导师检查") {
                     showAttachSheet = false
@@ -2345,6 +2489,38 @@ private fun MessageRow(
                             },
                             onPlanToggle = { index, checked ->
                                 viewModel.togglePlanStep(message.id, index, checked)
+                            },
+                            onFileAction = { action, name, path, _ ->
+                                if (action == "save") {
+                                    viewModel.saveGeneratedToSources(name, path)
+                                } else {
+                                    runCatching {
+                                        val file = java.io.File(path)
+                                        val uri = androidx.core.content.FileProvider
+                                            .getUriForFile(
+                                                context,
+                                                context.packageName + ".fileprovider",
+                                                file,
+                                            )
+                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "*/*"
+                                            putExtra(Intent.EXTRA_STREAM, uri)
+                                            addFlags(
+                                                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                                            )
+                                        }
+                                        context.startActivity(
+                                            Intent.createChooser(intent, "分享文件"),
+                                        )
+                                    }
+                                }
+                            },
+                            onSaveImageToLibrary = { path, prompt ->
+                                viewModel.addSource(
+                                    "生成图片",
+                                    "图片文件：$path\n\n描述：$prompt",
+                                    "笔记",
+                                )
                             },
                         )
                     }

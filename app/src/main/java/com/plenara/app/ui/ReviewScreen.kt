@@ -244,6 +244,8 @@ fun ReviewScreen(
                     3 -> SourcesScreen(
                         viewModel = viewModel,
                         modifier = Modifier.fillMaxSize(),
+                        onImportPdf = { viewModel.importPdfSource(it) },
+                        onImportImage = { viewModel.importImageSource(it) },
                     )
                     else -> LazyColumn(
                         state = reviewListState,

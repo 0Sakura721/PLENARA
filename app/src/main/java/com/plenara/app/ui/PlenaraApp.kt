@@ -65,7 +65,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import android.net.Uri
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -80,9 +82,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.plenara.app.PlenaraViewModel
 import com.plenara.app.R
 import com.plenara.app.agent.Growth
+import java.io.File
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class Tab(val label: String, val iconRes: Int) {
     HOME("今日", R.drawable.ic_home),
@@ -94,15 +99,36 @@ private enum class Tab(val label: String, val iconRes: Int) {
 /** Sources sits after the last tab for slide-direction purposes. */
 private const val SOURCES_INDEX = 4
 
+/**
+ * One external entry into the app (share sheet, process-text toolbar,
+ * home-screen widget, reminder notification), parsed by MainActivity.
+ * [id] is unique per intent so identical payloads still re-trigger.
+ */
+data class PlenaraLaunchRequest(
+    val id: Long,
+    val initialSharedText: String? = null,
+    val initialSharedImageUri: String? = null,
+    val quickAsk: Boolean = false,
+    val openTab: String? = null,
+)
+
 @Composable
-fun PlenaraApp(viewModel: PlenaraViewModel = viewModel()) {
+fun PlenaraApp(
+    viewModel: PlenaraViewModel = viewModel(),
+    launchRequest: PlenaraLaunchRequest? = null,
+    onLaunchRequestConsumed: () -> Unit = {},
+) {
     ProvideAdaptive {
-        PlenaraAppContent(viewModel)
+        PlenaraAppContent(viewModel, launchRequest, onLaunchRequestConsumed)
     }
 }
 
 @Composable
-private fun PlenaraAppContent(viewModel: PlenaraViewModel) {
+private fun PlenaraAppContent(
+    viewModel: PlenaraViewModel,
+    launchRequest: PlenaraLaunchRequest?,
+    onLaunchRequestConsumed: () -> Unit,
+) {
     val adaptive = LocalAdaptive.current
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
     var showSources by rememberSaveable { mutableStateOf(false) }
@@ -194,6 +220,53 @@ private fun PlenaraAppContent(viewModel: PlenaraViewModel) {
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
         goTo(entry)
+    }
+
+    // External entries (v0.10.0): share sheet / process-text / widget /
+    // notification. SessionScreen owns its input as local state with no
+    // prefill channel, so shared content starts a fresh session and is
+    // sent directly; a shared image is copied into filesDir/images
+    // (the same place the in-app picker puts images) and attached via
+    // the existing send(text, imagePath) path. Consumed exactly once:
+    // MainActivity clears the request so rotation cannot replay it.
+    val appContext = LocalContext.current.applicationContext
+    LaunchedEffect(launchRequest?.id) {
+        val request = launchRequest ?: return@LaunchedEffect
+        val sharedText = request.initialSharedText
+        val sharedImageUri = request.initialSharedImageUri
+        try {
+            when {
+                sharedImageUri != null -> {
+                    goTo(Tab.SESSION)
+                    val imagePath = withContext(Dispatchers.IO) {
+                        copySharedImage(appContext, sharedImageUri)
+                    }
+                    viewModel.enqueueShared(
+                        text = sharedText
+                            ?: if (imagePath != null) {
+                                "请帮我讲解这张图片里的内容。"
+                            } else {
+                                "我分享了一张图片，但读取失败了。请告诉我可以怎样把图片发给你。"
+                            },
+                        imagePath = imagePath,
+                    )
+                }
+                sharedText != null -> {
+                    goTo(Tab.SESSION)
+                    viewModel.enqueueShared(sharedText)
+                }
+                request.quickAsk -> {
+                    viewModel.newSession()
+                    goTo(Tab.SESSION)
+                }
+                request.openTab == "review" -> goTo(Tab.REVIEW)
+                request.openTab == "session" -> goTo(Tab.SESSION)
+                request.openTab == "settings" -> goTo(Tab.SETTINGS)
+                request.openTab == "home" -> goTo(Tab.HOME)
+            }
+        } finally {
+            onLaunchRequestConsumed()
+        }
     }
 
     CompositionLocalProvider(LocalMotionLevel provides prefs.motionLevel) {
@@ -363,6 +436,11 @@ private fun PlenaraAppContent(viewModel: PlenaraViewModel) {
                                     Tab.SETTINGS -> SettingsScreen(
                                         viewModel = viewModel,
                                         onOpenSources = { openSources() },
+                                        onDailyReminderChanged = { enabled, hour, minute ->
+                                            viewModel.onDailyReminderChanged(
+                                                enabled, hour, minute,
+                                            )
+                                        },
                                     )
                                 }
                             }
@@ -387,6 +465,8 @@ private fun PlenaraAppContent(viewModel: PlenaraViewModel) {
                                 SourcesScreen(
                                     viewModel = viewModel,
                                     modifier = Modifier.weight(1f).fillMaxWidth(),
+                                    onImportPdf = { viewModel.importPdfSource(it) },
+                                    onImportImage = { viewModel.importImageSource(it) },
                                 )
                             }
                         }
@@ -947,5 +1027,34 @@ private fun FloatingBottomBar(
                 }
             }
         }
+    }
+}
+
+/**
+ * Copies a shared image [uriString] into filesDir/images (same home
+ * as SessionScreen's picker copies) and returns its absolute path for
+ * viewModel.send(imagePath = ...), or null if it cannot be read. The
+ * grant behind a share intent is temporary, so the copy must happen
+ * promptly; call from an IO dispatcher.
+ */
+private fun copySharedImage(context: android.content.Context, uriString: String): String? {
+    return try {
+        val uri = Uri.parse(uriString)
+        val mime = context.contentResolver.getType(uri).orEmpty()
+        val extension = when {
+            mime.contains("png") -> "png"
+            mime.contains("webp") -> "webp"
+            mime.contains("gif") -> "gif"
+            else -> "jpg"
+        }
+        val dir = File(context.filesDir, "images").apply { mkdirs() }
+        val file = File(dir, "${System.currentTimeMillis()}_shared.$extension")
+        val copied = context.contentResolver.openInputStream(uri)?.use { input ->
+            file.outputStream().use { output -> input.copyTo(output) }
+            true
+        } ?: false
+        if (copied && file.length() > 0) file.absolutePath else null
+    } catch (e: Exception) {
+        null
     }
 }
