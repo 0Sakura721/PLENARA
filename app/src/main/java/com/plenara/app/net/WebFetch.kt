@@ -1,7 +1,7 @@
 package com.plenara.app.net
 
 import java.io.ByteArrayOutputStream
-import java.io.ConnectException
+import java.net.ConnectException
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.InetAddress
@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.invokeOnCancellation
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Dns
@@ -139,15 +140,17 @@ object WebFetcher {
      * DNS that refuses non-public addresses, so the addresses OkHttp connects
      * to are validated even if they differ from the pre-check resolution.
      */
-    private val validatingDns: Dns = Dns { hostname ->
-        if (isBlockedHostname(hostname)) {
-            throw UnknownHostException(BLOCKED_DNS_MARKER)
+    private val validatingDns: Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            if (isBlockedHostname(hostname)) {
+                throw UnknownHostException(BLOCKED_DNS_MARKER)
+            }
+            val addresses = InetAddress.getAllByName(hostname).toList()
+            if (addresses.isEmpty() || addresses.any { isBlockedAddress(it) }) {
+                throw UnknownHostException(BLOCKED_DNS_MARKER)
+            }
+            return addresses
         }
-        val addresses = InetAddress.getAllByName(hostname).toList()
-        if (addresses.isEmpty() || addresses.any { isBlockedAddress(it) }) {
-            throw UnknownHostException(BLOCKED_DNS_MARKER)
-        }
-        addresses
     }
 
     private enum class WebFetchKind { HTML, PLAIN, SNIFF, UNSUPPORTED }
