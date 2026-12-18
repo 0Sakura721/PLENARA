@@ -1,0 +1,155 @@
+name: Test
+
+on:
+  push:
+  workflow_dispatch:
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      # CJK fonts so Robolectric native-graphics screenshots render Chinese
+      # instead of tofu boxes.
+      - name: Install CJK fonts
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
+
+      # Gradle caches plus ~/.m2/repository, where Robolectric downloads its
+      # android-all runtime jars on first use. Keyed on the build files so a
+      # Robolectric/dependency bump refreshes the cache.
+      - name: Cache Gradle and Robolectric android-all
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.m2/repository
+          key: ${{ runner.os }}-gradle-robolectric-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-robolectric-
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+          # Explicit actions/cache step above owns ~/.gradle caching;
+          # avoid setup-gradle restoring/saving the same paths twice.
+          cache-disabled: true
+
+      # Every check runs even if an earlier one fails (continue-on-error);
+      # the final summary step fails the workflow if any step failed.
+      - name: Performance red-line check
+        id: perf
+        continue-on-error: true
+        run: bash scripts/perf-check.sh
+
+      - name: Quality guard check
+        id: quality
+        continue-on-error: true
+        run: bash scripts/quality-check.sh
+
+      - name: Android lint (debug)
+        id: lint
+        continue-on-error: true
+        run: gradle :app:lintDebug --stacktrace
+
+      - name: Unit tests (JUnit + Robolectric)
+        id: unit
+        continue-on-error: true
+        run: gradle :app:testDebugUnitTest --stacktrace
+
+      - name: Assemble debug APK
+        id: assemble
+        continue-on-error: true
+        run: gradle :app:assembleDebug --stacktrace
+
+      - name: Upload test and lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            app/build/reports/**
+            app/build/test-results/**
+          if-no-files-found: warn
+          retention-days: 14
+
+      # Screenshot tests write PNGs under app/build/screenshots (convention
+      # documented in README); absence is not a failure.
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: |
+            app/build/screenshots/**
+            app/build/outputs/screenshots/**
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Summarize results
+        if: always()
+        env:
+          PERF: ${{ steps.perf.outcome }}
+          QUALITY: ${{ steps.quality.outcome }}
+          LINT: ${{ steps.lint.outcome }}
+          UNIT: ${{ steps.unit.outcome }}
+          ASSEMBLE: ${{ steps.assemble.outcome }}
+        run: |
+          # Parse JUnit XML reports for test counts.
+          total=0; failures=0; errors=0; skipped=0
+          if [ -d app/build/test-results ]; then
+            counts=$(find app/build/test-results -name 'TEST-*.xml' -type f \
+              -exec grep -hoE '(tests|failures|errors|skipped)="[0-9]+"' {} + 2>/dev/null \
+              | awk -F'"' '{ split($1, a, "="); sum[a[1]] += $2 }
+                           END { printf "%d %d %d %d", sum["tests"], sum["failures"], sum["errors"], sum["skipped"] }' || true)
+            read -r total failures errors skipped <<< "$counts"
+          fi
+          passed=$((total - failures - errors - skipped))
+          pngs=$( (find app/build/screenshots app/build/outputs/screenshots \
+                     -name '*.png' -type f 2>/dev/null || true) | wc -l )
+          pngs=${pngs//[[:space:]]/}
+          {
+            echo "## Test summary"
+            echo ""
+            echo "| Step | Result |"
+            echo "| --- | --- |"
+            echo "| perf-check | $PERF |"
+            echo "| quality-check | $QUALITY |"
+            echo "| lintDebug | $LINT |"
+            echo "| testDebugUnitTest | $UNIT |"
+            echo "| assembleDebug | $ASSEMBLE |"
+            echo ""
+            echo "Unit tests: $passed passed, $failures failed, $errors errors, $skipped skipped, $total total."
+            echo ""
+            echo "Screenshots: $pngs PNG(s) in the screenshots artifact."
+          } >> "$GITHUB_STEP_SUMMARY"
+          failed=0
+          for result in "$PERF" "$QUALITY" "$LINT" "$UNIT" "$ASSEMBLE"; do
+            [ "$result" = "success" ] || failed=1
+          done
+          if [ "$failed" -ne 0 ]; then
+            echo "One or more checks failed; see step logs and the test-reports artifact."
+            exit 1
+          fi
+          echo "All checks passed."
