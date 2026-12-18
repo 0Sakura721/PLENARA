@@ -31,8 +31,9 @@ import kotlinx.coroutines.withTimeoutOrNull
  * checked via [AlarmManager.canScheduleExactAlarms]); otherwise the
  * alarm degrades to inexact [AlarmManager.setAndAllowWhileIdle] so a
  * reminder is late at worst, never silently dropped. POST_NOTIFICATIONS
- * is only declared + checked here: without the runtime grant the
- * notification is skipped silently (requesting it is a UI concern).
+ * is declared in the manifest and requested in-app by the settings UI
+ * (ui/PermissionUi.kt, v0.11.0); without the runtime grant the
+ * notification is skipped silently.
  */
 object ReminderScheduler {
 
@@ -63,6 +64,29 @@ object ReminderScheduler {
 
     private fun oneShotRequestCode(reminderId: Long): Int =
         ONE_SHOT_BASE + ((reminderId % ONE_SHOT_SPAN) + ONE_SHOT_SPAN).toInt() % ONE_SHOT_SPAN
+
+    /**
+     * 通知运行时权限是否已授予（v0.11.0）。API 33 以下无此运行时
+     * 权限，恒为 true；通知总开关见 [areNotificationsEnabled]。
+     */
+    fun hasNotificationPermission(context: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+
+    /** 系统通知总开关是否开启（权限授予后仍可能被用户关掉）。 */
+    fun areNotificationsEnabled(context: Context): Boolean =
+        NotificationManagerCompat.from(context).areNotificationsEnabled()
+
+    /**
+     * 精确闹钟是否可用（v0.11.0）：API 31 以下恒为 true；API 31+
+     * 取决于 SCHEDULE_EXACT_ALARM 授权。未授权时提醒降级为非精确
+     * 闹钟（可能延迟、不会丢失），设置页给出授权引导。
+     */
+    fun canScheduleExactAlarms(context: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            alarmManager(context).canScheduleExactAlarms()
 
     /** Schedules (or replaces) a one-shot reminder at [triggerAt] epoch ms. */
     fun schedule(context: Context, reminderId: Long, title: String, triggerAt: Long) {
@@ -170,8 +194,7 @@ object ReminderScheduler {
 
     private fun setAlarm(context: Context, triggerAt: Long, pending: PendingIntent) {
         val alarms = alarmManager(context)
-        val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
-            alarms.canScheduleExactAlarms()
+        val canExact = canScheduleExactAlarms(context)
         try {
             if (canExact) {
                 alarms.setExactAndAllowWhileIdle(
@@ -212,6 +235,16 @@ class ReminderReceiver : BroadcastReceiver() {
             val title = intent.getStringExtra(ReminderScheduler.EXTRA_TITLE)
                 ?.takeIf { it.isNotBlank() } ?: "到学习时间了"
             val id = intent.getLongExtra(ReminderScheduler.EXTRA_REMINDER_ID, 0L)
+            if (id > 0) {
+                val pending = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    runCatching {
+                        com.plenara.app.data.PlenaraDatabase.get(context)
+                            .dao().markReminderDone(id)
+                    }
+                    pending.finish()
+                }
+            }
             notify(
                 context,
                 notificationId = 200_000 + (id % 100_000).toInt(),
@@ -247,14 +280,8 @@ class ReminderReceiver : BroadcastReceiver() {
         openTab: String?,
     ) {
         // Android 13+ runtime permission: declared in the manifest,
-        // requested by the UI. Without it, stay silent rather than crash.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(
-                context, Manifest.permission.POST_NOTIFICATIONS,
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            return
-        }
+        // requested in-app from settings. Without it, stay silent.
+        if (!ReminderScheduler.hasNotificationPermission(context)) return
         ensureChannel(context)
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP

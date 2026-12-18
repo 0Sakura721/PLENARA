@@ -22,6 +22,7 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import com.plenara.app.data.KeystoreCrypto
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -33,9 +34,16 @@ import org.json.JSONObject
  *
  * [parametersJson] is a JSON Schema object (OpenAI function `parameters`
  * shape). [headersJson] is a flat JSON object of header name -> value;
- * values may contain placeholders (e.g. an API key the user pasted in —
- * treat the stored definition as sensitive, see the export option that
- * strips header values).
+ * values may contain placeholders (e.g. an API key the user pasted in).
+ *
+ * v0.11.0: header values are encrypted at rest. In the stored form
+ * (Preferences.customToolsJson) every non-empty value carries the
+ * "enc:v1:" prefix + KeystoreCrypto ciphertext; [CustomTools.parse]
+ * preserves that stored form, [CustomTools.decrypted] produces the
+ * in-memory plaintext form for editing/export, [CustomTools.execute]
+ * decrypts on IO before sending, and the default export blanks header
+ * values entirely. Legacy plaintext values are recognised by the
+ * missing prefix and migrated on read/write without data loss.
  */
 data class CustomToolDef(
     val id: String,
@@ -81,6 +89,9 @@ object CustomTools {
         Regex("""\{\{\s*([A-Za-z0-9_.\-]+)\s*\}\}""")
     private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
 
+    /** Stored-form marker for an encrypted header value (v0.11.0). */
+    private const val ENCRYPTED_HEADER_PREFIX = "enc:v1:"
+
     /** Fresh id for a newly created tool. */
     fun newId(): String =
         "ct_" + System.currentTimeMillis().toString(36) + "_" +
@@ -91,7 +102,10 @@ object CustomTools {
      * array (the stored and exported shape) or an object with a "tools"
      * array. Entries with neither a name nor a URL are dropped; missing
      * fields fall back to defaults; a missing id is derived from the
-     * position so re-saving stays stable.
+     * position so re-saving stays stable. Header values keep their
+     * stored form (possibly "enc:v1:" ciphertext); use [decrypted]
+     * for the editable plaintext form. No crypto runs here, so this
+     * stays safe to call from composition / click paths.
      */
     fun parse(json: String): List<CustomToolDef> {
         val trimmed = json.trim()
@@ -134,9 +148,13 @@ object CustomTools {
     }
 
     /**
-     * Serializes [list] as a pretty-printed JSON array. With
-     * [includeHeaderValues] false, header values are blanked (keys kept)
-     * so an exported file does not leak API keys pasted into headers.
+     * Serializes [list] as a pretty-printed JSON array, header values
+     * exactly as held in memory. With [includeHeaderValues] false,
+     * header values are blanked (keys kept, works for both plaintext
+     * and ciphertext forms) so an exported file does not leak API keys
+     * pasted into headers — this is the default export. For persisting
+     * to Preferences use [toStoredJson] (encrypts); for a readable
+     * include-values export pass a [decrypted] list.
      */
     fun toJson(
         list: List<CustomToolDef>,
@@ -166,6 +184,118 @@ object CustomTools {
             )
         }
         return array.toString(2)
+    }
+
+    /** True when any header value is still legacy plaintext (non-empty, no prefix). */
+    fun hasPlaintextHeaderValues(list: List<CustomToolDef>): Boolean =
+        list.any { def ->
+            parseHeaders(def.headersJson)?.values?.any { value ->
+                value.isNotEmpty() && !value.startsWith(ENCRYPTED_HEADER_PREFIX)
+            } == true
+        }
+
+    /**
+     * In-memory plaintext form of [list]: "enc:v1:" header values are
+     * decrypted (IO thread; KeystoreCrypto also caches), legacy
+     * plaintext passes through, and a value that fails to decrypt is
+     * kept verbatim so no data is lost (re-saving preserves it, and
+     * [execute] reports the failure instead of sending ciphertext).
+     */
+    suspend fun decrypted(list: List<CustomToolDef>): List<CustomToolDef> =
+        withContext(Dispatchers.IO) {
+            list.map { def ->
+                val plain = decryptHeadersJson(def.headersJson, keepOnFailure = true)
+                if (plain == def.headersJson) def else def.copy(headersJson = plain)
+            }
+        }
+
+    /**
+     * Stored form for Preferences: every non-empty plaintext header
+     * value is encrypted with the "enc:v1:" prefix (IO thread, never
+     * call from a click handler synchronously). Already-encrypted and
+     * empty values pass through, so re-saving is idempotent. If the
+     * Keystore is unavailable the value is kept as-is rather than
+     * losing the tool definition.
+     */
+    suspend fun toStoredJson(list: List<CustomToolDef>): String =
+        withContext(Dispatchers.IO) {
+            val stored = list.map { def ->
+                val headers = parseHeaders(def.headersJson) ?: return@map def
+                if (headers.values.none {
+                        it.isNotEmpty() && !it.startsWith(ENCRYPTED_HEADER_PREFIX)
+                    }
+                ) {
+                    return@map def
+                }
+                val obj = JSONObject()
+                headers.forEach { (name, value) ->
+                    obj.put(
+                        name,
+                        if (value.isEmpty() ||
+                            value.startsWith(ENCRYPTED_HEADER_PREFIX)
+                        ) {
+                            value
+                        } else {
+                            runCatching {
+                                ENCRYPTED_HEADER_PREFIX + KeystoreCrypto.encrypt(value)
+                            }.getOrDefault(value)
+                        },
+                    )
+                }
+                def.copy(headersJson = obj.toString())
+            }
+            toJson(stored, includeHeaderValues = true)
+        }
+
+    /**
+     * One-shot legacy migration: returns the encrypted stored JSON
+     * when [storedJson] still holds plaintext header values, or null
+     * when there is nothing to migrate. Runs on IO; callers compare
+     * the current stored value before writing back so a concurrent
+     * edit is never overwritten.
+     */
+    suspend fun migrateStoredJson(storedJson: String): String? =
+        withContext(Dispatchers.IO) {
+            val parsed = parse(storedJson)
+            if (!hasPlaintextHeaderValues(parsed)) {
+                null
+            } else {
+                toStoredJson(parsed)
+            }
+        }
+
+    /**
+     * Decrypts "enc:v1:" values in a headers JSON object. With
+     * [keepOnFailure] a failed value stays verbatim; otherwise the
+     * whole result is null. Malformed JSON returns the input so
+     * callers surface their usual format error.
+     */
+    private fun decryptHeadersJson(
+        headersJson: String,
+        keepOnFailure: Boolean,
+    ): String? {
+        // Malformed JSON passes through so callers report the format
+        // error rather than a decryption failure.
+        val headers = parseHeaders(headersJson) ?: return headersJson
+        if (headers.values.none { it.startsWith(ENCRYPTED_HEADER_PREFIX) }) {
+            return headersJson
+        }
+        val obj = JSONObject()
+        for ((name, value) in headers) {
+            if (!value.startsWith(ENCRYPTED_HEADER_PREFIX)) {
+                obj.put(name, value)
+                continue
+            }
+            val plain = KeystoreCrypto.decrypt(
+                value.removePrefix(ENCRYPTED_HEADER_PREFIX),
+            )
+            when {
+                plain != null -> obj.put(name, plain)
+                keepOnFailure -> obj.put(name, value)
+                else -> return null
+            }
+        }
+        return obj.toString()
     }
 
     /**
@@ -265,7 +395,13 @@ object CustomTools {
             ?: return "自定义工具「${def.name}」的请求地址格式不正确：$rawUrl"
         validateUrlShape(parsed, allowIntranet)?.let { return it }
 
-        val headers = parseHeaders(def.headersJson)
+        // Header values may be stored encrypted; decrypt off the
+        // caller's thread and never send ciphertext as a header.
+        val plainHeadersJson = withContext(Dispatchers.IO) {
+            decryptHeadersJson(def.headersJson, keepOnFailure = false)
+        } ?: return "自定义工具「${def.name}」的请求头解密失败，" +
+            "请在设置里重新填写请求头后再试"
+        val headers = parseHeaders(plainHeadersJson)
             ?: return "自定义工具「${def.name}」的请求头 JSON 格式不正确"
         val substitutedHeaders = headers.mapValues { (_, value) ->
             substitute(value, args)

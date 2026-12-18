@@ -53,8 +53,12 @@ object DeepSeek {
     )
 
     /** True when the configured endpoint is DeepSeek's own API. */
-    fun isDeepSeek(baseUrl: String): Boolean =
-        baseUrl.trim().lowercase().contains("api.deepseek.com")
+    fun isDeepSeek(baseUrl: String): Boolean {
+        val host = runCatching {
+            java.net.URI(baseUrl.trim()).host?.lowercase()
+        }.getOrNull() ?: return false
+        return host == "api.deepseek.com" || host.endsWith(".deepseek.com")
+    }
 
     fun isRetiredModel(model: String): Boolean =
         model.trim().lowercase() in RETIRED_MODELS

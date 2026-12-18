@@ -61,14 +61,15 @@ object Growth {
 
     /** Cumulative XP required to reach [level] (level 1 = 0 XP). */
     fun xpForLevel(level: Int): Int {
-        val l = level.coerceAtLeast(1)
+        val l = level.coerceIn(1, 100_000).toLong()
         // Quadratic-ish curve: 100, 300, 600, 1000, 1500, ...
-        return 50 * (l - 1) * l
+        return (50L * (l - 1) * l).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 
     fun levelForXp(xp: Int): Int {
+        val safeXp = xp.coerceAtLeast(0)
         var level = 1
-        while (xpForLevel(level + 1) <= xp) level++
+        while (level < 100_000 && xpForLevel(level + 1) <= safeXp) level++
         return level
     }
 

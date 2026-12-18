@@ -74,14 +74,16 @@ object BlockParser {
         val question = root.optString("question").trim()
         if (question.isEmpty()) return null
         val optionsArray = root.optJSONArray("options") ?: return null
-        val options = buildList {
-            for (i in 0 until optionsArray.length()) {
-                val option = optionsArray.optString(i).trim()
-                if (option.isNotEmpty()) add(option)
-            }
+        val rawAnswerIndex = root.optInt("answerIndex", -1)
+        val options = mutableListOf<String>()
+        var answerIndex = -1
+        for (i in 0 until optionsArray.length()) {
+            val option = optionsArray.optString(i).trim()
+            if (option.isEmpty()) continue
+            if (i == rawAnswerIndex) answerIndex = options.size
+            options += option
         }
         if (options.size < 2) return null
-        val answerIndex = root.optInt("answerIndex", -1)
         if (answerIndex !in options.indices) return null
         return QuizData(
             question = question,
