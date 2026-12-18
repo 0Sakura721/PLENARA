@@ -601,7 +601,7 @@ private fun KeepAlivePage(
             .then(
                 if (selected) Modifier else Modifier.clearAndSetSemantics { },
             )
-            .background(MaterialTheme.colorScheme.background),
+            .auroraBackdrop(),
     ) {
         CompositionLocalProvider(LocalPageVisible provides selected) {
             content()
@@ -680,17 +680,11 @@ private fun SidePanel(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(20.dp))
                 .background(
-                    Brush.linearGradient(
-                        listOf(
-                            scheme.primaryContainer.copy(alpha = 0.85f),
-                            scheme.secondaryContainer.copy(alpha = 0.55f),
-                            scheme.surfaceVariant.copy(alpha = 0.65f),
-                        ),
-                    ),
+                    rememberHeroBrush(),
                 )
                 .border(
                     width = 0.6.dp,
-                    color = scheme.primary.copy(alpha = 0.18f),
+                    color = Color.White.copy(alpha = 0.22f),
                     shape = RoundedCornerShape(20.dp),
                 )
                 .padding(14.dp),
@@ -703,20 +697,21 @@ private fun SidePanel(
                         "PLENARA",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
+                        color = Color.White,
                     )
                     Text(
                         "Lv.$level ${Growth.levelTitle(level)} · ${growth.xp} XP",
                         style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurfaceVariant,
+                        color = Color.White.copy(alpha = 0.82f),
                     )
                 }
             }
             Spacer(Modifier.height(12.dp))
-            AnimatedXpProgress(progress = progress, height = 5.dp)
+            AnimatedXpProgress(progress = progress, height = 6.dp, color = Color.White, trackColor = Color.White.copy(alpha = 0.30f))
             Text(
                 "连续学习 ${growth.streakDays} 天 · 共 ${sessions.size} 个会话",
                 style = MaterialTheme.typography.bodySmall,
-                color = scheme.onSurfaceVariant,
+                color = Color.White.copy(alpha = 0.82f),
                 modifier = Modifier.padding(top = 8.dp),
             )
         }
@@ -913,7 +908,7 @@ private fun FloatingBottomBar(
             .navigationBarsPadding()
             .padding(horizontal = 16.dp)
             .padding(bottom = 10.dp)
-            .shadow(elevation = 6.dp, shape = shape, clip = false)
+            .shadow(elevation = 9.dp, shape = shape, clip = false, ambientColor = scheme.primary.copy(alpha = 0.16f), spotColor = scheme.primary.copy(alpha = 0.26f))
             .clip(shape)
             .background(
                 Brush.verticalGradient(
@@ -925,7 +920,7 @@ private fun FloatingBottomBar(
             )
             .border(
                 width = 0.7.dp,
-                color = scheme.outlineVariant.copy(alpha = 0.85f),
+                color = scheme.outline.copy(alpha = 0.35f),
                 shape = shape,
             )
             .padding(horizontal = 6.dp, vertical = 6.dp),
@@ -952,7 +947,7 @@ private fun FloatingBottomBar(
                     )
                     .border(
                         width = 0.6.dp,
-                        color = scheme.primary.copy(alpha = 0.20f),
+                        color = scheme.primary.copy(alpha = 0.38f),
                         shape = RoundedCornerShape(50),
                     ),
             )

@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
@@ -83,7 +84,7 @@ fun GrowthCard(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
         border = BorderStroke(
             0.6.dp,
             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
@@ -110,19 +111,22 @@ fun GrowthCard(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                         text = Growth.levelTitle(level),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
+                        color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = "总经验 ${growth.xp} XP",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = Color.White.copy(alpha = 0.84f),
                         modifier = Modifier.padding(top = 2.dp),
                     )
                     AnimatedXpProgress(
                         progress = progress,
                         modifier = Modifier.padding(top = 10.dp),
-                        height = 8.dp,
+                        height = 9.dp,
+                        color = Color(0xFFFFD98A),
+                        trackColor = Color.White.copy(alpha = 0.30f),
                     )
                     Text(
                         text = if (xpRemaining > 0) {
@@ -131,7 +135,8 @@ fun GrowthCard(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                             "已达到下一级门槛"
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White.copy(alpha = 0.88f),
                         modifier = Modifier.padding(top = 6.dp),
                     )
                 }
@@ -159,18 +164,17 @@ fun GrowthCard(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                         .background(
                             Brush.linearGradient(
                                 listOf(
-                                    Color(0xFFE07B39),
-                                    Color(0xFFD94F70),
+                                    Color(0xFFFF9E57),
+                                    Color(0xFFE5484D),
                                 ),
                             ),
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = "焰",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
+                    PIcon(
+                        kind = PIconKind.Flame,
                         color = Color.White,
+                        size = 20.dp,
                     )
                 }
                 Text(
@@ -180,12 +184,13 @@ fun GrowthCard(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                 )
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    color = MaterialTheme.colorScheme.wrongColor.copy(alpha = 0.14f),
                 ) {
                     Text(
                         text = "补签卡 x${growth.freezeCount}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.wrongColor,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     )
                 }
@@ -198,16 +203,19 @@ fun GrowthCard(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                 GrowthStat(
                     value = "${growth.totalQuizCorrect}",
                     label = "答对题数",
+                    color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.weight(1f),
                 )
                 GrowthStat(
                     value = "${growth.totalReviews}",
                     label = "复习次数",
+                    color = MaterialTheme.colorScheme.reviewColor,
                     modifier = Modifier.weight(1f),
                 )
                 GrowthStat(
                     value = "${growth.totalTasksDone}",
                     label = "完成任务",
+                    color = MaterialTheme.colorScheme.growthColor,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -222,14 +230,23 @@ private fun LevelRing(level: Int, title: String, progress: Float, sizeDp: Int) {
     val animatedProgress = rememberAnimatedProgress(progress)
     val primary = MaterialTheme.colorScheme.primary
     val secondary = MaterialTheme.colorScheme.secondary
-    val track = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
+    val track = Color.White.copy(alpha = 0.32f)
     Box(
         modifier = Modifier.size(sizeDp.dp),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.size(sizeDp.dp)) {
-            val stroke = 5.dp.toPx()
+            val stroke = 7.dp.toPx()
             val inset = stroke / 2f + 1.dp.toPx()
+            drawArc(
+                color = Color.White.copy(alpha = 0.18f),
+                startAngle = -90f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = Size(size.width - inset * 2, size.height - inset * 2),
+                style = Stroke(width = stroke + 6.dp.toPx()),
+            )
             drawArc(
                 color = track,
                 startAngle = -90f,
@@ -253,7 +270,8 @@ private fun LevelRing(level: Int, title: String, progress: Float, sizeDp: Int) {
         }
         ChatAvatar(
             name = title,
-            size = (sizeDp - 16).dp,
+            size = (sizeDp - 18).dp,
+            colorArgb = primary.toArgb().toLong() and 0xFFFFFFFFL,
             badge = "Lv.$level",
         )
     }
@@ -286,15 +304,15 @@ private fun rememberFlameScale(): State<Float> {
 }
 
 @Composable
-private fun GrowthStat(value: String, label: String, modifier: Modifier = Modifier) {
+private fun GrowthStat(value: String, label: String, color: Color, modifier: Modifier = Modifier) {
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = Color.Transparent,
         modifier = modifier.background(
             Brush.linearGradient(
                 listOf(
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.50f),
+                    color.copy(alpha = 0.16f),
+                    color.shiftHue(-28f).copy(alpha = 0.08f),
                 ),
             ),
             shape = RoundedCornerShape(16.dp),
@@ -306,8 +324,9 @@ private fun GrowthStat(value: String, label: String, modifier: Modifier = Modifi
         ) {
             Text(
                 text = value,
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
+                color = color,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -490,7 +509,7 @@ private fun BadgeTile(
                     Modifier.background(
                         Brush.linearGradient(
                             listOf(
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.40f),
+                                MaterialTheme.colorScheme.growthColor.copy(alpha = 0.16f),
                                 Color.Transparent,
                             ),
                         ),
@@ -536,8 +555,8 @@ private fun BadgeIcon(badge: BadgeDef, unlocked: Boolean, sizeDp: Int) {
                             .background(
                                 Brush.linearGradient(
                                     listOf(
-                                        MaterialTheme.colorScheme.primaryContainer,
-                                        MaterialTheme.colorScheme.secondaryContainer,
+                                        MaterialTheme.colorScheme.growthColor,
+                                        MaterialTheme.colorScheme.primary,
                                     ),
                                 ),
                             )
@@ -625,12 +644,12 @@ fun EmptyIllustration(kind: String, modifier: Modifier = Modifier) {
             val cy = size.height / 2f
 
             drawCircle(
-                color = primaryContainer.copy(alpha = 0.5f),
+                color = primaryContainer.copy(alpha = 0.75f),
                 radius = 44f * unit,
                 center = Offset(cx, cy),
             )
             drawArc(
-                color = primary.copy(alpha = 0.3f),
+                color = primary.copy(alpha = 0.55f),
                 startAngle = 20f,
                 sweepAngle = 290f,
                 useCenter = false,

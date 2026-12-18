@@ -151,20 +151,33 @@ fun ChatAvatar(
                 .clip(CircleShape)
                 .background(
                     Brush.linearGradient(
-                        listOf(color, color.shiftHue(-24f)),
+                        listOf(
+                            blendColor(color, Color.White, 0.18f),
+                            color,
+                            color.shiftHue(-32f),
+                        ),
                     ),
                 )
                 .border(
-                    0.7.dp,
-                    Color.White.copy(alpha = 0.22f),
+                    1.2.dp,
+                    Color.White.copy(alpha = 0.38f),
                     CircleShape,
                 ),
             contentAlignment = Alignment.Center,
         ) {
+            // Gloss highlight so the disc reads as a lit bead, not flat paint.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = size * 0.10f)
+                    .size(width = size * 0.46f, height = size * 0.22f)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.20f)),
+            )
             Text(
                 text = name.trim().firstOrNull()?.toString() ?: "学",
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Bold,
                 color = Color.White,
             )
         }
@@ -173,10 +186,10 @@ fun ChatAvatar(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surface)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                     .border(
-                        0.7.dp,
-                        MaterialTheme.colorScheme.outlineVariant,
+                        0.9.dp,
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
                         CircleShape,
                     )
                     .padding(horizontal = 5.dp, vertical = 1.dp),
@@ -321,8 +334,15 @@ fun IconChip(
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(color.copy(alpha = if (dark) 0.20f else 0.13f))
-            .border(0.7.dp, color.copy(alpha = if (dark) 0.32f else 0.22f), shape),
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        color.copy(alpha = if (dark) 0.32f else 0.22f),
+                        color.shiftHue(-28f).copy(alpha = if (dark) 0.20f else 0.13f),
+                    ),
+                ),
+            )
+            .border(0.7.dp, color.copy(alpha = if (dark) 0.45f else 0.34f), shape),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -381,8 +401,8 @@ fun PillSearchField(
 @Composable
 fun ChatBackground(style: String, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
-    val top = scheme.primary.copy(alpha = 0.05f)
-    val bottom = scheme.tertiary.copy(alpha = 0.045f)
+    val top = scheme.primary.copy(alpha = 0.09f)
+    val bottom = scheme.tertiary.copy(alpha = 0.08f)
     val ink = scheme.primary
     Box(
         modifier = modifier
@@ -411,7 +431,7 @@ fun ChatBackground(style: String, modifier: Modifier = Modifier) {
                         val r = 13.dp.toPx()
                         when (seed) {
                             0 -> drawCircle(
-                                color = ink.copy(alpha = 0.045f),
+                                color = ink.copy(alpha = 0.075f),
                                 radius = r,
                                 center = Offset(x, y),
                                 style = Stroke(width = 1.6.dp.toPx()),
@@ -426,7 +446,7 @@ fun ChatBackground(style: String, modifier: Modifier = Modifier) {
                                     quadraticBezierTo(x, y, x, y - r)
                                     close()
                                 }
-                                drawPath(path, color = ink.copy(alpha = 0.05f))
+                                drawPath(path, color = ink.copy(alpha = 0.085f))
                             }
                             2 -> {
                                 // Open book: two page arcs.
@@ -443,11 +463,11 @@ fun ChatBackground(style: String, modifier: Modifier = Modifier) {
                                 }
                                 drawPath(
                                     path,
-                                    color = ink.copy(alpha = 0.045f),
+                                    color = ink.copy(alpha = 0.075f),
                                     style = Stroke(width = 1.6.dp.toPx()),
                                 )
                                 drawLine(
-                                    color = ink.copy(alpha = 0.045f),
+                                    color = ink.copy(alpha = 0.075f),
                                     start = Offset(x, y - h),
                                     end = Offset(x, y + h),
                                     strokeWidth = 1.4.dp.toPx(),
@@ -456,20 +476,20 @@ fun ChatBackground(style: String, modifier: Modifier = Modifier) {
                             3 -> {
                                 // Plus / formula glyph.
                                 drawLine(
-                                    ink.copy(alpha = 0.055f),
+                                    ink.copy(alpha = 0.09f),
                                     Offset(x - r * 0.7f, y),
                                     Offset(x + r * 0.7f, y),
                                     strokeWidth = 2.dp.toPx(),
                                 )
                                 drawLine(
-                                    ink.copy(alpha = 0.055f),
+                                    ink.copy(alpha = 0.09f),
                                     Offset(x, y - r * 0.7f),
                                     Offset(x, y + r * 0.7f),
                                     strokeWidth = 2.dp.toPx(),
                                 )
                             }
                             else -> drawCircle(
-                                color = ink.copy(alpha = 0.04f),
+                                color = ink.copy(alpha = 0.07f),
                                 radius = r * 0.35f,
                                 center = Offset(x, y),
                             )

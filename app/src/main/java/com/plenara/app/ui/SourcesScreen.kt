@@ -655,7 +655,7 @@ private fun SourcesEmptyState() {
     val adaptive = LocalAdaptive.current
     val bookColor = MaterialTheme.colorScheme.primaryContainer
     val lineColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.55f)
-    val accentColor = MaterialTheme.colorScheme.primary
+    val accentColor = MaterialTheme.colorScheme.sourcesColor
     Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

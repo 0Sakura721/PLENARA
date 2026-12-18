@@ -48,9 +48,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import kotlin.math.cos
+import kotlin.math.sin
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
@@ -148,16 +152,7 @@ fun HomeScreen(
         ) {
             item {
                 PlenaraEntrance(index = 0, motionLevel = prefs.motionLevel) {
-                    val accent = Color(prefs.accentColor)
                     val scheme = MaterialTheme.colorScheme
-                    val heroBrush = remember(accent, scheme.surfaceContainerHigh, scheme.background) {
-                        Brush.linearGradient(
-                            listOf(
-                                blendColor(accent, scheme.surfaceContainerHigh, 0.70f),
-                                blendColor(accent.shiftHue(-28f), scheme.background, 0.84f),
-                            ),
-                        )
-                    }
                     val level = Growth.levelForXp(growth.xp).coerceAtLeast(1)
                     val levelStart = Growth.xpForLevel(level)
                     val levelNext = Growth.xpForLevel(level + 1)
@@ -168,19 +163,31 @@ fun HomeScreen(
                         1f
                     }.coerceIn(0f, 1f)
                     val tasksDone = todayTasks.count { it.done }
-                    Column(
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = if (adaptive.shortHeight) 8.dp else 16.dp)
-                            .clip(RoundedCornerShape(26.dp))
-                            .background(heroBrush)
-                            .border(
-                                0.7.dp,
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                                RoundedCornerShape(26.dp),
+                            .shadow(
+                                elevation = 10.dp,
+                                shape = RoundedCornerShape(26.dp),
+                                clip = false,
+                                ambientColor = scheme.primary.copy(alpha = 0.22f),
+                                spotColor = scheme.primary.copy(alpha = 0.38f),
                             )
-                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                            .clip(RoundedCornerShape(26.dp))
+                            .background(rememberHeroBrush())
+                            .border(
+                                0.8.dp,
+                                Color.White.copy(alpha = 0.24f),
+                                RoundedCornerShape(26.dp),
+                            ),
                     ) {
+                        HomeHeroDecor()
+                        Column(
+                            modifier = Modifier.padding(
+                                horizontal = 18.dp, vertical = 18.dp,
+                            ),
+                        ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -191,73 +198,133 @@ fun HomeScreen(
                                         MaterialTheme.typography.headlineMedium
                                     },
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    color = Color.White,
                                 )
                                 Text(
                                     dateLine,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = Color.White.copy(alpha = 0.80f),
                                     modifier = Modifier.padding(top = 2.dp),
                                 )
                                 Row(
-                                    modifier = Modifier.padding(top = 10.dp),
+                                    modifier = Modifier
+                                        .padding(top = 12.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Color.White.copy(alpha = 0.16f))
+                                        .border(
+                                            0.7.dp,
+                                            Color.White.copy(alpha = 0.30f),
+                                            RoundedCornerShape(999.dp),
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    IconChip(
-                                        glyph = "火",
-                                        color = Color(0xFFE07B39),
-                                        size = 24.dp,
+                                    PIcon(
+                                        kind = PIconKind.Flame,
+                                        color = Color(0xFFFFB25E),
+                                        size = 17.dp,
                                     )
                                     Text(
                                         "连续学习 $streak 天",
                                         style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
                                     )
                                     if (growth.freezeCount > 0) {
                                         Text(
                                             "· 补签卡 ${growth.freezeCount}",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = Color.White.copy(alpha = 0.80f),
                                         )
                                     }
                                 }
                             }
-                            // 等级环
+                            // 等级环：粗环 + 发光层 + 端点，0 进度也有存在感
                             Box(
-                                modifier = Modifier.size(76.dp),
+                                modifier = Modifier.size(84.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                val ringTrack = MaterialTheme.colorScheme.outlineVariant
-                                val ringFill = MaterialTheme.colorScheme.onSurface
-                                Canvas(modifier = Modifier.size(76.dp)) {
+                                val ringGlow = Color.White.copy(alpha = 0.20f)
+                                val ringTrack = Color.White.copy(alpha = 0.30f)
+                                Canvas(modifier = Modifier.size(84.dp)) {
+                                    val stroke = 9.dp.toPx()
+                                    val inset = stroke / 2f + 3.dp.toPx()
+                                    val arcSize = Size(
+                                        size.width - inset * 2,
+                                        size.height - inset * 2,
+                                    )
+                                    val arcTopLeft = Offset(inset, inset)
+                                    drawArc(
+                                        color = ringGlow,
+                                        startAngle = -90f,
+                                        sweepAngle = 360f,
+                                        useCenter = false,
+                                        topLeft = arcTopLeft,
+                                        size = arcSize,
+                                        style = Stroke(width = stroke + 7.dp.toPx()),
+                                    )
                                     drawArc(
                                         color = ringTrack,
                                         startAngle = -90f,
                                         sweepAngle = 360f,
                                         useCenter = false,
-                                        style = Stroke(width = 7.dp.toPx()),
+                                        topLeft = arcTopLeft,
+                                        size = arcSize,
+                                        style = Stroke(width = stroke, cap = StrokeCap.Round),
                                     )
-                                    drawArc(
-                                        color = ringFill,
-                                        startAngle = -90f,
-                                        sweepAngle = 360f * levelProgress,
-                                        useCenter = false,
-                                        style = Stroke(width = 7.dp.toPx()),
+                                    if (levelProgress > 0f) {
+                                        drawArc(
+                                            brush = Brush.sweepGradient(
+                                                listOf(
+                                                    Color.White,
+                                                    Color(0xFFFFD98A),
+                                                    Color.White,
+                                                ),
+                                            ),
+                                            startAngle = -90f,
+                                            sweepAngle = 360f * levelProgress,
+                                            useCenter = false,
+                                            topLeft = arcTopLeft,
+                                            size = arcSize,
+                                            style = Stroke(
+                                                width = stroke, cap = StrokeCap.Round,
+                                            ),
+                                        )
+                                    }
+                                    val endAngle = Math.toRadians(
+                                        (-90f + 360f * levelProgress).toDouble(),
+                                    )
+                                    val radius = arcSize.width / 2f
+                                    val endCenter = Offset(
+                                        x = size.width / 2f +
+                                            (cos(endAngle) * radius).toFloat(),
+                                        y = size.height / 2f +
+                                            (sin(endAngle) * radius).toFloat(),
+                                    )
+                                    drawCircle(
+                                        color = Color.White,
+                                        radius = 5.5.dp.toPx(),
+                                        center = endCenter,
+                                    )
+                                    drawCircle(
+                                        color = Color(0xFFFFB25E),
+                                        radius = 3.dp.toPx(),
+                                        center = endCenter,
                                     )
                                 }
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Text(
                                         "Lv.$level",
-                                        style = MaterialTheme.typography.titleMedium,
+                                        style = MaterialTheme.typography.titleLarge,
                                         fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface,
+                                        color = Color.White,
                                     )
                                     Text(
                                         "${growth.xp} XP",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White.copy(alpha = 0.82f),
                                     )
                                 }
                             }
@@ -270,21 +337,22 @@ fun HomeScreen(
                                 "今日目标：已完成 $tasksDone / ${todayTasks.size}"
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 12.dp),
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White.copy(alpha = 0.88f),
+                            modifier = Modifier.padding(top = 14.dp),
                         )
-                        LinearProgressIndicator(
-                            progress = {
-                                if (todayTasks.isEmpty()) {
-                                    0f
-                                } else {
-                                    tasksDone.toFloat() / todayTasks.size
-                                }
+                        PProgressBar(
+                            progress = if (todayTasks.isEmpty()) {
+                                0f
+                            } else {
+                                tasksDone.toFloat() / todayTasks.size
                             },
-                            color = MaterialTheme.colorScheme.onSurface,
-                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                            height = 9.dp,
+                            color = Color(0xFFFFD98A),
+                            trackColor = Color.White.copy(alpha = 0.28f),
+                            modifier = Modifier.padding(top = 7.dp),
                         )
+                        }
                     }
                 }
             }
@@ -294,7 +362,7 @@ fun HomeScreen(
                 PlenaraEntrance(index = 0, motionLevel = prefs.motionLevel) {
                     HomeFlatCard(
                         modifier = Modifier.fillMaxWidth(),
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             if (!settings.isConfigured) {
@@ -366,28 +434,62 @@ fun HomeScreen(
                                 ) { Text("开始新学习") }
                             }
                             // 一键主题：点一下直接开新会话并发出第一句。
+                            val topicAccents = rememberSectionAccents(6)
                             FlowRow(
                                 modifier = Modifier.padding(top = 12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                homeTopicSuggestions.forEach { topic ->
-                                    AssistChip(
-                                        onClick = {
-                                            if (settings.isConfigured) {
-                                                viewModel.newSession()
-                                                viewModel.send(
-                                                    "我想学习「$topic」。" +
-                                                        "请先用一两个问题诊断我的基础，" +
-                                                        "再带我一步步学透。",
-                                                )
-                                                onOpenSessionTab()
-                                            } else {
-                                                showSetupWizard = true
+                                homeTopicSuggestions.forEachIndexed { topicIndex, topic ->
+                                    val chipColor = topicAccents[topicIndex % 6]
+                                    val chipInteraction = remember {
+                                        androidx.compose.foundation.interaction
+                                            .MutableInteractionSource()
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(chipColor.copy(alpha = 0.14f))
+                                            .border(
+                                                0.8.dp,
+                                                chipColor.copy(alpha = 0.42f),
+                                                RoundedCornerShape(999.dp),
+                                            )
+                                            .pressScale(
+                                                chipInteraction, pressedScale = 0.95f,
+                                            )
+                                            .clickable(
+                                                interactionSource = chipInteraction,
+                                                indication = null,
+                                            ) {
+                                                if (settings.isConfigured) {
+                                                    viewModel.newSession()
+                                                    viewModel.send(
+                                                        "我想学习「$topic」。" +
+                                                            "请先用一两个问题诊断我的基础，" +
+                                                            "再带我一步步学透。",
+                                                    )
+                                                    onOpenSessionTab()
+                                                } else {
+                                                    showSetupWizard = true
+                                                }
                                             }
-                                        },
-                                        label = { Text(topic) },
-                                    )
+                                            .padding(horizontal = 13.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(androidx.compose.foundation.shape.CircleShape)
+                                                .background(chipColor),
+                                        )
+                                        Text(
+                                            topic,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -412,7 +514,7 @@ fun HomeScreen(
                             "共 ${sources.size} 份资料"
                         },
                         glyph = "资",
-                        color = Color(0xFF2AABEE),
+                        color = MaterialTheme.colorScheme.sourcesColor,
                         alert = false,
                         onClick = onOpenSources,
                     ),
@@ -424,7 +526,7 @@ fun HomeScreen(
                             else -> "暂无错题"
                         },
                         glyph = "错",
-                        color = Color(0xFFD94F70),
+                        color = MaterialTheme.colorScheme.wrongColor,
                         alert = unmasteredWrong > 0,
                         onClick = onStartReview,
                     ),
@@ -436,7 +538,7 @@ fun HomeScreen(
                             "暂无到期内容"
                         },
                         glyph = "复",
-                        color = Color(0xFF3FA46A),
+                        color = MaterialTheme.colorScheme.reviewColor,
                         alert = false,
                         onClick = onStartReview,
                     ),
@@ -444,7 +546,7 @@ fun HomeScreen(
                         title = "新建学习",
                         subtitle = "开启一次新的学习",
                         glyph = "学",
-                        color = Color(0xFF7C6BD9),
+                        color = MaterialTheme.colorScheme.growthColor,
                         alert = false,
                         onClick = { onOpenSession(null) },
                     ),
@@ -489,7 +591,7 @@ fun HomeScreen(
                                     onClick = onStartReview,
                                 ),
                             containerColor = MaterialTheme.colorScheme
-                                .secondaryContainer.copy(alpha = 0.65f),
+                                .reviewColor.copy(alpha = 0.12f),
                         ) {
                             Row(
                                 modifier = Modifier.padding(16.dp),
@@ -497,7 +599,7 @@ fun HomeScreen(
                             ) {
                                 IconChip(
                                     glyph = "复",
-                                    color = Color(0xFF3FA46A),
+                                    color = MaterialTheme.colorScheme.reviewColor,
                                     size = 40.dp,
                                 )
                                 Spacer(Modifier.width(12.dp))
@@ -659,11 +761,10 @@ fun HomeScreen(
                                 modifier = Modifier.padding(top = 4.dp),
                             )
                             if (tasksOfGoal.isNotEmpty()) {
-                                LinearProgressIndicator(
-                                    progress = {
-                                        doneCount.toFloat() / tasksOfGoal.size
-                                    },
-                                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                                PProgressBar(
+                                    progress = doneCount.toFloat() / tasksOfGoal.size,
+                                    height = 8.dp,
+                                    modifier = Modifier.padding(top = 10.dp),
                                 )
                             }
                             FlowRow(
@@ -711,6 +812,7 @@ fun HomeScreen(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 val barColor = MaterialTheme.colorScheme.primary
+                                val barColor2 = MaterialTheme.colorScheme.tertiary
                                 val maxCount = (last7.maxOrNull() ?: 0)
                                     .coerceAtLeast(1)
                                 Canvas(
@@ -728,12 +830,15 @@ fun HomeScreen(
                                             size.height * count / maxCount
                                         }
                                         drawRoundRect(
-                                            color = barColor.copy(
-                                                alpha = if (index == last7.lastIndex) {
-                                                    1f
-                                                } else {
-                                                    0.55f
-                                                },
+                                            brush = Brush.verticalGradient(
+                                                listOf(
+                                                    barColor2.copy(
+                                                        alpha = if (index == last7.lastIndex) 1f else 0.65f,
+                                                    ),
+                                                    barColor.copy(
+                                                        alpha = if (index == last7.lastIndex) 1f else 0.65f,
+                                                    ),
+                                                ),
                                             ),
                                             topLeft = Offset(
                                                 x = slot * index +
@@ -765,23 +870,25 @@ fun HomeScreen(
                                     modifier = Modifier.size(56.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    val ringColor = MaterialTheme.colorScheme.primary
+                                    val ringColor = MaterialTheme.colorScheme.growthColor
                                     val trackColor = MaterialTheme.colorScheme
-                                        .surfaceVariant
+                                        .growthColor.copy(alpha = 0.16f)
                                     Canvas(modifier = Modifier.size(56.dp)) {
                                         drawArc(
                                             color = trackColor,
                                             startAngle = -90f,
                                             sweepAngle = 360f,
                                             useCenter = false,
-                                            style = Stroke(width = 7.dp.toPx()),
+                                            style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round),
                                         )
                                         drawArc(
-                                            color = ringColor,
+                                            brush = Brush.sweepGradient(
+                                                listOf(ringColor, ringColor.shiftHue(-36f), ringColor),
+                                            ),
                                             startAngle = -90f,
                                             sweepAngle = 360f * averageMastery / 100f,
                                             useCenter = false,
-                                            style = Stroke(width = 7.dp.toPx()),
+                                            style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round),
                                         )
                                     }
                                     Text(
@@ -815,7 +922,7 @@ fun HomeScreen(
                                     style = MaterialTheme.typography.headlineMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = if (dueTotal > 0) {
-                                        MaterialTheme.colorScheme.primary
+                                        MaterialTheme.colorScheme.reviewColor
                                     } else {
                                         MaterialTheme.colorScheme.onSurface
                                     },
@@ -830,7 +937,8 @@ fun HomeScreen(
                                 Text(
                                     if (dueTotal > 0) "点按开始 ›" else "全部已完成",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = MaterialTheme.colorScheme.reviewColor,
+                                    fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(top = 8.dp),
                                 )
                             }
@@ -950,7 +1058,7 @@ fun HomeScreen(
                 }
             }
 
-            item { Spacer(Modifier.height(16.dp + bottomBarInset)) }
+            item { Spacer(Modifier.height(28.dp + bottomBarInset)) }
         }
 
     }
@@ -1143,14 +1251,15 @@ private fun HomeFlatCard(
     onClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
+    val scheme = MaterialTheme.colorScheme
     val colors = CardDefaults.cardColors(
-        containerColor = containerColor ?: MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = containerColor ?: scheme.surfaceContainerLow,
     )
     val border = BorderStroke(
         0.7.dp,
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
+        scheme.outlineVariant.copy(alpha = 0.9f),
     )
-    val elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    val elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
     if (onClick != null) {
         Card(
             onClick = onClick,
@@ -1174,13 +1283,73 @@ private fun HomeFlatCard(
 /** Accent section title matching TelegramSectionHeader, without its indent. */
 @Composable
 private fun HomeSectionTitle(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelMedium,
-        fontWeight = FontWeight.Bold,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = modifier,
-    )
+    val accent = MaterialTheme.colorScheme.primary
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(
+                    Brush.linearGradient(listOf(accent, accent.shiftHue(-30f))),
+                ),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = text,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}
+
+/** Original hero decoration: orbit rings, stars and a soft wave. */
+@Composable
+private fun HomeHeroDecor() {
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val ringColor = Color.White.copy(alpha = 0.13f)
+        val center = Offset(size.width * 0.92f, size.height * 0.08f)
+        listOf(46.dp, 78.dp, 112.dp).forEach { radius ->
+            drawCircle(
+                color = ringColor,
+                radius = radius.toPx(),
+                center = center,
+                style = Stroke(width = 1.4.dp.toPx()),
+            )
+        }
+        drawCircle(
+            color = Color(0xFFFFD98A).copy(alpha = 0.85f),
+            radius = 3.5.dp.toPx(),
+            center = Offset(size.width * 0.70f, size.height * 0.20f),
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = 0.65f),
+            radius = 2.4.dp.toPx(),
+            center = Offset(size.width * 0.56f, size.height * 0.12f),
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = 0.45f),
+            radius = 2.dp.toPx(),
+            center = Offset(size.width * 0.82f, size.height * 0.52f),
+        )
+        // Soft wave along the bottom edge.
+        val wave = androidx.compose.ui.graphics.Path().apply {
+            moveTo(0f, size.height * 0.94f)
+            quadraticBezierTo(
+                size.width * 0.28f, size.height * 0.80f,
+                size.width * 0.55f, size.height * 0.94f,
+            )
+            quadraticBezierTo(
+                size.width * 0.80f, size.height * 1.06f,
+                size.width, size.height * 0.90f,
+            )
+        }
+        drawPath(
+            path = wave,
+            color = Color.White.copy(alpha = 0.16f),
+            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+        )
+    }
 }
 
 private data class HomeQuickEntry(
@@ -1203,8 +1372,18 @@ private fun HomeQuickEntryCard(
             .clip(RoundedCornerShape(18.dp))
             .plenaraPressScaleClickable(motionLevel, onClick = entry.onClick),
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.5.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(entry.color, entry.color.shiftHue(-32f)),
+                    ),
+                ),
+        )
         Column(modifier = Modifier.padding(14.dp)) {
-            IconChip(glyph = entry.glyph, color = entry.color, size = 34.dp)
+            IconChip(glyph = entry.glyph, color = entry.color, size = 38.dp)
             Text(
                 entry.title,
                 style = MaterialTheme.typography.titleMedium,
@@ -1243,19 +1422,30 @@ private fun StatCard(value: String, label: String, modifier: Modifier = Modifier
 @Composable
 private fun MasteryBars(buckets: List<Int>) {
     val barColor = MaterialTheme.colorScheme.primary
+    val barColor2 = MaterialTheme.colorScheme.tertiary
+    val baseline = MaterialTheme.colorScheme.outlineVariant
+                                val barColor2 = MaterialTheme.colorScheme.tertiary
     val maxCount = (buckets.maxOrNull() ?: 0).coerceAtLeast(1)
     Canvas(modifier = Modifier.fillMaxWidth().height(96.dp)) {
+        drawLine(
+            color = baseline,
+            start = Offset(0f, size.height - 1.dp.toPx()),
+            end = Offset(size.width, size.height - 1.dp.toPx()),
+            strokeWidth = 1.4.dp.toPx(),
+        )
         val slot = size.width / buckets.size
         val barWidth = slot * 0.55f
         buckets.forEachIndexed { index, count ->
             val barHeight = size.height * count / maxCount
-            drawRect(
-                color = barColor,
+            val visibleHeight = maxOf(barHeight, 4.dp.toPx())
+            drawRoundRect(
+                brush = Brush.verticalGradient(listOf(barColor2, barColor)),
                 topLeft = Offset(
                     x = slot * index + (slot - barWidth) / 2f,
-                    y = size.height - barHeight,
+                    y = size.height - visibleHeight,
                 ),
-                size = Size(barWidth, barHeight),
+                size = Size(barWidth, visibleHeight),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(5.dp.toPx()),
             )
         }
     }

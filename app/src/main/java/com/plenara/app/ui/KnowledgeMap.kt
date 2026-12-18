@@ -159,7 +159,7 @@ private fun ConceptGraph(
     val sorted = remember(concepts) { concepts.sortedBy { it.name } }
     val edges = remember(concepts) { conceptEdges(concepts) }
     val edgeColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
-    val selectedRing = MaterialTheme.colorScheme.primary
+    val selectedRing = MaterialTheme.colorScheme.growthColor
 
     Card(
         modifier = Modifier.fillMaxWidth(),

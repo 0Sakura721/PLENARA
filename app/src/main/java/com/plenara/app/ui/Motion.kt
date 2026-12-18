@@ -43,6 +43,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -194,12 +195,10 @@ fun AnimatedXpProgress(
     trackColor: Color = MaterialTheme.colorScheme.surfaceVariant,
 ) {
     val animated = rememberAnimatedProgress(progress)
-    LinearProgressIndicator(
-        progress = { animated },
-        modifier = modifier
-            .fillMaxWidth()
-            .height(height)
-            .clip(RoundedCornerShape(height / 2)),
+    PProgressBar(
+        progress = animated,
+        modifier = modifier.fillMaxWidth(),
+        height = height,
         color = color,
         trackColor = trackColor,
     )
@@ -267,11 +266,16 @@ fun SkeletonBox(
 @Composable
 fun rememberHeroBrush(): Brush {
     val scheme = MaterialTheme.colorScheme
-    return remember(scheme) {
+    val dark = scheme.background.luminance() < 0.5f
+    return remember(scheme, dark) {
+        // v0.10.2: a real focal gradient — saturated accent deepened
+        // toward ink, flowing into the tertiary hue. White text sits
+        // on this in both themes.
         Brush.linearGradient(
             listOf(
-                blendColor(scheme.primary, scheme.surfaceContainerHigh, 0.78f),
-                blendColor(scheme.tertiary, scheme.background, 0.86f),
+                blendColor(scheme.primary, Color(0xFF0A1220), if (dark) 0.34f else 0.22f),
+                blendColor(scheme.primary.shiftHue(-24f), Color(0xFF0A1220), if (dark) 0.42f else 0.30f),
+                blendColor(scheme.tertiary, Color(0xFF0A1220), if (dark) 0.46f else 0.34f),
             ),
         )
     }

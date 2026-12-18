@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -29,19 +31,24 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -77,6 +84,93 @@ val ColorScheme.warningColor: Color
     get() = if (background.luminance() < 0.5f) Color(0xFFF5B84C) else Color(0xFF9A6206)
 val ColorScheme.infoColor: Color
     get() = if (background.luminance() < 0.5f) Color(0xFF6CB2F5) else Color(0xFF0B5FA5)
+
+// v0.10.2 section identity colors: each feature area owns a hue so
+// pages read at a glance instead of one washed accent everywhere.
+// Fixed semantic hues (tuned per theme), independent of the DIY accent.
+val ColorScheme.reviewColor: Color
+    get() = if (background.luminance() < 0.5f) Color(0xFF3ECF8E) else Color(0xFF12805C)
+val ColorScheme.wrongColor: Color
+    get() = if (background.luminance() < 0.5f) Color(0xFFFF9E57) else Color(0xFFC75B12)
+val ColorScheme.growthColor: Color
+    get() = if (background.luminance() < 0.5f) Color(0xFFB79CFF) else Color(0xFF6D4AC8)
+val ColorScheme.sourcesColor: Color
+    get() = if (background.luminance() < 0.5f) Color(0xFF45C8D8) else Color(0xFF0E7C8C)
+
+/**
+ * Aurora page backdrop (v0.10.2): warm porcelain / ink base with two
+ * soft accent light pools (top-end primary, bottom-start tertiary)
+ * plus a faint warm secondary glow. Drawn once per size/theme via
+ * drawBehind — no animation, no per-frame cost (perf red-lines).
+ */
+@Composable
+fun Modifier.auroraBackdrop(): Modifier {
+    val scheme = MaterialTheme.colorScheme
+    val dark = scheme.background.luminance() < 0.5f
+    val base = scheme.background
+    val poolA = scheme.primary.copy(alpha = if (dark) 0.20f else 0.16f)
+    val poolB = scheme.tertiary.copy(alpha = if (dark) 0.16f else 0.13f)
+    val poolC = scheme.secondary.copy(alpha = if (dark) 0.10f else 0.10f)
+    return this.drawBehind {
+        drawRect(base)
+        val r = size.maxDimension * 0.72f
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(poolA, Color.Transparent),
+                center = Offset(size.width * 1.02f, -size.height * 0.06f),
+                radius = r,
+            ),
+        )
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(poolB, Color.Transparent),
+                center = Offset(-size.width * 0.08f, size.height * 1.02f),
+                radius = r,
+            ),
+        )
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(poolC, Color.Transparent),
+                center = Offset(size.width * 0.12f, size.height * 0.34f),
+                radius = r * 0.62f,
+            ),
+        )
+    }
+}
+
+/**
+ * Progress bar without the Material stop-dot (v0.10.2): gradient fill
+ * with round caps over a soft track; zero progress still shows a
+ * small nub so the bar never reads as a stray hairline.
+ */
+@Composable
+fun PProgressBar(
+    progress: Float,
+    modifier: Modifier = Modifier,
+    height: Dp = 8.dp,
+    color: Color = MaterialTheme.colorScheme.primary,
+    trackColor: Color = MaterialTheme.colorScheme.surfaceVariant,
+) {
+    val fraction = progress.coerceIn(0f, 1f)
+    val fillBrush = remember(color) {
+        Brush.horizontalGradient(listOf(color, color.shiftHue(-26f)))
+    }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(CircleShape)
+            .background(trackColor),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(fraction.coerceAtLeast(0.035f))
+                .height(height)
+                .clip(CircleShape)
+                .background(fillBrush),
+        )
+    }
+}
 
 /** Original line-icon set. One visual voice: 1.8-unit round-cap strokes. */
 enum class PIconKind {
@@ -348,10 +442,17 @@ fun PIconChip(
         modifier = modifier
             .size(size)
             .clip(RoundedCornerShape(size * 0.32f))
-            .background(color.copy(alpha = if (dark) 0.20f else 0.13f))
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        color.copy(alpha = if (dark) 0.30f else 0.20f),
+                        color.shiftHue(-28f).copy(alpha = if (dark) 0.18f else 0.12f),
+                    ),
+                ),
+            )
             .border(
                 PDim.hairline,
-                color.copy(alpha = if (dark) 0.32f else 0.22f),
+                color.copy(alpha = if (dark) 0.45f else 0.34f),
                 RoundedCornerShape(size * 0.32f),
             ),
         contentAlignment = Alignment.Center,
@@ -360,29 +461,51 @@ fun PIconChip(
     }
 }
 
-/** The standard card: low container tone + hairline, radius 20, no shadow. */
+/** The standard card: layered surface, soft colored shadow, hairline. */
 @Composable
 fun PCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
     contentPadding: Dp = PDim.cardPad,
+    accent: Color? = null,
     content: @Composable () -> Unit,
 ) {
+    val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(PDim.radiusL)
-    Column(
+    Box(
         modifier = modifier
+            .shadow(
+                elevation = 3.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = scheme.primary.copy(alpha = 0.10f),
+                spotColor = scheme.primary.copy(alpha = 0.16f),
+            )
             .clip(shape)
             .background(containerColor)
             .border(
                 PDim.hairline,
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
+                scheme.outlineVariant.copy(alpha = 0.85f),
                 shape,
             )
-            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(contentPadding),
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
     ) {
-        content()
+        if (accent != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.5.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(accent, accent.shiftHue(-32f)),
+                        ),
+                    ),
+            )
+        }
+        Column(modifier = Modifier.padding(contentPadding)) {
+            content()
+        }
     }
 }
 
@@ -391,6 +514,7 @@ fun PCard(
 fun PSectionTitle(
     text: String,
     modifier: Modifier = Modifier,
+    accent: Color = MaterialTheme.colorScheme.primary,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     Row(
@@ -399,11 +523,20 @@ fun PSectionTitle(
             .padding(start = 4.dp, end = 4.dp, top = 20.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(
+                    Brush.linearGradient(listOf(accent, accent.shiftHue(-30f))),
+                ),
+        )
+        Spacer(Modifier.width(8.dp))
         Text(
             text = text,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
         )
         if (trailing != null) trailing()
@@ -502,7 +635,7 @@ fun PSegmented(
         modifier = modifier
             .fillMaxWidth()
             .clip(CircleShape)
-            .background(scheme.surfaceVariant.copy(alpha = 0.55f))
+            .background(scheme.surfaceContainer.copy(alpha = 0.9f))
             .border(
                 PDim.hairline,
                 scheme.outlineVariant.copy(alpha = 0.6f),
@@ -514,7 +647,7 @@ fun PSegmented(
         options.forEach { (value, label) ->
             val isSelected = value == selected
             val bg by animateColorAsState(
-                targetValue = if (isSelected) scheme.surface else Color.Transparent,
+                targetValue = if (isSelected) scheme.primaryContainer else Color.Transparent,
                 animationSpec = tween(120),
                 label = "segmentBg",
             )
@@ -610,17 +743,42 @@ fun PPrimaryButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    Button(
-        onClick = onClick,
-        enabled = enabled,
-        shape = CircleShape,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
-        ),
-        modifier = modifier.heightIn(min = 50.dp),
+    val scheme = MaterialTheme.colorScheme
+    val interactionSource = remember { MutableInteractionSource() }
+    val brush = remember(scheme.primary, scheme.tertiary) {
+        Brush.horizontalGradient(listOf(scheme.primary, scheme.tertiary))
+    }
+    Box(
+        modifier = modifier
+            .heightIn(min = 50.dp)
+            .shadow(
+                elevation = if (enabled) 5.dp else 0.dp,
+                shape = CircleShape,
+                clip = false,
+                ambientColor = scheme.primary.copy(alpha = 0.22f),
+                spotColor = scheme.primary.copy(alpha = 0.34f),
+            )
+            .clip(CircleShape)
+            .background(if (enabled) brush else Brush.linearGradient(
+                listOf(scheme.surfaceVariant, scheme.surfaceVariant),
+            ))
+            .pressScale(interactionSource, enabled = enabled, pressedScale = 0.97f)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+            ) { onClick() }
+            .padding(horizontal = 22.dp, vertical = 13.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Text(text, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        Text(
+            text,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = if (enabled) scheme.onPrimary else scheme.onSurfaceVariant,
+            maxLines = 1,
+        )
     }
 }
 
@@ -638,6 +796,11 @@ fun PGhostButton(
         enabled = enabled,
         shape = CircleShape,
         colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = if (danger) {
+                scheme.error.copy(alpha = 0.08f)
+            } else {
+                scheme.surfaceContainer.copy(alpha = 0.85f)
+            },
             contentColor = if (danger) scheme.error else scheme.onSurface,
         ),
         border = androidx.compose.foundation.BorderStroke(
@@ -656,8 +819,8 @@ fun PBadge(text: String, color: Color, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .clip(CircleShape)
-            .background(color.copy(alpha = 0.14f))
-            .border(PDim.hairline, color.copy(alpha = 0.30f), CircleShape)
+            .background(color.copy(alpha = 0.18f))
+            .border(PDim.hairline, color.copy(alpha = 0.42f), CircleShape)
             .padding(horizontal = 8.dp, vertical = 2.dp),
     ) {
         Text(

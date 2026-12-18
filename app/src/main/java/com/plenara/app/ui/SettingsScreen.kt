@@ -336,8 +336,14 @@ fun SettingsScreen(
 
     @Composable
     fun categoryAccent(cat: SettingsCategory): Color {
-        val accents = rememberSectionAccents(5)
-        return accents[cat.ordinal % accents.size]
+        val scheme = MaterialTheme.colorScheme
+        return when (cat) {
+            SettingsCategory.MODEL -> scheme.primary
+            SettingsCategory.LEARN -> scheme.growthColor
+            SettingsCategory.APPEARANCE -> scheme.wrongColor
+            SettingsCategory.DATA -> scheme.sourcesColor
+            SettingsCategory.ABOUT -> scheme.reviewColor
+        }
     }
 
     @Composable
@@ -377,7 +383,7 @@ fun SettingsScreen(
             }"
         }
         SettingsCategory.DATA -> "资料库 · 导出 / 导入 / 清空"
-        SettingsCategory.ABOUT -> "PLENARA 0.10.1 · 新手引导"
+        SettingsCategory.ABOUT -> "PLENARA 0.10.2 · 新手引导"
     }
 
     @Composable
@@ -397,14 +403,7 @@ fun SettingsScreen(
         val level = Growth.levelForXp(growth.xp).coerceAtLeast(1)
         val accent = Color(prefs.accentColor)
         val scheme = MaterialTheme.colorScheme
-        val heroBrush = remember(accent, scheme.surfaceContainerHigh, scheme.background) {
-            Brush.linearGradient(
-                listOf(
-                    blendColor(accent, scheme.surfaceContainerHigh, 0.72f),
-                    blendColor(accent.shiftHue(-28f), scheme.background, 0.82f),
-                ),
-            )
-        }
+        val heroBrush = rememberHeroBrush()
         PlenaraEntrance(index = 0, motionLevel = prefs.motionLevel) {
             Row(
                 modifier = Modifier
@@ -413,8 +412,8 @@ fun SettingsScreen(
                     .clip(RoundedCornerShape(26.dp))
                     .background(heroBrush)
                     .border(
-                        0.7.dp,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                        0.8.dp,
+                        Color.White.copy(alpha = 0.24f),
                         RoundedCornerShape(26.dp),
                     )
                     .padding(horizontal = 18.dp, vertical = 16.dp),
@@ -432,12 +431,12 @@ fun SettingsScreen(
                         "PLENARA",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = Color.White,
                     )
                     Text(
                         "Lv.$level · ${Growth.levelTitle(level)} · ${growth.xp} XP",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = Color.White.copy(alpha = 0.84f),
                         modifier = Modifier.padding(top = 2.dp),
                     )
                     Text(
@@ -448,7 +447,7 @@ fun SettingsScreen(
                                 ""
                             },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = Color.White.copy(alpha = 0.80f),
                         modifier = Modifier.padding(top = 2.dp),
                     )
                 }
@@ -471,10 +470,10 @@ fun SettingsScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp)
                     .clip(RoundedCornerShape(20.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                     .border(
-                        0.7.dp,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
+                        0.8.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.9f),
                         RoundedCornerShape(20.dp),
                     )
                     .plenaraPressScaleClickable(prefs.motionLevel) {
@@ -2142,7 +2141,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(top = 4.dp),
             )
             Text(
-                "版本 0.10.1",
+                "版本 0.10.2",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 8.dp),
             )

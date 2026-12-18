@@ -2407,9 +2407,14 @@ private fun MessageRow(
                 else -> {
                     val userBrush = Brush.linearGradient(
                         listOf(
-                            MaterialTheme.colorScheme.primaryContainer,
-                            MaterialTheme.colorScheme.secondaryContainer
-                                .copy(alpha = 0.85f),
+                            blendColor(
+                                MaterialTheme.colorScheme.primary,
+                                Color(0xFF0A1220), 0.10f,
+                            ),
+                            blendColor(
+                                MaterialTheme.colorScheme.tertiary,
+                                Color(0xFF0A1220), 0.16f,
+                            ),
                         ),
                     )
                     val base = Modifier
@@ -2420,7 +2425,7 @@ private fun MessageRow(
                                 Modifier.background(userBrush)
                             } else {
                                 Modifier.background(
-                                    MaterialTheme.colorScheme.surfaceContainerLow,
+                                    MaterialTheme.colorScheme.surfaceContainerLowest,
                                 )
                             },
                         )
@@ -2428,9 +2433,9 @@ private fun MessageRow(
                         base
                     } else {
                         base.border(
-                            width = 0.7.dp,
+                            width = 0.8.dp,
                             color = MaterialTheme.colorScheme.outlineVariant
-                                .copy(alpha = 0.75f),
+                                .copy(alpha = 0.95f),
                             shape = shape,
                         )
                     }
@@ -2502,7 +2507,17 @@ private fun MessageRow(
                     (!isUser && !message.toolCallsJson.isNullOrBlank())
                 ) {
                     if (isUser) {
-                        MarkdownText(text = message.content)
+                        MarkdownText(
+                            text = message.content,
+                            baseStyle = MaterialTheme.typography.bodyLarge
+                                .copy(
+                                    color = if (bubbleStyle == "minimal") {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        Color.White
+                                    },
+                                ),
+                        )
                     } else {
                         MessageContent(
                             raw = message.content,
@@ -2609,14 +2624,19 @@ private fun MessageRow(
                             Text(
                                 text = timeText,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (isUser) {
+                                    Color.White.copy(alpha = 0.78f)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                             )
                         }
                         if (isUser) {
                             Text(
                                 text = " ✓✓",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFFFD98A),
                             )
                         }
                     }
@@ -3046,6 +3066,9 @@ private fun TypingDots(motionLevel: String) {
 private fun EmptyStateIllustration(accent: Color) {
     val primary = MaterialTheme.colorScheme.primary
     val soft = MaterialTheme.colorScheme.primaryContainer
+    val sparkA = MaterialTheme.colorScheme.wrongColor
+    val sparkB = MaterialTheme.colorScheme.growthColor
+    val sparkC = MaterialTheme.colorScheme.reviewColor
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
@@ -3054,9 +3077,9 @@ private fun EmptyStateIllustration(accent: Color) {
         val cx = size.width / 2f
         val cy = size.height / 2f
         // Halo
-        drawCircle(color = soft.copy(alpha = 0.55f), radius = 58.dp.toPx(), center = Offset(cx, cy))
+        drawCircle(color = soft.copy(alpha = 0.85f), radius = 58.dp.toPx(), center = Offset(cx, cy))
         drawCircle(
-            color = accent.copy(alpha = 0.35f),
+            color = accent.copy(alpha = 0.60f),
             radius = 58.dp.toPx(),
             center = Offset(cx, cy),
             style = Stroke(width = 1.5.dp.toPx()),
@@ -3067,12 +3090,12 @@ private fun EmptyStateIllustration(accent: Color) {
         val left = cx - bookW / 2f
         val top = cy - bookH / 2f + 8.dp.toPx()
         drawRect(
-            color = primary.copy(alpha = 0.16f),
+            color = primary.copy(alpha = 0.30f),
             topLeft = Offset(left, top),
             size = Size(bookW / 2f, bookH),
         )
         drawRect(
-            color = primary.copy(alpha = 0.28f),
+            color = primary.copy(alpha = 0.48f),
             topLeft = Offset(cx, top),
             size = Size(bookW / 2f, bookH),
         )
@@ -3104,8 +3127,13 @@ private fun EmptyStateIllustration(accent: Color) {
             Offset(cx + 48.dp.toPx(), cy - 50.dp.toPx()) to 6.dp.toPx(),
             Offset(cx + 62.dp.toPx(), cy - 18.dp.toPx()) to 4.dp.toPx(),
             Offset(cx - 64.dp.toPx(), cy - 8.dp.toPx()) to 4.dp.toPx(),
-        ).forEach { (center, radius) ->
-            drawCircle(color = accent.copy(alpha = 0.8f), radius = radius, center = center)
+        ).forEachIndexed { index, (center, radius) ->
+            val sparkColor = when (index % 3) {
+                0 -> sparkA
+                1 -> sparkB
+                else -> sparkC
+            }
+            drawCircle(color = sparkColor, radius = radius, center = center)
         }
     }
 }

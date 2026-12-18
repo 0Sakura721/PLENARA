@@ -11,13 +11,19 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
+import android.app.Activity
+import android.content.ContextWrapper
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -55,24 +61,24 @@ private val InkDark = darkColorScheme(
     onTertiary = Color(0xFF05241A),
     tertiaryContainer = Color(0xFF14382C),
     onTertiaryContainer = Color(0xFFCFF2E4),
-    background = Color(0xFF0A0C11),
+    background = Color(0xFF090D15),
     onBackground = Color(0xFFF2F4F8),
-    surface = Color(0xFF11141B),
+    surface = Color(0xFF121826),
     onSurface = Color(0xFFF2F4F8),
-    surfaceVariant = Color(0xFF1C212C),
-    onSurfaceVariant = Color(0xFF9AA3B5),
+    surfaceVariant = Color(0xFF222B3D),
+    onSurfaceVariant = Color(0xFFADB9CC),
     surfaceDim = Color(0xFF07090D),
     surfaceBright = Color(0xFF2A3142),
     surfaceContainerLowest = Color(0xFF06080B),
-    surfaceContainerLow = Color(0xFF0E1118),
-    surfaceContainer = Color(0xFF151922),
-    surfaceContainerHigh = Color(0xFF1D232F),
-    surfaceContainerHighest = Color(0xFF262E3D),
+    surfaceContainerLow = Color(0xFF111827),
+    surfaceContainer = Color(0xFF17202F),
+    surfaceContainerHigh = Color(0xFF202B3D),
+    surfaceContainerHighest = Color(0xFF2B3850),
     inverseSurface = Color(0xFFE9EDF4),
     inverseOnSurface = Color(0xFF141922),
     inversePrimary = Color(0xFF0B5FA5),
-    outline = Color(0xFF39435A),
-    outlineVariant = Color(0xFF232A38),
+    outline = Color(0xFF46536E),
+    outlineVariant = Color(0xFF2A3549),
     error = Color(0xFFFF6B6B),
     onError = Color(0xFF2A0505),
     errorContainer = Color(0xFF4A1618),
@@ -83,34 +89,34 @@ private val InkDark = darkColorScheme(
 private val PorcelainLight = lightColorScheme(
     primary = Color(0xFF0B6BCB),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFDCEBFB),
+    primaryContainer = Color(0xFFD3E6FB),
     onPrimaryContainer = Color(0xFF0A2E52),
     secondary = Color(0xFF4E6379),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE3EAF2),
+    secondaryContainer = Color(0xFFE1E7F0),
     onSecondaryContainer = Color(0xFF1E2E3E),
     tertiary = Color(0xFF0E7A5F),
     onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFD2F0E4),
+    tertiaryContainer = Color(0xFFC9EDDC),
     onTertiaryContainer = Color(0xFF07392A),
-    background = Color(0xFFF5F6F8),
-    onBackground = Color(0xFF14181F),
+    background = Color(0xFFF6F2EA),
+    onBackground = Color(0xFF171A21),
     surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF14181F),
-    surfaceVariant = Color(0xFFEBEEF3),
-    onSurfaceVariant = Color(0xFF5B6577),
-    surfaceDim = Color(0xFFDFE3EA),
+    onSurface = Color(0xFF171A21),
+    surfaceVariant = Color(0xFFEAE3D6),
+    onSurfaceVariant = Color(0xFF4A5468),
+    surfaceDim = Color(0xFFE3DCCE),
     surfaceBright = Color(0xFFFFFFFF),
     surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFFAFBFC),
-    surfaceContainer = Color(0xFFF0F2F6),
-    surfaceContainerHigh = Color(0xFFE7EBF1),
-    surfaceContainerHighest = Color(0xFFDDE3EC),
+    surfaceContainerLow = Color(0xFFFFFFFF),
+    surfaceContainer = Color(0xFFF3EEE3),
+    surfaceContainerHigh = Color(0xFFECE4D4),
+    surfaceContainerHighest = Color(0xFFE2D8C4),
     inverseSurface = Color(0xFF1B212C),
     inverseOnSurface = Color(0xFFF2F4F8),
     inversePrimary = Color(0xFF8FC2F5),
-    outline = Color(0xFFB9C2D1),
-    outlineVariant = Color(0xFFE1E6EE),
+    outline = Color(0xFF9AA5B5),
+    outlineVariant = Color(0xFFD8D2C4),
     error = Color(0xFFC62F3B),
     onError = Color.White,
     errorContainer = Color(0xFFF9DEDF),
@@ -320,7 +326,7 @@ private fun ColorScheme.withAccent(accent: Color, dark: Boolean): ColorScheme {
     fun containerOf(color: Color): Color = if (dark) {
         blendColor(color, background, 0.72f)
     } else {
-        blendColor(color, Color.White, 0.86f)
+        blendColor(color, Color.White, 0.80f)
     }
     fun onContainerOf(color: Color): Color = if (dark) {
         blendColor(color, Color.White, 0.78f)
@@ -428,6 +434,33 @@ fun PlenaraTheme(prefs: AppPreferences, content: @Composable () -> Unit) {
         prefs.stylePreset,
     ) {
         computeColors(prefs, dark, context)
+    }
+    // v0.10.2: system-bar icons follow the IN-APP theme, not the
+    // system uiMode. enableEdgeToEdge() alone keyed off the system
+    // setting, so an in-app light theme on a dark-mode phone showed
+    // white status-bar icons on a porcelain background (invisible).
+    val view = LocalView.current
+    val barBackground = colors.background
+    SideEffect {
+        if (!view.isInEditMode) {
+            var ctx: android.content.Context? = view.context
+            while (ctx is ContextWrapper && ctx !is Activity) {
+                ctx = ctx.baseContext
+            }
+            val window = (ctx as? Activity)?.window
+            if (window != null) {
+                @Suppress("DEPRECATION")
+                window.statusBarColor = android.graphics.Color.TRANSPARENT
+                @Suppress("DEPRECATION")
+                window.navigationBarColor = android.graphics.Color.TRANSPARENT
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !dark
+                controller.isAppearanceLightNavigationBars = !dark
+                // Keep the window backdrop in sync so overscroll /
+                // rotation never flashes a mismatched color.
+                window.decorView.setBackgroundColor(barBackground.toArgb())
+            }
+        }
     }
     MaterialTheme(
         colorScheme = colors,

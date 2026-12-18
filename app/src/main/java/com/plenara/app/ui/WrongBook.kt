@@ -117,9 +117,9 @@ fun WrongBookSection(viewModel: PlenaraViewModel, modifier: Modifier = Modifier)
             IconChip(glyph = "错", color = WrongBookWrongRed)
             Text(
                 "错题本",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.wrongColor,
                 modifier = Modifier.weight(1f),
             )
             if (wrongAnswers.isNotEmpty()) {

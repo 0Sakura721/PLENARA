@@ -56,7 +56,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -318,19 +320,21 @@ fun ReviewScreen(
                                     modifier = Modifier.size(52.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    val ringColor = MaterialTheme.colorScheme.primary
+                                    val ringColor = MaterialTheme.colorScheme.reviewColor
                                     val trackColor = MaterialTheme.colorScheme
-                                        .surfaceVariant
+                                        .reviewColor.copy(alpha = 0.16f)
                                     Canvas(modifier = Modifier.size(52.dp)) {
                                         drawArc(
                                             color = trackColor,
                                             startAngle = -90f,
                                             sweepAngle = 360f,
                                             useCenter = false,
-                                            style = Stroke(width = 6.dp.toPx()),
+                                            style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round),
                                         )
                                         drawArc(
-                                            color = ringColor,
+                                            brush = Brush.sweepGradient(
+                                                listOf(ringColor, ringColor.shiftHue(-36f), ringColor),
+                                            ),
                                             startAngle = -90f,
                                             sweepAngle = if (total == 0) {
                                                 0f
@@ -338,7 +342,7 @@ fun ReviewScreen(
                                                 360f * reviewedThisRound / total
                                             },
                                             useCenter = false,
-                                            style = Stroke(width = 6.dp.toPx()),
+                                            style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round),
                                         )
                                     }
                                     Text(
@@ -373,7 +377,7 @@ fun ReviewScreen(
                                             .clip(RoundedCornerShape(20.dp))
                                             .background(
                                                 MaterialTheme.colorScheme
-                                                    .surfaceVariant.copy(alpha = 0.55f),
+                                                    .growthColor.copy(alpha = 0.20f),
                                             ),
                                     )
                                 }
@@ -386,8 +390,8 @@ fun ReviewScreen(
                                             .clip(RoundedCornerShape(20.dp))
                                             .background(
                                                 MaterialTheme.colorScheme
-                                                    .secondaryContainer
-                                                    .copy(alpha = 0.55f),
+                                                    .reviewColor
+                                                    .copy(alpha = 0.20f),
                                             ),
                                     )
                                 }
@@ -402,7 +406,8 @@ fun ReviewScreen(
                                         Text(
                                             concept,
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.primary,
+                                            color = MaterialTheme.colorScheme.reviewColor,
+                                            fontWeight = FontWeight.Bold,
                                         )
                                         Spacer(Modifier.height(8.dp))
                                     }
@@ -465,10 +470,10 @@ fun ReviewScreen(
                                             ) {
                                                 rowGrades.forEach { (grade, label) ->
                                                     val gradeColor = when (grade) {
-                                                        0 -> Color(0xFFE05252)
-                                                        1 -> Color(0xFFF5B84C)
-                                                        2 -> Color(0xFF5EA8FF)
-                                                        else -> Color(0xFF2FA37C)
+                                                        0 -> Color(0xFFD63A3A)
+                                                        1 -> Color(0xFFC77400)
+                                                        2 -> Color(0xFF1D6FD1)
+                                                        else -> Color(0xFF12805C)
                                                     }
                                                     val intervalLabel = remember(
                                                         current.id, grade,
@@ -829,7 +834,7 @@ private fun ReviewFlatCard(
     content: @Composable () -> Unit,
 ) {
     val colors = CardDefaults.cardColors(
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
     )
     val border = BorderStroke(
         0.7.dp,
