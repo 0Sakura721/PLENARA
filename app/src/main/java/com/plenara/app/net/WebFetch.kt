@@ -25,13 +25,21 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.ResponseBody
 
-/** Result of fetching one web page as readable text. [error] is empty on success. */
+/**
+ * Result of fetching one web page as readable text. [error] is empty on
+ * success. [totalChars] is the full extracted length, [offset] the start
+ * of this slice within it, and [nextOffset] where to continue reading
+ * (-1 when this slice reaches the end).
+ */
 data class WebFetchResult(
     val ok: Boolean,
     val title: String,
     val text: String,
     val finalUrl: String,
     val error: String,
+    val totalChars: Int = 0,
+    val nextOffset: Int = -1,
+    val offset: Int = 0,
 )
 
 /**
@@ -49,8 +57,9 @@ data class WebFetchResult(
  * `Location` is validated before it is requested.
  *
  * Limits: connect 10s / read 20s per hop, 45s overall, response body read up
- * to ~1.5 MB, extracted text capped at the caller's `maxChars` (truncation
- * note included in the cap).
+ * to ~1.5 MB, extracted text sliced by the caller's `offset`/`maxChars`
+ * (continuation note included in the cap; see [WebFetchResult.nextOffset]).
+ * Images are kept as Markdown `![alt](src)` and tables as Markdown tables.
  */
 object WebFetcher {
 
@@ -59,9 +68,11 @@ object WebFetcher {
     private const val OVERALL_TIMEOUT_SECONDS = 45L
     private const val MIN_ARTICLE_CHARS = 200
     private const val MAX_TITLE_CHARS = 300
+    private const val MAX_TABLE_ROWS = 200
+    private const val MAX_TABLE_COLS = 20
+    private const val MAX_CELL_CHARS = 500
     private const val BLOCKED_MESSAGE = "出于安全原因，已阻止访问本地或内网地址"
     private const val BLOCKED_DNS_MARKER = "plenara-blocked-address"
-    private const val TRUNCATION_NOTE = "\n\n（内容过长，已截断）"
     private const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -154,13 +165,24 @@ object WebFetcher {
 
     private enum class WebFetchKind { HTML, PLAIN, SNIFF, UNSUPPORTED }
 
-    suspend fun fetch(url: String, maxChars: Int = 12000): WebFetchResult {
+    /**
+     * Fetches [url] and returns at most [maxChars] of extracted text
+     * starting at [offset] (for continuing a long page). The result's
+     * [WebFetchResult.totalChars] / [WebFetchResult.nextOffset] say how
+     * long the full text is and where to resume (-1 = end reached);
+     * a short note with the same information is appended to the text
+     * whenever this is not the whole page.
+     */
+    suspend fun fetch(url: String, maxChars: Int = 12000, offset: Int = 0): WebFetchResult {
         val trimmed = url.trim()
         if (maxChars <= 0) {
-            return failure(trimmed, "抓取失败：文本长度上限不正确")
+            return failure(trimmed, "抓取失败：文本长度上限不正确", offset)
+        }
+        if (offset < 0) {
+            return failure(trimmed, "抓取失败：续读位置不正确", offset)
         }
         if (trimmed.isEmpty()) {
-            return failure(trimmed, "抓取失败：网址为空")
+            return failure(trimmed, "抓取失败：网址为空", offset)
         }
         val parsed = trimmed.toHttpUrlOrNull()
             ?: return failure(
@@ -173,24 +195,41 @@ object WebFetcher {
                 } else {
                     "抓取失败：网址格式不正确"
                 },
+                offset,
             )
         val initialUrl = parsed.newBuilder().fragment(null).build()
-        validateUrlShape(initialUrl)?.let { return failure(initialUrl.toString(), it) }
+        validateUrlShape(initialUrl)?.let {
+            return failure(initialUrl.toString(), it, offset)
+        }
         return try {
-            withContext(Dispatchers.IO) { fetchBlocking(initialUrl, maxChars) }
+            val result = withContext(Dispatchers.IO) {
+                fetchBlocking(initialUrl, maxChars, offset)
+            }
+            if (result.offset == offset) result else result.copy(offset = offset)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            failure(trimmed, "抓取失败：${e.message ?: "未知错误"}")
+            failure(trimmed, "抓取失败：${e.message ?: "未知错误"}", offset)
         }
     }
 
-    private fun failure(finalUrl: String, error: String): WebFetchResult =
-        WebFetchResult(ok = false, title = "", text = "", finalUrl = finalUrl, error = error)
+    private fun failure(finalUrl: String, error: String, offset: Int = 0): WebFetchResult =
+        WebFetchResult(
+            ok = false,
+            title = "",
+            text = "",
+            finalUrl = finalUrl,
+            error = error,
+            offset = offset,
+        )
 
     /** Runs on the IO dispatcher; blocking DNS / HTTP happens here. */
-    private suspend fun fetchBlocking(initialUrl: HttpUrl, maxChars: Int): WebFetchResult {
+    private suspend fun fetchBlocking(
+        initialUrl: HttpUrl,
+        maxChars: Int,
+        offset: Int,
+    ): WebFetchResult {
         var currentUrl = initialUrl
         var currentCall: Call? = null
         val cancellationHandle =
@@ -288,7 +327,7 @@ object WebFetcher {
                     val charset = resolveCharset(mediaType?.parameter("charset"))
                     val decoded = String(bytes, charset)
                     val (title, rawText) = if (kind == WebFetchKind.HTML) {
-                        extractHtml(decoded)
+                        extractHtml(decoded, currentUrl.toString())
                     } else {
                         "" to normalizeLines(decoded, trimTrailingPipe = false)
                     }
@@ -299,14 +338,16 @@ object WebFetcher {
                             text = "",
                             finalUrl = currentUrl.toString(),
                             error = "未能从页面提取到正文内容（页面可能依赖 JavaScript 渲染）",
+                            offset = offset,
                         )
                     }
-                    return WebFetchResult(
-                        ok = true,
+                    return sliceResult(
                         title = title,
-                        text = capText(rawText, maxChars, forceNote = bodyTruncated),
+                        rawText = rawText,
                         finalUrl = currentUrl.toString(),
-                        error = "",
+                        maxChars = maxChars,
+                        offset = offset,
+                        bodyTruncated = bodyTruncated,
                     )
                 } finally {
                     response.close()
@@ -543,18 +584,18 @@ object WebFetcher {
     // Single-pass scanners instead of regexes over the whole document, so
     // malformed/adversarial markup cannot cause quadratic backtracking.
 
-    private fun extractHtml(html: String): Pair<String, String> {
+    private fun extractHtml(html: String, baseUrl: String): Pair<String, String> {
         val titleInner = extractTagInners(html, "title", maxCount = 1, unclosedToEnd = false)
             .firstOrNull()
         val title = if (titleInner == null) {
             ""
         } else {
-            safeTake(htmlToText(titleInner).replace('\n', ' ').trim(), MAX_TITLE_CHARS)
+            safeTake(htmlToText(titleInner, baseUrl).replace('\n', ' ').trim(), MAX_TITLE_CHARS)
         }
         val cleaned = stripUnwantedBlocks(html)
         val bodyInner = extractTagInners(cleaned, "body", maxCount = 1, unclosedToEnd = true)
             .firstOrNull() ?: cleaned
-        val fullText = htmlToText(bodyInner)
+        val fullText = htmlToText(bodyInner, baseUrl)
         val candidates = mutableListOf<String>()
         candidates.addAll(
             extractTagInners(bodyInner, "main", maxCount = 2, unclosedToEnd = true),
@@ -565,7 +606,7 @@ object WebFetcher {
         val bestCandidate = candidates
             .sortedByDescending { it.length }
             .take(3)
-            .map { htmlToText(it) }
+            .map { htmlToText(it, baseUrl) }
             .maxByOrNull { it.length }
         val text = if (bestCandidate != null && bestCandidate.length >= MIN_ARTICLE_CHARS) {
             bestCandidate
@@ -687,18 +728,80 @@ object WebFetcher {
         return results
     }
 
-    /** Converts an HTML fragment to readable plain text. */
-    private fun htmlToText(fragment: String): String {
+    /**
+     * Converts an HTML fragment to readable plain text. Images become
+     * Markdown `![alt](src)` (relative src resolved against [baseUrl],
+     * data: URIs and 1x1 tracking pixels dropped) and tables become
+     * Markdown tables (first row as header).
+     */
+    private fun htmlToText(fragment: String, baseUrl: String = ""): String {
         val lower = asciiLowercase(fragment)
         val out = StringBuilder(fragment.length)
+
+        // Table state: rows/cells are collected and rendered as Markdown
+        // when the outermost </table> closes. Nested tables flatten into
+        // the enclosing cell's text.
+        var tableDepth = 0
+        val tableRows = mutableListOf<List<String>>()
+        var currentRow: MutableList<String>? = null
+        var cellBuffer: StringBuilder? = null
+
+        fun appendText(text: String) {
+            val cell = cellBuffer
+            when {
+                cell != null -> cell.append(text)
+                tableDepth == 0 -> out.append(text)
+                else -> Unit // text between rows/cells is structure, drop it
+            }
+        }
+
+        fun finishCell() {
+            val cell = cellBuffer ?: return
+            val row = currentRow ?: mutableListOf<String>().also { currentRow = it }
+            val cleaned = decodeEntities(cell.toString())
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .replace("|", "\\|")
+            row.add(cleaned.take(MAX_CELL_CHARS))
+            cellBuffer = null
+        }
+
+        fun finishRow() {
+            finishCell()
+            val row = currentRow ?: return
+            if (row.any { it.isNotEmpty() } && tableRows.size < MAX_TABLE_ROWS) {
+                tableRows.add(row.toList())
+            }
+            currentRow = null
+        }
+
+        fun finishTable() {
+            finishRow()
+            if (tableRows.isNotEmpty()) {
+                val cols = minOf(MAX_TABLE_COLS, tableRows.maxOf { it.size })
+                out.append('\n')
+                tableRows.forEachIndexed { index, row ->
+                    val cells = List(cols) { row.getOrElse(it) { "" } }
+                    out.append("| ").append(cells.joinToString(" | ")).append(" |\n")
+                    if (index == 0) {
+                        out.append("| ")
+                            .append(List(cols) { "---" }.joinToString(" | "))
+                            .append(" |\n")
+                    }
+                }
+                out.append('\n')
+            }
+            tableRows.clear()
+        }
+
         var i = 0
         while (i < fragment.length) {
             val lt = fragment.indexOf('<', i)
             if (lt == -1) {
-                out.append(fragment, i, fragment.length)
+                appendText(fragment.substring(i))
                 break
             }
-            out.append(fragment, i, lt)
+            appendText(fragment.substring(i, lt))
             if (lower.startsWith("<!--", lt)) {
                 val end = lower.indexOf("-->", lt + 4)
                 i = if (end == -1) fragment.length else end + 3
@@ -707,10 +810,10 @@ object WebFetcher {
             if (lower.startsWith("<![cdata[", lt)) {
                 val end = lower.indexOf("]]>", lt + 9)
                 if (end == -1) {
-                    out.append(fragment, lt + 9, fragment.length)
+                    appendText(fragment.substring(lt + 9))
                     i = fragment.length
                 } else {
-                    out.append(fragment, lt + 9, end)
+                    appendText(fragment.substring(lt + 9, end))
                     i = end + 3
                 }
                 continue
@@ -722,33 +825,85 @@ object WebFetcher {
             }
             val parsed = parseTagName(lower, lt)
             if (parsed == null) {
-                out.append('<')
+                appendText("<")
                 i = lt + 1
                 continue
             }
             val (name, isClosing) = parsed
             val afterName = lt + (if (isClosing) 2 else 1) + name.length
             if (!hasTagBoundary(fragment, afterName)) {
-                out.append('<')
+                appendText("<")
                 i = lt + 1
                 continue
             }
             val tagEnd = findTagEnd(fragment, lt)
             if (tagEnd == -1) {
-                out.append(fragment, lt, fragment.length)
+                appendText(fragment.substring(lt))
                 break
             }
             when {
+                !isClosing && name == "table" -> tableDepth++
+                isClosing && name == "table" -> {
+                    if (tableDepth > 0) {
+                        tableDepth--
+                        if (tableDepth == 0) finishTable()
+                    }
+                }
+                tableDepth == 1 && !isClosing && name == "tr" -> {
+                    finishRow()
+                    currentRow = mutableListOf()
+                }
+                tableDepth == 1 && isClosing && name == "tr" -> finishRow()
+                tableDepth == 1 && !isClosing && (name == "td" || name == "th") -> {
+                    finishCell()
+                    if (currentRow == null) currentRow = mutableListOf()
+                    cellBuffer = StringBuilder()
+                }
+                tableDepth == 1 && isClosing && (name == "td" || name == "th") ->
+                    finishCell()
+                !isClosing && name == "img" ->
+                    appendText(imageMarkdown(fragment.substring(lt, tagEnd + 1), baseUrl))
+                tableDepth > 0 && !isClosing && name == "br" -> appendText(" ")
+                tableDepth > 0 -> Unit
                 !isClosing && (name == "br" || name == "hr") -> out.append('\n')
                 !isClosing && name == "li" -> out.append("\n- ")
-                !isClosing && (name in HEADING_TAGS || name == "tr") -> out.append('\n')
-                isClosing && (name == "td" || name == "th") -> out.append(" | ")
+                !isClosing && name in HEADING_TAGS -> out.append('\n')
                 isClosing && name in BLOCK_TAGS -> out.append('\n')
                 else -> Unit
             }
             i = tagEnd + 1
         }
+        if (tableDepth > 0) finishTable()
         return normalizeLines(decodeEntities(out.toString()), trimTrailingPipe = true)
+    }
+
+    /** Markdown for one `<img>` tag, or "" when it carries no information. */
+    private fun imageMarkdown(tag: String, baseUrl: String): String {
+        val attrs = HashMap<String, String>()
+        val attrRegex = Regex("""([A-Za-z][\w-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
+        for (match in attrRegex.findAll(tag)) {
+            val name = match.groupValues[1].lowercase(Locale.ROOT)
+            val value = match.groupValues[2].ifEmpty {
+                match.groupValues[3].ifEmpty { match.groupValues[4] }
+            }
+            attrs.putIfAbsent(name, value)
+        }
+        val width = attrs["width"]?.toIntOrNull()
+        val height = attrs["height"]?.toIntOrNull()
+        if (width != null && height != null && width in 0..1 && height in 0..1) {
+            return "" // tracking pixel
+        }
+        val alt = decodeEntities(attrs["alt"].orEmpty())
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .replace("[", "")
+            .replace("]", "")
+        val src = decodeEntities(attrs["src"].orEmpty()).trim()
+        if (src.isEmpty() || src.startsWith("data:", ignoreCase = true)) {
+            return if (alt.isEmpty()) "" else " [图片：$alt] "
+        }
+        val resolved = baseUrl.toHttpUrlOrNull()?.resolve(src)?.toString() ?: src
+        return " ![$alt]($resolved) "
     }
 
     /**
@@ -850,7 +1005,7 @@ object WebFetcher {
             .lineSequence()
             .map { line ->
                 var cleaned = INLINE_WHITESPACE_REGEX.replace(line, " ").trim()
-                if (trimTrailingPipe) {
+                if (trimTrailingPipe && !cleaned.startsWith("|")) {
                     cleaned = cleaned.trimEnd('|').trim()
                 }
                 cleaned
@@ -858,16 +1013,93 @@ object WebFetcher {
             .filter { it.isNotEmpty() }
             .joinToString("\n")
 
-    /** Caps [text] at [maxChars] including the truncation note when cut. */
-    private fun capText(text: String, maxChars: Int, forceNote: Boolean): String {
-        if (text.length <= maxChars && !forceNote) return text
-        if (forceNote && text.length + TRUNCATION_NOTE.length <= maxChars) {
-            return text + TRUNCATION_NOTE
+    /**
+     * Slices [rawText] at [offset] for at most [maxChars] (continuation
+     * note included in the cap) and reports total length / next offset.
+     */
+    private fun sliceResult(
+        title: String,
+        rawText: String,
+        finalUrl: String,
+        maxChars: Int,
+        offset: Int,
+        bodyTruncated: Boolean,
+    ): WebFetchResult {
+        val total = rawText.length
+        val start = offset.coerceIn(0, total)
+        if (start >= total) {
+            return WebFetchResult(
+                ok = true,
+                title = title,
+                text = "（已到达全文末尾，全文共 $total 字）",
+                finalUrl = finalUrl,
+                error = "",
+                totalChars = total,
+                nextOffset = -1,
+                offset = offset,
+            )
         }
-        if (maxChars <= TRUNCATION_NOTE.length) {
-            return safeTake(text, maxChars)
+        val wholePage = start == 0 && total <= maxChars && !bodyTruncated
+        if (wholePage) {
+            return WebFetchResult(
+                ok = true,
+                title = title,
+                text = rawText,
+                finalUrl = finalUrl,
+                error = "",
+                totalChars = total,
+                nextOffset = -1,
+                offset = offset,
+            )
         }
-        return safeTake(text, maxChars - TRUNCATION_NOTE.length).trimEnd() + TRUNCATION_NOTE
+        // Reserve room for the note; estimate with the longest form so the
+        // final text (note included) stays within maxChars.
+        val estimateEnd = minOf(total, start + maxChars)
+        val noteLength = sliceNote(total, start, estimateEnd, bodyTruncated, hasMore = true)
+            .length
+        val budget = if (maxChars > noteLength + 40) maxChars - noteLength else maxChars
+        var end = minOf(total, start + budget)
+        if (end < total && end > start &&
+            Character.isHighSurrogate(rawText[end - 1])
+        ) {
+            end--
+        }
+        val hasMore = end < total
+        val text = if (budget == maxChars) {
+            // Tiny cap: fields still carry total/nextOffset, skip the note.
+            rawText.substring(start, end)
+        } else {
+            rawText.substring(start, end) +
+                sliceNote(total, start, end, bodyTruncated, hasMore)
+        }
+        return WebFetchResult(
+            ok = true,
+            title = title,
+            text = text,
+            finalUrl = finalUrl,
+            error = "",
+            totalChars = total,
+            nextOffset = if (hasMore) end else -1,
+            offset = offset,
+        )
+    }
+
+    private fun sliceNote(
+        total: Int,
+        start: Int,
+        end: Int,
+        bodyTruncated: Boolean,
+        hasMore: Boolean,
+    ): String = buildString {
+        append("\n\n（全文共 ").append(total).append(" 字，本段为第 ")
+            .append(start + 1).append("–").append(end).append(" 字")
+        if (hasMore) {
+            append("，续读请用 offset=").append(end)
+        } else {
+            append("，已到末尾")
+        }
+        if (bodyTruncated) append("；页面过长，仅抓取到前一部分")
+        append("）")
     }
 
     /** Like [String.take] but never splits a surrogate pair. */
