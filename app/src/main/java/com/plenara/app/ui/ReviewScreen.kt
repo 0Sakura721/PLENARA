@@ -1,22 +1,30 @@
 package com.plenara.app.ui
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -33,8 +41,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.plenara.app.PlenaraViewModel
 import com.plenara.app.data.ConceptEntity
@@ -44,6 +54,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ReviewScreen(
     viewModel: PlenaraViewModel,
@@ -56,6 +67,8 @@ fun ReviewScreen(
     val flashcards by viewModel.flashcards.collectAsState()
     val sessions by viewModel.sessions.collectAsState()
     val timestamps by viewModel.messageTimestamps.collectAsState()
+    val adaptive = LocalAdaptive.current
+    val gridColumns = if (adaptive.isWide) minOf(adaptive.gridColumns, 3) else 1
 
     val now = remember(concepts, flashcards) { System.currentTimeMillis() }
     val dueCards = flashcards
@@ -78,394 +91,418 @@ fun ReviewScreen(
     var deleteCardTarget by remember { mutableStateOf<FlashcardEntity?>(null) }
     var deleteConceptTarget by remember { mutableStateOf<ConceptEntity?>(null) }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(top = 16.dp),
-        ) {
-            Text("复习", style = MaterialTheme.typography.headlineSmall)
-            Text(
-                "今日到期：闪卡 ${dueCards.size} 张 · 概念 ${dueConcepts.size} 个。" +
-                    "按真实记忆作答，间隔会随你的表现调整。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                listOf("闪卡复习", "错题本", "知识地图", "资料库")
-                    .forEachIndexed { index, label ->
-                        if (section == index) {
-                            Button(
-                                onClick = { section = index },
-                                contentPadding = PaddingValues(horizontal = 4.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(
-                                    label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                )
-                            }
-                        } else {
-                            OutlinedButton(
-                                onClick = { section = index },
-                                contentPadding = PaddingValues(horizontal = 4.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(
-                                    label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                    }
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(top = 12.dp),
-        ) {
-            when (section) {
-                1 -> LazyColumn(
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    item { WrongBookSection(viewModel = viewModel) }
-                    item { Spacer(Modifier.height(16.dp)) }
-                }
-                2 -> LazyColumn(
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    item {
-                        KnowledgeMapSection(
-                            viewModel = viewModel,
-                            onStartConcept = { name ->
-                                viewModel.startConceptSession(name)
-                                onOpenSession()
-                            },
-                        )
-                    }
-                    item { Spacer(Modifier.height(16.dp)) }
-                }
-                3 -> SourcesScreen(
-                    viewModel = viewModel,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                else -> LazyColumn(
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-
-        // 闪卡复习
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+    AdaptiveCenter(maxWidth = 1100.dp, modifier = modifier) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 16.dp),
             ) {
                 Text(
-                    "闪卡复习",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f),
+                    "复习",
+                    style = if (adaptive.shortHeight) {
+                        MaterialTheme.typography.titleLarge
+                    } else {
+                        MaterialTheme.typography.headlineSmall
+                    },
+                    fontWeight = FontWeight.SemiBold,
                 )
-                TextButton(onClick = { showAddCard = true }) { Text("手动添加") }
-            }
-        }
-        item {
-            val current = dueCards.firstOrNull()
-            if (current == null) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        if (reviewedThisRound > 0) {
-                            Text(
-                                "本轮复习完成，共复习 $reviewedThisRound 张。",
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
-                            TextButton(onClick = { reviewedThisRound = 0 }) {
-                                Text("重置计数")
-                            }
-                        } else if (flashcards.isEmpty()) {
-                            Text(
-                                "还没有闪卡。学习过程中 PLENARA 会自动生成，也可以手动添加。",
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
-                        } else {
-                            Text(
-                                "到期闪卡已全部复习完，共 ${flashcards.size} 张闪卡在计划中。",
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
-                        }
-                    }
-                }
-            } else {
-                val total = reviewedThisRound + dueCards.size
-                val flipped = flippedCardId == current.id
-                Column {
+                if (!adaptive.shortHeight) {
                     Text(
-                        "第 ${reviewedThisRound + 1} / $total 张",
+                        "今日到期：闪卡 ${dueCards.size} 张 · 概念 ${dueConcepts.size} 个。" +
+                            "按真实记忆作答，间隔会随你的表现调整。",
                         style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp),
                     )
-                    LinearProgressIndicator(
-                        progress = {
-                            if (total == 0) 0f else reviewedThisRound.toFloat() / total
-                        },
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                    )
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 12.dp)
-                            .clickable {
-                                flippedCardId = if (flipped) null else current.id
-                            },
-                    ) {
-                        Column(modifier = Modifier.padding(20.dp)) {
-                            current.concept?.takeIf { it.isNotBlank() }?.let { concept ->
-                                Text(
-                                    concept,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Spacer(Modifier.height(8.dp))
-                            }
-                            Text(
-                                if (flipped) current.back else current.front,
-                                style = MaterialTheme.typography.titleLarge,
-                            )
-                            Text(
-                                if (flipped) "点按卡片回到正面" else "先在心里作答，再点按卡片看答案",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 12.dp),
-                            )
-                        }
-                    }
-                    if (flipped) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            listOf("忘了", "模糊", "记得", "熟练").forEachIndexed { grade, label ->
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf("闪卡复习", "错题本", "知识地图", "资料库")
+                        .forEachIndexed { index, label ->
+                            if (section == index) {
+                                Button(
+                                    onClick = { section = index },
+                                    contentPadding = PaddingValues(horizontal = 4.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 2,
+                                    )
+                                }
+                            } else {
                                 OutlinedButton(
-                                    onClick = {
-                                        viewModel.gradeCard(current, grade)
-                                        reviewedThisRound++
-                                        flippedCardId = null
-                                    },
+                                    onClick = { section = index },
+                                    contentPadding = PaddingValues(horizontal = 4.dp),
                                     modifier = Modifier.weight(1f),
-                                ) { Text(label) }
+                                ) {
+                                    Text(
+                                        label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 2,
+                                    )
+                                }
                             }
                         }
-                    }
                 }
             }
-        }
 
-        // 全部闪卡（可折叠）
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
             ) {
-                Text(
-                    "全部闪卡（${flashcards.size}）",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = { showAllCards = !showAllCards }) {
-                    Text(if (showAllCards) "收起" else "展开")
+                when (section) {
+                    1 -> LazyColumn(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        item { WrongBookSection(viewModel = viewModel) }
+                        item { Spacer(Modifier.height(16.dp)) }
+                    }
+                    2 -> LazyColumn(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        item {
+                            KnowledgeMapSection(
+                                viewModel = viewModel,
+                                onStartConcept = { name ->
+                                    viewModel.startConceptSession(name)
+                                    onOpenSession()
+                                },
+                            )
+                        }
+                        item { Spacer(Modifier.height(16.dp)) }
+                    }
+                    3 -> SourcesScreen(
+                        viewModel = viewModel,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    else -> LazyColumn(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+
+            // 闪卡复习
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ReviewSectionTitle("闪卡复习", modifier = Modifier.weight(1f))
+                    TextButton(onClick = { showAddCard = true }) { Text("手动添加") }
                 }
             }
-        }
-        if (showAllCards) {
-            if (flashcards.isEmpty()) {
-                item {
-                    Text(
-                        "暂无闪卡。",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            } else {
-                items(
-                    flashcards.sortedBy { it.nextReviewAt },
-                    key = { "card-" + it.id },
-                ) { card ->
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Text(
-                                card.front,
-                                style = MaterialTheme.typography.titleSmall,
-                            )
-                            Text(
-                                card.back,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 4.dp),
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                val conceptText = card.concept
-                                    ?.takeIf { it.isNotBlank() }
-                                    ?.let { "$it · " } ?: ""
-                                Text(
-                                    conceptText + if (card.nextReviewAt <= now) {
-                                        "已到期"
+            item {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    Column(
+                        modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(),
+                    ) {
+                        val current = dueCards.firstOrNull()
+                        if (current == null) {
+                            ReviewFlatCard(modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(16.dp)) {
+                                    if (reviewedThisRound > 0) {
+                                        Text(
+                                            "本轮复习完成，共复习 $reviewedThisRound 张。",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                        )
+                                        TextButton(onClick = { reviewedThisRound = 0 }) {
+                                            Text("重置计数")
+                                        }
+                                    } else if (flashcards.isEmpty()) {
+                                        Text(
+                                            "还没有闪卡。学习过程中 PLENARA 会自动生成，也可以手动添加。",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                        )
                                     } else {
-                                        "下次复习 ${reviewDateText(card.nextReviewAt)}"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(onClick = { deleteCardTarget = card }) {
-                                    Text("删除")
+                                        Text(
+                                            "到期闪卡已全部复习完，共 ${flashcards.size} 张闪卡在计划中。",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            val total = reviewedThisRound + dueCards.size
+                            val flipped = flippedCardId == current.id
+                            Text(
+                                "第 ${reviewedThisRound + 1} / $total 张",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            LinearProgressIndicator(
+                                progress = {
+                                    if (total == 0) 0f else reviewedThisRound.toFloat() / total
+                                },
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                            )
+                            ReviewFlatCard(
+                                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                                onClick = {
+                                    flippedCardId = if (flipped) null else current.id
+                                },
+                            ) {
+                                Column(modifier = Modifier.padding(20.dp)) {
+                                    current.concept?.takeIf { it.isNotBlank() }?.let { concept ->
+                                        Text(
+                                            concept,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                    }
+                                    Text(
+                                        if (flipped) current.back else current.front,
+                                        style = MaterialTheme.typography.titleLarge,
+                                    )
+                                    Text(
+                                        if (flipped) {
+                                            "点按卡片回到正面"
+                                        } else {
+                                            "先在心里作答，再点按卡片看答案"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(top = 12.dp),
+                                    )
+                                }
+                            }
+                            if (flipped) {
+                                val gradeLabels = listOf("忘了", "模糊", "记得", "熟练")
+                                val gradeColumns = if (adaptive.widthDp < 420f) 2 else 4
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    gradeLabels.withIndex().chunked(gradeColumns)
+                                        .forEach { rowGrades ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                rowGrades.forEach { (grade, label) ->
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            viewModel.gradeCard(current, grade)
+                                                            reviewedThisRound++
+                                                            flippedCardId = null
+                                                        },
+                                                        modifier = Modifier.weight(1f),
+                                                    ) { Text(label) }
+                                                }
+                                                repeat(gradeColumns - rowGrades.size) {
+                                                    Spacer(Modifier.weight(1f))
+                                                }
+                                            }
+                                        }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
 
-        // 概念掌握
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "概念掌握",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = { showAddConcept = true }) { Text("手动添加") }
-            }
-        }
-        if (concepts.isEmpty()) {
+            // 全部闪卡（可折叠）
             item {
-                Text(
-                    "还没有追踪中的概念。开始一次学习后，概念会根据你的表现出现在这里。",
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-            }
-        }
-        if (dueConcepts.isNotEmpty()) {
-            item { Text("到期概念", style = MaterialTheme.typography.titleSmall) }
-            items(dueConcepts, key = { "due-" + it.name }) { concept ->
-                ConceptRow(
-                    concept = concept,
-                    now = now,
-                    showReviewActions = true,
-                    onRemembered = { viewModel.reviewConcept(concept, remembered = true) },
-                    onForgot = { viewModel.reviewConcept(concept, remembered = false) },
-                    onEdit = { editConceptTarget = concept },
-                    onDelete = { deleteConceptTarget = concept },
-                )
-            }
-        }
-        if (concepts.isNotEmpty()) {
-            item { Text("全部概念", style = MaterialTheme.typography.titleSmall) }
-            items(
-                concepts.sortedBy { it.mastery },
-                key = { "all-" + it.name },
-            ) { concept ->
-                ConceptRow(
-                    concept = concept,
-                    now = now,
-                    showReviewActions = false,
-                    onRemembered = {},
-                    onForgot = {},
-                    onEdit = { editConceptTarget = concept },
-                    onDelete = { deleteConceptTarget = concept },
-                )
-            }
-        }
-
-        // 学习统计
-        item {
-            Text(
-                "学习统计",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-        item {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        "会话 ${sessions.size} · 消息 ${timestamps.size} · " +
-                            "概念 ${concepts.size} · 闪卡 ${flashcards.size}",
-                        style = MaterialTheme.typography.bodyLarge,
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ReviewSectionTitle(
+                        "全部闪卡（${flashcards.size}）",
+                        modifier = Modifier.weight(1f),
                     )
-                    Text(
-                        "平均掌握度 $averageMastery% · 连续学习 $streak 天",
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                    if (concepts.isNotEmpty()) {
-                        Spacer(Modifier.height(16.dp))
-                        Text("掌握度分布", style = MaterialTheme.typography.titleSmall)
-                        Spacer(Modifier.height(8.dp))
-                        val buckets = remember(concepts) {
-                            val counts = IntArray(5)
-                            concepts.forEach { concept ->
-                                val index = (concept.mastery * 5).toInt().coerceIn(0, 4)
-                                counts[index]++
-                            }
-                            counts.toList()
-                        }
-                        ReviewBars(buckets)
+                    TextButton(onClick = { showAllCards = !showAllCards }) {
+                        Text(if (showAllCards) "收起" else "展开")
+                    }
+                }
+            }
+            if (showAllCards) {
+                if (flashcards.isEmpty()) {
+                    item {
+                        Text(
+                            "暂无闪卡。",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                } else {
+                    items(
+                        flashcards.sortedBy { it.nextReviewAt }.chunked(gridColumns),
+                    ) { rowCards ->
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            listOf("0–20%", "20–40%", "40–60%", "60–80%", "80–100%").forEach {
-                                Text(
-                                    it,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            rowCards.forEach { card ->
+                                FlashcardListCard(
+                                    card = card,
+                                    now = now,
+                                    onDelete = { deleteCardTarget = card },
+                                    modifier = Modifier.weight(1f).fillMaxHeight(),
                                 )
+                            }
+                            repeat(gridColumns - rowCards.size) {
+                                Spacer(Modifier.weight(1f))
                             }
                         }
                     }
-                    Spacer(Modifier.height(16.dp))
-                    Text("最近 7 天活跃度", style = MaterialTheme.typography.titleSmall)
-                    Spacer(Modifier.height(8.dp))
-                    val last7 = remember(timestamps) { reviewLast7Days(timestamps) }
-                    ReviewBars(last7.map { it.second })
+                }
+            }
+
+            // 概念掌握
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ReviewSectionTitle("概念掌握", modifier = Modifier.weight(1f))
+                    TextButton(onClick = { showAddConcept = true }) { Text("手动添加") }
+                }
+            }
+            if (concepts.isEmpty()) {
+                item {
+                    Text(
+                        "还没有追踪中的概念。开始一次学习后，概念会根据你的表现出现在这里。",
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                }
+            }
+            if (dueConcepts.isNotEmpty()) {
+                item { ReviewSectionTitle("到期概念") }
+                items(dueConcepts.chunked(gridColumns)) { rowConcepts ->
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        last7.forEach { (label, _) ->
-                            Text(
-                                label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        rowConcepts.forEach { concept ->
+                            ConceptRow(
+                                concept = concept,
+                                now = now,
+                                showReviewActions = true,
+                                onRemembered = {
+                                    viewModel.reviewConcept(concept, remembered = true)
+                                },
+                                onForgot = {
+                                    viewModel.reviewConcept(concept, remembered = false)
+                                },
+                                onEdit = { editConceptTarget = concept },
+                                onDelete = { deleteConceptTarget = concept },
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                            )
+                        }
+                        repeat(gridColumns - rowConcepts.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+            if (concepts.isNotEmpty()) {
+                item { ReviewSectionTitle("全部概念") }
+                items(concepts.sortedBy { it.mastery }.chunked(gridColumns)) { rowConcepts ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        rowConcepts.forEach { concept ->
+                            ConceptRow(
+                                concept = concept,
+                                now = now,
+                                showReviewActions = false,
+                                onRemembered = {},
+                                onForgot = {},
+                                onEdit = { editConceptTarget = concept },
+                                onDelete = { deleteConceptTarget = concept },
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                            )
+                        }
+                        repeat(gridColumns - rowConcepts.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+
+            // 学习统计
+            item {
+                ReviewSectionTitle("学习统计", modifier = Modifier.padding(top = 4.dp))
+            }
+            item {
+                val buckets = remember(concepts) {
+                    val counts = IntArray(5)
+                    concepts.forEach { concept ->
+                        val index = (concept.mastery * 5).toInt().coerceIn(0, 4)
+                        counts[index]++
+                    }
+                    counts.toList()
+                }
+                val last7 = remember(timestamps) { reviewLast7Days(timestamps) }
+                ReviewFlatCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            "会话 ${sessions.size} · 消息 ${timestamps.size} · " +
+                                "概念 ${concepts.size} · 闪卡 ${flashcards.size}",
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                        Text(
+                            "平均掌握度 $averageMastery% · 连续学习 $streak 天",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        if (adaptive.isWide && concepts.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                            ) {
+                                ReviewStatChart(
+                                    title = "掌握度分布",
+                                    values = buckets,
+                                    labels = listOf("0–20%", "20–40%", "40–60%", "60–80%", "80–100%"),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                ReviewStatChart(
+                                    title = "最近 7 天活跃度",
+                                    values = last7.map { it.second },
+                                    labels = last7.map { it.first },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        } else {
+                            if (concepts.isNotEmpty()) {
+                                ReviewStatChart(
+                                    title = "掌握度分布",
+                                    values = buckets,
+                                    labels = listOf("0–20%", "20–40%", "40–60%", "60–80%", "80–100%"),
+                                )
+                                Spacer(Modifier.height(16.dp))
+                            }
+                            ReviewStatChart(
+                                title = "最近 7 天活跃度",
+                                values = last7.map { it.second },
+                                labels = last7.map { it.first },
                             )
                         }
                     }
                 }
             }
-        }
 
-                    item { Spacer(Modifier.height(16.dp)) }
+                        item { Spacer(Modifier.height(16.dp)) }
+                    }
                 }
             }
         }
-    }
 
+    }
     if (showAddCard) {
         AddCardDialog(
             onDismiss = { showAddCard = false },
@@ -545,6 +582,107 @@ fun ReviewScreen(
     }
 }
 
+/** Flat Telegram-style card: no elevation, hairline border, 18dp radius. */
+@Composable
+private fun ReviewFlatCard(
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    val colors = CardDefaults.cardColors(
+        containerColor = MaterialTheme.colorScheme.surface,
+    )
+    val border = BorderStroke(
+        0.6.dp,
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+    )
+    val elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    if (onClick != null) {
+        Card(
+            onClick = onClick,
+            modifier = modifier,
+            shape = RoundedCornerShape(18.dp),
+            colors = colors,
+            elevation = elevation,
+            border = border,
+        ) { content() }
+    } else {
+        Card(
+            modifier = modifier,
+            shape = RoundedCornerShape(18.dp),
+            colors = colors,
+            elevation = elevation,
+            border = border,
+        ) { content() }
+    }
+}
+
+/** Accent section title matching TelegramSectionHeader, without its indent. */
+@Composable
+private fun ReviewSectionTitle(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun FlashcardListCard(
+    card: FlashcardEntity,
+    now: Long,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    ReviewFlatCard(modifier = modifier) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ChatAvatar(
+                    name = card.concept?.takeIf { it.isNotBlank() } ?: card.front,
+                    size = 38.dp,
+                )
+                Text(
+                    card.front,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Text(
+                card.back,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val conceptText = card.concept
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { "$it · " } ?: ""
+                Text(
+                    conceptText + if (card.nextReviewAt <= now) {
+                        "已到期"
+                    } else {
+                        "下次复习 ${reviewDateText(card.nextReviewAt)}"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onDelete) { Text("删除") }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ConceptRow(
     concept: ConceptEntity,
@@ -554,21 +692,51 @@ private fun ConceptRow(
     onForgot: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    concept.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    "${(concept.mastery * 100).toInt()}%",
-                    style = MaterialTheme.typography.titleMedium,
-                )
+    ReviewFlatCard(modifier = modifier) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ChatAvatar(name = concept.name, size = 42.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        concept.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        when {
+                            concept.nextReviewAt <= 0L -> "下次复习：未安排"
+                            concept.nextReviewAt <= now -> "下次复习：已到期"
+                            else -> "下次复习：${reviewDateText(concept.nextReviewAt)}"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        "${(concept.mastery * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                    )
+                }
             }
-            Spacer(Modifier.height(8.dp))
             LinearProgressIndicator(
                 progress = { concept.mastery.toFloat().coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth(),
@@ -578,31 +746,45 @@ private fun ConceptRow(
                     "易错点：$misconception",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(top = 8.dp),
                 )
             }
-            Text(
-                when {
-                    concept.nextReviewAt <= 0L -> "下次复习：未安排"
-                    concept.nextReviewAt <= now -> "下次复习：已到期"
-                    else -> "下次复习：${reviewDateText(concept.nextReviewAt)}"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (showReviewActions) {
                     OutlinedButton(onClick = onForgot) { Text("忘了") }
-                    Spacer(Modifier.padding(horizontal = 4.dp))
                     OutlinedButton(onClick = onRemembered) { Text("记得") }
                 }
-                Spacer(Modifier.weight(1f))
                 TextButton(onClick = onEdit) { Text("编辑") }
                 TextButton(onClick = onDelete) { Text("删除") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReviewStatChart(
+    title: String,
+    values: List<Int>,
+    labels: List<String>,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier) {
+        Text(title, style = MaterialTheme.typography.titleSmall)
+        Spacer(Modifier.height(8.dp))
+        ReviewBars(values)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            labels.forEach { label ->
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }

@@ -3,6 +3,7 @@ package com.plenara.app.ui
 import android.content.Context
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -54,10 +55,15 @@ fun AudioCard(audio: AudioData, modifier: Modifier = Modifier) {
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            containerColor = MaterialTheme.colorScheme.surface,
         ),
+        border = BorderStroke(
+            0.6.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -111,8 +117,12 @@ fun AudioCard(audio: AudioData, modifier: Modifier = Modifier) {
                         color = if (isCurrent) {
                             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
                         } else {
-                            MaterialTheme.colorScheme.surface
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                         },
+                        border = BorderStroke(
+                            0.6.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                        ),
                     ) {
                         Column(
                             modifier = Modifier.padding(

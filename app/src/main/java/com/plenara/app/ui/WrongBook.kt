@@ -8,6 +8,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -61,9 +66,13 @@ private enum class WrongFilter(val label: String) {
  * 支持隐藏答案重做、标记已掌握与删除。
  * 设计为嵌入已有滚动容器（如复习页 LazyColumn 的一个 item）。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WrongBookSection(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
     val wrongAnswers by viewModel.wrongAnswers.collectAsState()
+    val adaptive = LocalAdaptive.current
+    // Wrong-answer cards are content-heavy: at most two columns on wide screens.
+    val columns = if (adaptive.isWide) minOf(adaptive.gridColumns, 2) else 1
 
     var filter by remember { mutableStateOf(WrongFilter.ALL) }
     var conceptFilter by remember { mutableStateOf<String?>(null) }
@@ -105,9 +114,12 @@ fun WrongBookSection(viewModel: PlenaraViewModel, modifier: Modifier = Modifier)
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            IconChip(glyph = "错", color = WrongBookWrongRed)
             Text(
                 "错题本",
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.weight(1f),
             )
             if (wrongAnswers.isNotEmpty()) {
@@ -179,13 +191,26 @@ fun WrongBookSection(viewModel: PlenaraViewModel, modifier: Modifier = Modifier)
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
-                filtered.forEach { item ->
-                    WrongAnswerCard(
-                        item = item,
-                        onRedo = { selected -> viewModel.redoWrongAnswer(item, selected) },
-                        onMarkMastered = { viewModel.markWrongMastered(item) },
-                        onDelete = { deleteTarget = item },
-                    )
+                filtered.chunked(columns).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        rowItems.forEach { item ->
+                            WrongAnswerCard(
+                                item = item,
+                                onRedo = { selected ->
+                                    viewModel.redoWrongAnswer(item, selected)
+                                },
+                                onMarkMastered = { viewModel.markWrongMastered(item) },
+                                onDelete = { deleteTarget = item },
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                            )
+                        }
+                        repeat(columns - rowItems.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
                 }
             }
         }
@@ -211,12 +236,14 @@ fun WrongBookSection(viewModel: PlenaraViewModel, modifier: Modifier = Modifier)
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WrongAnswerCard(
     item: WrongAnswerEntity,
     onRedo: (selected: Int) -> Unit,
     onMarkMastered: () -> Unit,
     onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val options = remember(item.optionsJson) { parseWrongOptions(item.optionsJson) }
     var redoMode by remember(item.id) { mutableStateOf(false) }
@@ -233,8 +260,16 @@ private fun WrongAnswerCard(
     val revealAnswer = !redoMode || redoAnswered
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        border = BorderStroke(
+            0.6.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+        ),
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -401,10 +436,10 @@ private fun WrongAnswerCard(
                 }
             }
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 when {
                     redoMode && redoSelected == null -> {
@@ -435,7 +470,6 @@ private fun WrongAnswerCard(
                         ) { Text("重做") }
                     }
                 }
-                Spacer(Modifier.weight(1f))
                 if (!item.mastered) {
                     TextButton(onClick = onMarkMastered) { Text("标记已掌握") }
                 }
@@ -453,7 +487,11 @@ private fun WrongBookEmptyState() {
         modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Canvas(modifier = Modifier.size(96.dp)) {
+        Canvas(
+            modifier = Modifier.size(
+                if (LocalAdaptive.current.shortHeight) 64.dp else 96.dp,
+            ),
+        ) {
             val radius = size.minDimension / 2f - 6f
             drawCircle(
                 color = circleColor.copy(alpha = 0.35f),

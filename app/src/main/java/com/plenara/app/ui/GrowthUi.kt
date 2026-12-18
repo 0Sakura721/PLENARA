@@ -1,13 +1,12 @@
 package com.plenara.app.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -65,7 +65,18 @@ fun GrowthCard(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
     val progress = ((growth.xp - levelStartXp).toFloat() / levelSpan).coerceIn(0f, 1f)
     val xpRemaining = (nextLevelXp - growth.xp).coerceAtLeast(0)
 
-    Card(modifier = modifier.fillMaxWidth()) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        border = BorderStroke(
+            0.6.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+        ),
+    ) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -75,27 +86,11 @@ fun GrowthCard(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(72.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "Lv.$level",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                        Text(
-                            text = "等级",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                    }
-                }
+                ChatAvatar(
+                    name = Growth.levelTitle(level),
+                    size = if (LocalAdaptive.current.shortHeight) 52.dp else 64.dp,
+                    badge = "Lv.$level",
+                )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = Growth.levelTitle(level),
@@ -220,7 +215,6 @@ private fun GrowthStat(value: String, label: String, modifier: Modifier = Modifi
 }
 
 /** Achievement badge wall; tapping a tile explains how it is earned. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BadgesSection(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
     val growth by viewModel.growth.collectAsState()
@@ -235,7 +229,9 @@ fun BadgesSection(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
         ) {
             Text(
                 text = "成就徽章",
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.weight(1f),
             )
             Text(
@@ -253,19 +249,33 @@ fun BadgesSection(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                 modifier = Modifier.padding(top = 10.dp),
             )
         } else {
-            FlowRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            val badgeColumns = when {
+                LocalAdaptive.current.widthDp >= 1100f -> 8
+                LocalAdaptive.current.widthDp >= 840f -> 6
+                LocalAdaptive.current.widthDp >= 600f -> 5
+                else -> 4
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Growth.BADGES.forEach { badge ->
-                    BadgeTile(
-                        badge = badge,
-                        unlocked = unlockedAt.containsKey(badge.id),
-                        onClick = { selected = badge },
-                    )
+                Growth.BADGES.chunked(badgeColumns).forEach { rowBadges ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        rowBadges.forEach { badge ->
+                            BadgeTile(
+                                badge = badge,
+                                unlocked = unlockedAt.containsKey(badge.id),
+                                onClick = { selected = badge },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        repeat(badgeColumns - rowBadges.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
                 }
             }
         }
@@ -325,10 +335,14 @@ fun BadgesSection(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun BadgeTile(badge: BadgeDef, unlocked: Boolean, onClick: () -> Unit) {
+private fun BadgeTile(
+    badge: BadgeDef,
+    unlocked: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Column(
-        modifier = Modifier
-            .width(72.dp)
+        modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 6.dp),
@@ -428,7 +442,11 @@ fun EmptyIllustration(kind: String, modifier: Modifier = Modifier) {
     val outline = MaterialTheme.colorScheme.outline
 
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
-        Canvas(modifier = Modifier.size(120.dp)) {
+        Canvas(
+            modifier = Modifier.size(
+                if (LocalAdaptive.current.shortHeight) 84.dp else 120.dp,
+            ),
+        ) {
             val unit = min(size.width, size.height) / 100f
             val cx = size.width / 2f
             val cy = size.height / 2f

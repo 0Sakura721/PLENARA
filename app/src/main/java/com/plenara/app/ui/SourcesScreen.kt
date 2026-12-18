@@ -4,19 +4,21 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -26,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -34,6 +37,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -65,12 +69,14 @@ private const val SOURCE_CHAR_LIMIT = 200_000
 /**
  * 资料库：用户导入/粘贴的学习资料。勾选的资料会在学习会话中被引用
  * （勾选状态由会话侧管理，这里只负责资料本身的增删与查看）。
+ * Medium/Expanded 宽度为双栏（左列表 + 右详情），Compact 为单列列表 + 弹窗详情。
  */
 @Composable
 fun SourcesScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
     val sources by viewModel.sources.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val adaptive = LocalAdaptive.current
 
     var query by remember { mutableStateOf("") }
     var showPasteDialog by remember { mutableStateOf(false) }
@@ -78,6 +84,7 @@ fun SourcesScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
     var deleteTarget by remember { mutableStateOf<SourceEntity?>(null) }
     var importMessage by remember { mutableStateOf<String?>(null) }
     var importing by remember { mutableStateOf(false) }
+    var selectedId by remember { mutableStateOf<Long?>(null) }
 
     val fileLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -131,90 +138,174 @@ fun SourcesScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
             }
         }
     }
+    val selected = filtered.firstOrNull { it.id == selectedId } ?: filtered.firstOrNull()
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize().padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            Column(modifier = Modifier.padding(top = 16.dp)) {
-                Text("资料库", style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    "把课本、讲义、笔记放进来。勾选的资料会在学习会话中被引用，" +
-                        "PLENARA 会结合资料内容讲解、出题和答疑。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-            }
-        }
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+    if (adaptive.widthDp >= 760f) {
+        // 双栏（宽度足够时；否则单列，避免详情区过窄）：左列表（搜索 + 聊天列表式行），右详情
+        Row(modifier = modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier.width(if (adaptive.isExpanded) 320.dp else 288.dp).fillMaxHeight(),
             ) {
-                Button(
-                    onClick = { showPasteDialog = true },
-                    modifier = Modifier.weight(1f),
-                ) { Text("粘贴文本") }
-                OutlinedButton(
-                    onClick = { fileLauncher.launch(arrayOf("text/*")) },
-                    enabled = !importing,
-                    modifier = Modifier.weight(1f),
-                ) { Text(if (importing) "导入中…" else "导入文件") }
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    SourcesHeader(compact = adaptive.shortHeight)
+                    SourcesActions(
+                        importing = importing,
+                        onPaste = { showPasteDialog = true },
+                        onImport = { fileLauncher.launch(arrayOf("text/*")) },
+                    )
+                    importMessage?.let { message ->
+                        Text(
+                            message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    if (sources.isNotEmpty()) {
+                        PillSearchField(
+                            value = query,
+                            onValueChange = { query = it },
+                            placeholder = "搜索资料",
+                        )
+                    }
+                }
+                if (sources.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                    ) { SourcesEmptyState() }
+                } else if (filtered.isEmpty()) {
+                    Text(
+                        "没有找到与「${query.trim()}」相关的资料，换个关键词试试。",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().padding(top = 8.dp),
+                    ) {
+                        item {
+                            Text(
+                                "共 ${filtered.size} 份资料",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    bottom = 4.dp,
+                                ),
+                            )
+                        }
+                        items(filtered, key = { "source-" + it.id }) { source ->
+                            TelegramListRow(
+                                title = source.title,
+                                subtitle = sourceSnippet(source.content),
+                                time = sourceShortDateText(source.createdAt),
+                                badge = source.origin,
+                                selected = selected?.id == source.id,
+                                onClick = { selectedId = source.id },
+                            )
+                            HairlineDivider()
+                        }
+                        item { Spacer(Modifier.height(16.dp)) }
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .width(0.6.dp)
+                    .fillMaxHeight()
+                    .background(
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    ),
+            )
+            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                if (selected != null) {
+                    SourceDetailPane(
+                        source = selected,
+                        onDelete = { deleteTarget = selected },
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        ChatAvatar(name = "资料", size = 56.dp)
+                        Text(
+                            "从左侧选择一份资料查看全文",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 14.dp),
+                        )
+                    }
+                }
             }
         }
-        importMessage?.let { message ->
+    } else {
+        LazyColumn(
+            modifier = modifier.fillMaxSize().padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item { SourcesHeader(compact = adaptive.shortHeight) }
             item {
-                Text(
-                    message,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary,
+                SourcesActions(
+                    importing = importing,
+                    onPaste = { showPasteDialog = true },
+                    onImport = { fileLauncher.launch(arrayOf("text/*")) },
                 )
             }
-        }
-        if (sources.isNotEmpty()) {
-            item {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    label = { Text("搜索资料") },
-                    placeholder = { Text("按标题或内容搜索") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            importMessage?.let { message ->
+                item {
+                    Text(
+                        message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
             }
-        }
+            if (sources.isNotEmpty()) {
+                item {
+                    PillSearchField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = "搜索资料（标题或内容）",
+                    )
+                }
+            }
 
-        if (sources.isEmpty()) {
-            item { SourcesEmptyState() }
-        } else if (filtered.isEmpty()) {
-            item {
-                Text(
-                    "没有找到与「${query.trim()}」相关的资料，换个关键词试试。",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
+            if (sources.isEmpty()) {
+                item { SourcesEmptyState() }
+            } else if (filtered.isEmpty()) {
+                item {
+                    Text(
+                        "没有找到与「${query.trim()}」相关的资料，换个关键词试试。",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+            } else {
+                item {
+                    Text(
+                        "共 ${filtered.size} 份资料",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                items(filtered, key = { "source-" + it.id }) { source ->
+                    SourceCard(
+                        source = source,
+                        onClick = { detailTarget = source },
+                        onDelete = { deleteTarget = source },
+                    )
+                }
             }
-        } else {
-            item {
-                Text(
-                    "共 ${filtered.size} 份资料",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            items(filtered, key = { "source-" + it.id }) { source ->
-                SourceCard(
-                    source = source,
-                    onClick = { detailTarget = source },
-                    onDelete = { deleteTarget = source },
-                )
-            }
-        }
 
-        item { Spacer(Modifier.height(16.dp)) }
+            item { Spacer(Modifier.height(16.dp)) }
+        }
     }
 
     if (showPasteDialog) {
@@ -275,6 +366,7 @@ fun SourcesScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                 TextButton(
                     onClick = {
                         viewModel.deleteSource(source)
+                        if (selectedId == source.id) selectedId = null
                         deleteTarget = null
                     },
                 ) { Text("删除") }
@@ -287,25 +379,127 @@ fun SourcesScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
 }
 
 @Composable
+private fun SourcesHeader(compact: Boolean) {
+    Column(modifier = Modifier.padding(top = if (compact) 8.dp else 16.dp)) {
+        Text(
+            "资料库",
+            style = if (compact) {
+                MaterialTheme.typography.titleLarge
+            } else {
+                MaterialTheme.typography.headlineSmall
+            },
+            fontWeight = FontWeight.SemiBold,
+        )
+        if (!compact) {
+            Text(
+                "把课本、讲义、笔记放进来。勾选的资料会在学习会话中被引用，" +
+                    "PLENARA 会结合资料内容讲解、出题和答疑。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SourcesActions(
+    importing: Boolean,
+    onPaste: () -> Unit,
+    onImport: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Button(
+            onClick = onPaste,
+            modifier = Modifier.weight(1f),
+        ) { Text("粘贴文本") }
+        OutlinedButton(
+            onClick = onImport,
+            enabled = !importing,
+            modifier = Modifier.weight(1f),
+        ) { Text(if (importing) "导入中…" else "导入文件") }
+    }
+}
+
+/** Wide-screen detail pane: full text with actions. */
+@Composable
+private fun SourceDetailPane(source: SourceEntity, onDelete: () -> Unit) {
+    Column(modifier = Modifier.fillMaxSize().padding(20.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ChatAvatar(name = source.title, size = 48.dp)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    source.title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "${source.origin} · ${sourceCharCountText(source.content.length)} · " +
+                        sourceDateText(source.createdAt),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            OriginChip(source.origin)
+            TextButton(onClick = onDelete) { Text("删除") }
+        }
+        Spacer(Modifier.height(14.dp))
+        HairlineDivider(indent = 0.dp)
+        key(source.id) {
+            SelectionContainer {
+                Text(
+                    source.content,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = 14.dp)
+                        .verticalScroll(rememberScrollState()),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SourceCard(
     source: SourceEntity,
     onClick: () -> Unit,
     onDelete: () -> Unit,
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth().clickable { onClick() },
-        shape = RoundedCornerShape(16.dp),
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        border = BorderStroke(
+            0.6.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+        ),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                ChatAvatar(name = source.title, size = 42.dp)
                 Text(
                     source.title,
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -313,7 +507,7 @@ private fun SourceCard(
                 OriginChip(source.origin)
             }
             Text(
-                source.content.replace(Regex("\\s+"), " ").trim(),
+                sourceSnippet(source.content),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 3,
@@ -423,6 +617,7 @@ private fun PasteSourceDialog(
 
 @Composable
 private fun SourcesEmptyState() {
+    val adaptive = LocalAdaptive.current
     val bookColor = MaterialTheme.colorScheme.primaryContainer
     val lineColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.55f)
     val accentColor = MaterialTheme.colorScheme.primary
@@ -430,7 +625,11 @@ private fun SourcesEmptyState() {
         modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Canvas(modifier = Modifier.height(120.dp).fillMaxWidth(0.55f)) {
+        Canvas(
+            modifier = Modifier
+                .height(if (adaptive.shortHeight) 84.dp else 120.dp)
+                .fillMaxWidth(0.55f),
+        ) {
             val bookWidth = size.width * 0.72f
             val bookHeight = size.height * 0.82f
             val left = (size.width - bookWidth) / 2f
@@ -479,6 +678,10 @@ private fun SourcesEmptyState() {
     }
 }
 
+private fun sourceSnippet(content: String): String {
+    return content.replace(Regex("\\s+"), " ").trim().take(120)
+}
+
 private fun queryDisplayName(context: android.content.Context, uri: Uri): String? {
     return runCatching {
         context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
@@ -512,4 +715,9 @@ private fun sourceCharCountText(count: Int): String {
 private fun sourceDateText(timestamp: Long): String {
     if (timestamp <= 0L) return "日期未知"
     return SimpleDateFormat("yyyy年M月d日", Locale.CHINA).format(Date(timestamp))
+}
+
+private fun sourceShortDateText(timestamp: Long): String {
+    if (timestamp <= 0L) return ""
+    return SimpleDateFormat("M月d日", Locale.CHINA).format(Date(timestamp))
 }

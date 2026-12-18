@@ -7,14 +7,21 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -24,7 +31,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,12 +82,25 @@ private val onboardingPages = listOf(
 /**
  * First-launch introduction. Four pages, swipe or use the buttons; both
  * 「跳过」 and the final 「开始学习」 finish through [onFinish].
+ *
+ * Full-screen dialog, so the content applies status/navigation bar
+ * padding itself — otherwise the bottom buttons sit under the gesture
+ * navigation bar. Landscape / short windows put the illustration beside
+ * the text; the text column scrolls so nothing clips at large font scales.
  */
 @Composable
 fun OnboardingDialog(onFinish: () -> Unit) {
-    var page by remember { mutableIntStateOf(0) }
+    var page by rememberSaveable { mutableIntStateOf(0) }
     val lastPage = onboardingPages.lastIndex
     val current = onboardingPages[page]
+    val adaptive = LocalAdaptive.current
+    val sideBySide = adaptive.isLandscape && adaptive.widthDp >= 560f
+    // Illustration shrinks with the available height (landscape phones).
+    val illustrationHeight = when {
+        sideBySide -> null // fills the row height instead
+        adaptive.shortHeight -> 150.dp
+        else -> (adaptive.heightDp * 0.34f).coerceIn(200f, 280f).dp
+    }
 
     Dialog(
         onDismissRequest = onFinish,
@@ -93,7 +113,9 @@ fun OnboardingDialog(onFinish: () -> Unit) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 24.dp, vertical = 16.dp),
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 8.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -102,7 +124,7 @@ fun OnboardingDialog(onFinish: () -> Unit) {
                     TextButton(onClick = onFinish) { Text("跳过") }
                 }
 
-                Column(
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -123,41 +145,59 @@ fun OnboardingDialog(onFinish: () -> Unit) {
                                 dragTotal += dragAmount
                             }
                         },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
                 ) {
-                    OnboardingIllustration(
-                        page = page,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(260.dp),
-                    )
-                    Spacer(Modifier.height(28.dp))
-                    Text(
-                        text = current.title,
-                        style = MaterialTheme.typography.headlineMedium,
-                        textAlign = TextAlign.Center,
-                    )
-                    Text(
-                        text = current.body,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(top = 14.dp),
-                    )
-                    Text(
-                        text = current.hint,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(top = 16.dp),
-                    )
+                    AdaptiveCenter(maxWidth = 520.dp) {
+                        if (sideBySide) {
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                OnboardingIllustration(
+                                    page = page,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight(),
+                                )
+                                Spacer(Modifier.width(24.dp))
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .verticalScroll(rememberScrollState()),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    OnboardingTexts(current)
+                                }
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                OnboardingIllustration(
+                                    page = page,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(illustrationHeight ?: 200.dp),
+                                )
+                                Spacer(Modifier.height(24.dp))
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .verticalScroll(rememberScrollState()),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    OnboardingTexts(current)
+                                }
+                            }
+                        }
+                    }
                 }
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 18.dp),
+                        .padding(vertical = 14.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -188,12 +228,26 @@ fun OnboardingDialog(onFinish: () -> Unit) {
                     OutlinedButton(
                         onClick = { if (page > 0) page-- },
                         enabled = page > 0,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(
+                            horizontal = 24.dp,
+                            vertical = 12.dp,
+                        ),
+                        modifier = Modifier.height(52.dp),
                     ) { Text("上一页") }
                     Spacer(Modifier.weight(1f))
                     Button(
                         onClick = {
                             if (page < lastPage) page++ else onFinish()
                         },
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(
+                            horizontal = 28.dp,
+                            vertical = 12.dp,
+                        ),
+                        modifier = Modifier
+                            .height(52.dp)
+                            .widthIn(min = 140.dp),
                     ) {
                         Text(if (page < lastPage) "下一页" else "开始学习")
                     }
@@ -202,6 +256,29 @@ fun OnboardingDialog(onFinish: () -> Unit) {
             }
         }
     }
+}
+
+@Composable
+private fun OnboardingTexts(current: OnboardingPage) {
+    Text(
+        text = current.title,
+        style = MaterialTheme.typography.headlineMedium,
+        textAlign = TextAlign.Center,
+    )
+    Text(
+        text = current.body,
+        style = MaterialTheme.typography.bodyLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.padding(top = 14.dp),
+    )
+    Text(
+        text = current.hint,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.primary,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.padding(top = 16.dp, bottom = 4.dp),
+    )
 }
 
 @Composable

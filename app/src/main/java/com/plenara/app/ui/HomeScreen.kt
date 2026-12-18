@@ -1,15 +1,19 @@
 package com.plenara.app.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
@@ -36,6 +40,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,6 +55,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     viewModel: PlenaraViewModel,
@@ -68,6 +75,7 @@ fun HomeScreen(
     val goalTasks by viewModel.goalTasks.collectAsState()
     val sources by viewModel.sources.collectAsState()
     val wrongAnswers by viewModel.wrongAnswers.collectAsState()
+    val adaptive = LocalAdaptive.current
 
     var showNewGoal by remember { mutableStateOf(false) }
     var showAddTask by remember { mutableStateOf(false) }
@@ -112,410 +120,414 @@ fun HomeScreen(
     val recent = sessions.sortedByDescending { it.updatedAt }.take(5)
     val lastSession = sessions.maxByOrNull { it.updatedAt }
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize().padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            Column(modifier = Modifier.padding(top = 16.dp)) {
-                Text(greeting, style = MaterialTheme.typography.headlineMedium)
-                Text(
-                    dateLine,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
-        }
-
-        item { GrowthCard(viewModel = viewModel, modifier = Modifier.fillMaxWidth()) }
-
-        // 入口：资料库 / 错题本
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Card(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { onOpenSources() },
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text("资料库", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            if (sources.isEmpty()) {
-                                "导入资料，学习时引用"
-                            } else {
-                                "共 ${sources.size} 份资料"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                    }
-                }
-                Card(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { onStartReview() },
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text("错题本", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            when {
-                                unmasteredWrong > 0 -> "待攻克 $unmasteredWrong 道"
-                                wrongAnswers.isNotEmpty() -> "全部已掌握"
-                                else -> "暂无错题"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (unmasteredWrong > 0) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                    }
-                }
-            }
-        }
-
-        // 今日任务
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "今日任务",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                if (activeGoals.isNotEmpty()) {
-                    TextButton(onClick = { showAddTask = true }) { Text("添加任务") }
-                }
-            }
-        }
-        if (todayTasks.isEmpty()) {
+    AdaptiveCenter(maxWidth = 980.dp, modifier = modifier) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        if (activeGoals.isEmpty()) {
-                            "还没有学习目标。先在下方新建一个目标，再让 AI 帮你排计划。"
-                        } else {
-                            "今天没有待办任务，享受一下轻松的时光，或添加一个新任务。"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(16.dp),
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = if (adaptive.shortHeight) 8.dp else 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    ChatAvatar(
+                        name = "PLENARA",
+                        size = if (adaptive.shortHeight) 40.dp else 52.dp,
                     )
-                }
-            }
-        } else {
-            items(todayTasks, key = { "task-" + it.id }) { task ->
-                val overdue = task.dateKey < todayKey && !task.done
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(end = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(
-                            checked = task.done,
-                            onCheckedChange = { viewModel.toggleGoalTask(task) },
-                        )
-                        Column(modifier = Modifier.weight(1f).padding(vertical = 10.dp)) {
-                            Text(
-                                task.title,
-                                style = MaterialTheme.typography.bodyLarge,
-                                textDecoration = if (task.done) {
-                                    TextDecoration.LineThrough
-                                } else {
-                                    null
-                                },
-                                color = if (task.done) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                            )
-                            val goalTitle = goalTitleById[task.goalId]
-                            val subText = listOfNotNull(
-                                goalTitle,
-                                if (overdue) "逾期" else null,
-                            ).joinToString(" · ")
-                            if (subText.isNotEmpty()) {
-                                Text(
-                                    subText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (overdue) {
-                                        MaterialTheme.colorScheme.error
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.padding(top = 2.dp),
-                                )
-                            }
-                        }
-                        TextButton(onClick = { viewModel.deleteGoalTask(task) }) {
-                            Text("删除")
-                        }
-                    }
-                }
-            }
-        }
-
-        // 学习目标
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "学习目标",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = { showNewGoal = true }) { Text("新建目标") }
-            }
-        }
-        if (activeGoals.isEmpty()) {
-            item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp)) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            "定一个目标，PLENARA 会帮你拆成每天的任务。",
+                            greeting,
+                            style = if (adaptive.shortHeight) {
+                                MaterialTheme.typography.titleLarge
+                            } else {
+                                MaterialTheme.typography.headlineMedium
+                            },
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            dateLine,
                             style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp),
                         )
-                        Button(
-                            onClick = { showNewGoal = true },
-                            modifier = Modifier.padding(top = 12.dp),
-                        ) { Text("新建目标") }
                     }
                 }
             }
-        } else {
-            items(activeGoals, key = { "goal-" + it.id }) { goal ->
-                val tasksOfGoal = goalTasks.filter { it.goalId == goal.id }
-                val doneCount = tasksOfGoal.count { it.done }
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(goal.title, style = MaterialTheme.typography.titleMedium)
-                        val metaParts = mutableListOf<String>()
-                        if (goal.deadlineAt > 0) {
-                            val daysLeft = ((goal.deadlineAt - now) / 86_400_000L).toInt()
-                            metaParts += when {
-                                daysLeft > 0 -> "还剩 $daysLeft 天"
-                                daysLeft == 0 -> "今天到期"
-                                else -> "已过期 ${-daysLeft} 天"
+
+            item { GrowthCard(viewModel = viewModel, modifier = Modifier.fillMaxWidth()) }
+
+            // 快捷入口：资料库 / 错题本 / 开始复习 / 新建学习，列数随宽度变化
+            item {
+                val quickEntries = listOf(
+                    HomeQuickEntry(
+                        title = "资料库",
+                        subtitle = if (sources.isEmpty()) {
+                            "导入资料，学习时引用"
+                        } else {
+                            "共 ${sources.size} 份资料"
+                        },
+                        glyph = "资",
+                        color = Color(0xFF2AABEE),
+                        alert = false,
+                        onClick = onOpenSources,
+                    ),
+                    HomeQuickEntry(
+                        title = "错题本",
+                        subtitle = when {
+                            unmasteredWrong > 0 -> "待攻克 $unmasteredWrong 道"
+                            wrongAnswers.isNotEmpty() -> "全部已掌握"
+                            else -> "暂无错题"
+                        },
+                        glyph = "错",
+                        color = Color(0xFFD94F70),
+                        alert = unmasteredWrong > 0,
+                        onClick = onStartReview,
+                    ),
+                    HomeQuickEntry(
+                        title = "开始复习",
+                        subtitle = if (dueTotal > 0) {
+                            "$dueTotal 项已到期"
+                        } else {
+                            "暂无到期内容"
+                        },
+                        glyph = "复",
+                        color = Color(0xFF3FA46A),
+                        alert = false,
+                        onClick = onStartReview,
+                    ),
+                    HomeQuickEntry(
+                        title = "新建学习",
+                        subtitle = "开启一次新的学习",
+                        glyph = "学",
+                        color = Color(0xFF7C6BD9),
+                        alert = false,
+                        onClick = { onOpenSession(null) },
+                    ),
+                )
+                val quickColumns = maxOf(2, adaptive.gridColumns).coerceAtMost(4)
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    quickEntries.chunked(quickColumns).forEach { rowEntries ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            rowEntries.forEach { entry ->
+                                HomeQuickEntryCard(entry, modifier = Modifier.weight(1f))
+                            }
+                            repeat(quickColumns - rowEntries.size) {
+                                Spacer(Modifier.weight(1f))
                             }
                         }
-                        metaParts += "每天 ${goal.dailyMinutes} 分钟"
-                        if (tasksOfGoal.isNotEmpty()) {
-                            metaParts += "任务 $doneCount/${tasksOfGoal.size}"
-                        }
+                    }
+                }
+            }
+
+            // 今日任务
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HomeSectionTitle("今日任务", modifier = Modifier.weight(1f))
+                    if (activeGoals.isNotEmpty()) {
+                        TextButton(onClick = { showAddTask = true }) { Text("添加任务") }
+                    }
+                }
+            }
+            if (todayTasks.isEmpty()) {
+                item {
+                    HomeFlatCard(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            metaParts.joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 4.dp),
+                            if (activeGoals.isEmpty()) {
+                                "还没有学习目标。先在下方新建一个目标，再让 AI 帮你排计划。"
+                            } else {
+                                "今天没有待办任务，享受一下轻松的时光，或添加一个新任务。"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(16.dp),
                         )
-                        if (tasksOfGoal.isNotEmpty()) {
-                            LinearProgressIndicator(
-                                progress = {
-                                    doneCount.toFloat() / tasksOfGoal.size
-                                },
-                                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                            )
-                        }
+                    }
+                }
+            } else {
+                items(todayTasks, key = { "task-" + it.id }) { task ->
+                    val overdue = task.dateKey < todayKey && !task.done
+                    HomeFlatCard(modifier = Modifier.fillMaxWidth()) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                            modifier = Modifier.fillMaxWidth().padding(end = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Button(
-                                onClick = {
-                                    viewModel.generateGoalPlan(goal)
-                                    onOpenSessionTab()
-                                },
-                            ) { Text("AI 排计划") }
-                            OutlinedButton(
-                                onClick = { viewModel.archiveGoal(goal) },
-                            ) { Text("归档") }
-                            Spacer(Modifier.weight(1f))
-                            TextButton(onClick = { deleteGoalTarget = goal }) {
+                            Checkbox(
+                                checked = task.done,
+                                onCheckedChange = { viewModel.toggleGoalTask(task) },
+                            )
+                            Column(modifier = Modifier.weight(1f).padding(vertical = 10.dp)) {
+                                Text(
+                                    task.title,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    textDecoration = if (task.done) {
+                                        TextDecoration.LineThrough
+                                    } else {
+                                        null
+                                    },
+                                    color = if (task.done) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                                val goalTitle = goalTitleById[task.goalId]
+                                val subText = listOfNotNull(
+                                    goalTitle,
+                                    if (overdue) "逾期" else null,
+                                ).joinToString(" · ")
+                                if (subText.isNotEmpty()) {
+                                    Text(
+                                        subText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (overdue) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                }
+                            }
+                            TextButton(onClick = { viewModel.deleteGoalTask(task) }) {
                                 Text("删除")
                             }
                         }
                     }
                 }
             }
-        }
 
-        if (!settings.isConfigured) {
+            // 学习目标
             item {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    ),
+                Row(
                     modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text("还没有配置模型", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "PLENARA 使用你自己的模型接口。先到「我的」里填好服务商、模型和密钥，就可以开始学习了。",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(top = 6.dp),
-                        )
-                        Button(
-                            onClick = onOpenSettings,
-                            modifier = Modifier.padding(top = 12.dp),
-                        ) { Text("去配置") }
+                    HomeSectionTitle("学习目标", modifier = Modifier.weight(1f))
+                    TextButton(onClick = { showNewGoal = true }) { Text("新建目标") }
+                }
+            }
+            if (activeGoals.isEmpty()) {
+                item {
+                    HomeFlatCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                "定一个目标，PLENARA 会帮你拆成每天的任务。",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Button(
+                                onClick = { showNewGoal = true },
+                                modifier = Modifier.padding(top = 12.dp),
+                            ) { Text("新建目标") }
+                        }
+                    }
+                }
+            } else {
+                items(activeGoals, key = { "goal-" + it.id }) { goal ->
+                    val tasksOfGoal = goalTasks.filter { it.goalId == goal.id }
+                    val doneCount = tasksOfGoal.count { it.done }
+                    HomeFlatCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(goal.title, style = MaterialTheme.typography.titleMedium)
+                            val metaParts = mutableListOf<String>()
+                            if (goal.deadlineAt > 0) {
+                                val daysLeft = ((goal.deadlineAt - now) / 86_400_000L).toInt()
+                                metaParts += when {
+                                    daysLeft > 0 -> "还剩 $daysLeft 天"
+                                    daysLeft == 0 -> "今天到期"
+                                    else -> "已过期 ${-daysLeft} 天"
+                                }
+                            }
+                            metaParts += "每天 ${goal.dailyMinutes} 分钟"
+                            if (tasksOfGoal.isNotEmpty()) {
+                                metaParts += "任务 $doneCount/${tasksOfGoal.size}"
+                            }
+                            Text(
+                                metaParts.joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                            if (tasksOfGoal.isNotEmpty()) {
+                                LinearProgressIndicator(
+                                    progress = {
+                                        doneCount.toFloat() / tasksOfGoal.size
+                                    },
+                                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                                )
+                            }
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Button(
+                                    onClick = {
+                                        viewModel.generateGoalPlan(goal)
+                                        onOpenSessionTab()
+                                    },
+                                ) { Text("AI 排计划") }
+                                OutlinedButton(
+                                    onClick = { viewModel.archiveGoal(goal) },
+                                ) { Text("归档") }
+                                TextButton(onClick = { deleteGoalTarget = goal }) {
+                                    Text("删除")
+                                }
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                StatCard(
-                    value = "$dueTotal",
-                    label = "今日到期复习",
-                    modifier = Modifier.weight(1f),
-                )
-                StatCard(
-                    value = "$streak 天",
-                    label = "连续学习",
-                    modifier = Modifier.weight(1f),
-                )
-                StatCard(
-                    value = "${concepts.size}",
-                    label = "概念 · 平均掌握 $averageMastery%",
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (lastSession != null) {
-                    Button(
-                        onClick = { onOpenSession(lastSession.id) },
+            if (!settings.isConfigured) {
+                item {
+                    HomeFlatCard(
                         modifier = Modifier.fillMaxWidth(),
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
                     ) {
-                        Text(
-                            "继续上次学习：${lastSession.title}",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text("还没有配置模型", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "PLENARA 使用你自己的模型接口。先到「我的」里填好服务商、模型和密钥，就可以开始学习了。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                            Button(
+                                onClick = onOpenSettings,
+                                modifier = Modifier.padding(top = 12.dp),
+                            ) { Text("去配置") }
+                        }
                     }
                 }
+            }
+
+            item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    OutlinedButton(
-                        onClick = { onOpenSession(null) },
+                    StatCard(
+                        value = "$dueTotal",
+                        label = "今日到期复习",
                         modifier = Modifier.weight(1f),
-                    ) { Text("新建学习") }
-                    OutlinedButton(
-                        onClick = onStartReview,
+                    )
+                    StatCard(
+                        value = "$streak 天",
+                        label = "连续学习",
                         modifier = Modifier.weight(1f),
-                    ) {
-                        Text(if (dueTotal > 0) "开始复习（$dueTotal 到期）" else "开始复习")
-                    }
+                    )
+                    StatCard(
+                        value = "${concepts.size}",
+                        label = "概念 · 平均掌握 $averageMastery%",
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
-        }
 
-        if (recent.isNotEmpty()) {
             item {
-                Text(
-                    "最近会话",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
-            items(recent, key = { it.id }) { session ->
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenSession(session.id) },
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (lastSession != null) {
+                        Button(
+                            onClick = { onOpenSession(lastSession.id) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
                             Text(
-                                session.title,
-                                style = MaterialTheme.typography.titleSmall,
+                                "继续上次学习：${lastSession.title}",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
                             )
-                            if (session.pinned) {
-                                Text(
-                                    "置顶",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
                         }
-                        val modeName = SystemPrompt.MODES
-                            .firstOrNull { it.id == session.mode }?.name ?: session.mode
-                        val dateText = remember(session.updatedAt) {
-                            SimpleDateFormat("M月d日 HH:mm", Locale.CHINA)
-                                .format(Date(session.updatedAt))
-                        }
-                        Text(
-                            "$dateText · $modeName",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
                     }
-                }
-            }
-        }
-
-        item {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text("掌握度概览", style = MaterialTheme.typography.titleMedium)
-                    if (concepts.isEmpty()) {
-                        Text(
-                            "还没有追踪中的概念。开始一次学习后，PLENARA 会根据你的表现记录掌握度。",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(top = 8.dp),
-                        )
-                    } else {
-                        Text(
-                            "共 ${concepts.size} 个概念，平均掌握 $averageMastery%",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(top = 6.dp),
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        MasteryBars(buckets)
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { onOpenSession(null) },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("新建学习") }
+                        OutlinedButton(
+                            onClick = onStartReview,
+                            modifier = Modifier.weight(1f),
                         ) {
-                            listOf("0–20%", "20–40%", "40–60%", "60–80%", "80–100%").forEach {
-                                Text(
-                                    it,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            Text(if (dueTotal > 0) "开始复习（$dueTotal 到期）" else "开始复习")
+                        }
+                    }
+                }
+            }
+
+            if (recent.isNotEmpty()) {
+                item { HomeSectionTitle("最近会话") }
+                item {
+                    HomeFlatCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                            recent.forEachIndexed { index, session ->
+                                val modeName = SystemPrompt.MODES
+                                    .firstOrNull { it.id == session.mode }?.name ?: session.mode
+                                val dateText = SimpleDateFormat("M月d日 HH:mm", Locale.CHINA)
+                                    .format(Date(session.updatedAt))
+                                TelegramListRow(
+                                    title = session.title,
+                                    subtitle = modeName,
+                                    time = dateText,
+                                    badge = if (session.pinned) "置顶" else null,
+                                    onClick = { onOpenSession(session.id) },
                                 )
+                                if (index < recent.lastIndex) {
+                                    HairlineDivider()
+                                }
                             }
                         }
                     }
                 }
             }
+
+            item {
+                HomeFlatCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        HomeSectionTitle("掌握度概览")
+                        if (concepts.isEmpty()) {
+                            Text(
+                                "还没有追踪中的概念。开始一次学习后，PLENARA 会根据你的表现记录掌握度。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        } else {
+                            Text(
+                                "共 ${concepts.size} 个概念，平均掌握 $averageMastery%",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            MasteryBars(buckets)
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                listOf("0–20%", "20–40%", "40–60%", "60–80%", "80–100%").forEach {
+                                    Text(
+                                        it,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item { Spacer(Modifier.height(16.dp)) }
         }
 
-        item { Spacer(Modifier.height(16.dp)) }
     }
-
     if (showNewGoal) {
         NewGoalDialog(
             onDismiss = { showNewGoal = false },
@@ -681,9 +693,91 @@ private fun AddGoalTaskDialog(
     )
 }
 
+/** Flat Telegram-style card: no elevation, hairline border, 18dp radius. */
+@Composable
+private fun HomeFlatCard(
+    modifier: Modifier = Modifier,
+    containerColor: Color? = null,
+    onClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    val colors = CardDefaults.cardColors(
+        containerColor = containerColor ?: MaterialTheme.colorScheme.surface,
+    )
+    val border = BorderStroke(
+        0.6.dp,
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+    )
+    val elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    if (onClick != null) {
+        Card(
+            onClick = onClick,
+            modifier = modifier,
+            shape = RoundedCornerShape(18.dp),
+            colors = colors,
+            elevation = elevation,
+            border = border,
+        ) { content() }
+    } else {
+        Card(
+            modifier = modifier,
+            shape = RoundedCornerShape(18.dp),
+            colors = colors,
+            elevation = elevation,
+            border = border,
+        ) { content() }
+    }
+}
+
+/** Accent section title matching TelegramSectionHeader, without its indent. */
+@Composable
+private fun HomeSectionTitle(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = modifier,
+    )
+}
+
+private data class HomeQuickEntry(
+    val title: String,
+    val subtitle: String,
+    val glyph: String,
+    val color: Color,
+    val alert: Boolean,
+    val onClick: () -> Unit,
+)
+
+@Composable
+private fun HomeQuickEntryCard(entry: HomeQuickEntry, modifier: Modifier = Modifier) {
+    HomeFlatCard(modifier = modifier, onClick = entry.onClick) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            IconChip(glyph = entry.glyph, color = entry.color, size = 34.dp)
+            Text(
+                entry.title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(top = 10.dp),
+            )
+            Text(
+                entry.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (entry.alert) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+    }
+}
+
 @Composable
 private fun StatCard(value: String, label: String, modifier: Modifier = Modifier) {
-    Card(modifier = modifier) {
+    HomeFlatCard(modifier = modifier) {
         Column(modifier = Modifier.padding(12.dp)) {
             Text(value, style = MaterialTheme.typography.titleLarge)
             Text(

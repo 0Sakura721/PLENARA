@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -61,7 +64,6 @@ private val MapMasteryLow = Color(0xFFC62828)
 private val MapMasteryMid = Color(0xFFF9A825)
 private val MapMasteryHigh = Color(0xFF2E7D32)
 
-private const val MAP_HEIGHT_DP = 380
 private const val MAP_LABEL_WIDTH_DP = 88
 
 /**
@@ -76,6 +78,7 @@ fun KnowledgeMapSection(
     modifier: Modifier = Modifier,
 ) {
     val concepts by viewModel.concepts.collectAsState()
+    val adaptive = LocalAdaptive.current
     var selectedName by remember { mutableStateOf<String?>(null) }
     val selected = concepts.firstOrNull { it.name == selectedName }
 
@@ -90,7 +93,12 @@ fun KnowledgeMapSection(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column {
-            Text("知识地图", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "知识地图",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+            )
             Text(
                 if (concepts.isEmpty()) {
                     "你学过的概念会连成一张地图，颜色越绿掌握得越牢。"
@@ -108,6 +116,12 @@ fun KnowledgeMapSection(
         } else {
             ConceptGraph(
                 concepts = concepts,
+                heightDp = when {
+                    adaptive.shortHeight -> 260
+                    adaptive.isExpanded -> 520
+                    adaptive.isWide -> 440
+                    else -> 380
+                },
                 selectedName = selectedName,
                 onSelect = { name ->
                     selectedName = if (selectedName == name) null else name
@@ -137,6 +151,7 @@ fun KnowledgeMapSection(
 @Composable
 private fun ConceptGraph(
     concepts: List<ConceptEntity>,
+    heightDp: Int,
     selectedName: String?,
     onSelect: (String) -> Unit,
 ) {
@@ -147,12 +162,20 @@ private fun ConceptGraph(
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        border = BorderStroke(
+            0.6.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+        ),
     ) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(MAP_HEIGHT_DP.dp)
+                .height(heightDp.dp)
                 .padding(8.dp),
         ) {
             val widthDp = maxWidth
@@ -243,17 +266,17 @@ private fun ConceptGraph(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MapLegend() {
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         LegendDot(MapMasteryLow, "生疏")
         LegendDot(MapMasteryMid, "形成中")
         LegendDot(MapMasteryHigh, "熟练")
-        Spacer(Modifier.weight(1f))
         Text(
             "节点越大掌握度越高",
             style = MaterialTheme.typography.bodySmall,
@@ -294,7 +317,15 @@ private fun ConceptDetailCard(
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        border = BorderStroke(
+            0.6.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+        ),
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -304,23 +335,24 @@ private fun ConceptDetailCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(14.dp)
-                        .clip(CircleShape)
-                        .background(masteryColor(mastery.toFloat())),
+                ChatAvatar(
+                    name = concept.name,
+                    size = 42.dp,
+                    badge = "${(mastery * 100).toInt()}%",
                 )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    concept.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    "掌握度 ${(mastery * 100).toInt()}%",
-                    style = MaterialTheme.typography.titleMedium,
-                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        concept.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "掌握度 ${(mastery * 100).toInt()}%",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 TextButton(onClick = onClose) { Text("收起") }
             }
             LinearProgressIndicator(
@@ -398,7 +430,12 @@ private fun KnowledgeMapEmptyState() {
         modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Canvas(modifier = Modifier.size(width = 180.dp, height = 110.dp)) {
+        Canvas(
+            modifier = Modifier.size(
+                width = 180.dp,
+                height = if (LocalAdaptive.current.shortHeight) 76.dp else 110.dp,
+            ),
+        ) {
             val centers = listOf(
                 Offset(size.width * 0.22f, size.height * 0.68f),
                 Offset(size.width * 0.52f, size.height * 0.30f),

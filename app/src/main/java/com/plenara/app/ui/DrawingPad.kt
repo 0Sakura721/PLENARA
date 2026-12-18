@@ -12,11 +12,17 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -75,6 +81,7 @@ private val PenColors: List<Pair<String, Color>> = listOf(
  * rendered to a white-background PNG in the cache dir and handed to
  * [onSend]; the dialog then dismisses itself.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DrawingPadDialog(onDismiss: () -> Unit, onSend: (File) -> Unit) {
     val context = LocalContext.current
@@ -93,10 +100,22 @@ fun DrawingPadDialog(onDismiss: () -> Unit, onSend: (File) -> Unit) {
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background,
         ) {
-            Column(
+            // Full-screen dialog outside the Scaffold: apply system-bar
+            // insets here, and center the pad with a max width on wide
+            // screens so the canvas does not stretch edge to edge.
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 900.dp)
+                    .fillMaxHeight()
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
@@ -104,11 +123,13 @@ fun DrawingPadDialog(onDismiss: () -> Unit, onSend: (File) -> Unit) {
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                 )
-                Text(
-                    text = "在下方画出你的问题或草图，发送后模型会结合图片一起回答。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (!LocalAdaptive.current.shortHeight) {
+                    Text(
+                        text = "在下方画出你的问题或草图，发送后模型会结合图片一起回答。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
 
                 Box(
                     modifier = Modifier
@@ -266,10 +287,10 @@ fun DrawingPadDialog(onDismiss: () -> Unit, onSend: (File) -> Unit) {
                     }
                 }
 
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     PenColors.forEach { (name, color) ->
                         val selected = color == selectedColor
@@ -400,6 +421,7 @@ fun DrawingPadDialog(onDismiss: () -> Unit, onSend: (File) -> Unit) {
                         Text("发送给模型")
                     }
                 }
+            }
             }
         }
     }

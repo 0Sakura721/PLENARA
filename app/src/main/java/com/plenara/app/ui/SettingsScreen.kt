@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -28,7 +29,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -50,10 +50,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.plenara.app.PlenaraViewModel
+import com.plenara.app.agent.Growth
 import com.plenara.app.agent.SystemPrompt
 import com.plenara.app.data.ProviderProfile
 import com.plenara.app.data.TutorProfile
@@ -70,6 +72,7 @@ private val providerPresets = listOf(
 )
 
 private val accentPresets = listOf(
+    "电报蓝" to 0xFF2AABEEL,
     "青绿" to 0xFF0E5A63L,
     "蓝色" to 0xFF1565C0L,
     "紫色" to 0xFF6A1B9AL,
@@ -86,6 +89,7 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
     val prefs by viewModel.prefs.collectAsState()
     val modelList by viewModel.modelList.collectAsState()
     val connectionState by viewModel.connectionState.collectAsState()
+    val growth by viewModel.growth.collectAsState()
     val context = LocalContext.current
 
     // 档案编辑状态
@@ -185,14 +189,16 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
         )
     }
 
+    // Centered single column (max 680dp) on wide screens; Scaffold insets
+    // are handled by PlenaraApp, so no status-bar padding here.
+    AdaptiveCenter(maxWidth = 680.dp, modifier = modifier) {
     Column(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(bottom = 24.dp),
     ) {
-        Column(modifier = Modifier.padding(top = 16.dp)) {
+        Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp)) {
             Text("我的", style = MaterialTheme.typography.headlineSmall)
             Text(
                 "模型、外观、人格与数据都在这里，改动即时生效。",
@@ -200,6 +206,48 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp),
             )
+        }
+
+        // 个人资料头（电报风）
+        val level = Growth.levelForXp(growth.xp).coerceAtLeast(1)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 12.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                )
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ChatAvatar(
+                name = "PLENARA",
+                size = 64.dp,
+                colorArgb = prefs.accentColor,
+                badge = "Lv.$level",
+            )
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "PLENARA",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    "Lv.$level · ${Growth.levelTitle(level)} · ${growth.xp} XP",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                Text(
+                    prefs.activeProfile()?.let { "当前模型：${it.model}" }
+                        ?: "尚未配置模型服务商",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
         }
 
         // 成长
@@ -238,6 +286,8 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                         selected = isActive,
                         onClick = { viewModel.setActiveProfile(profile.id) },
                     )
+                    ChatAvatar(name = profile.name, size = 38.dp)
+                    Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(profile.name, style = MaterialTheme.typography.titleSmall)
@@ -429,6 +479,92 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
 
         // 2. 外观
         SettingsSection(title = "外观") {
+            Text("风格预设", style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(8.dp))
+            OptionChips(
+                options = listOf(
+                    "telegram" to "电报风",
+                    "classic" to "经典",
+                    "custom" to "自定义",
+                ),
+                selected = prefs.stylePreset,
+                onSelect = { value ->
+                    when (value) {
+                        "telegram" -> {
+                            viewModel.updatePrefs {
+                                it.copy(
+                                    stylePreset = "telegram",
+                                    accentColor = 0xFF2AABEEL,
+                                    cornerRadius = 18f,
+                                )
+                            }
+                            redValue = ((0xFF2AABEEL shr 16) and 0xFF).toFloat()
+                            greenValue = ((0xFF2AABEEL shr 8) and 0xFF).toFloat()
+                            blueValue = (0xFF2AABEEL and 0xFF).toFloat()
+                        }
+                        "classic" -> {
+                            viewModel.updatePrefs {
+                                it.copy(
+                                    stylePreset = "classic",
+                                    accentColor = 0xFF0E5A63L,
+                                )
+                            }
+                            redValue = ((0xFF0E5A63L shr 16) and 0xFF).toFloat()
+                            greenValue = ((0xFF0E5A63L shr 8) and 0xFF).toFloat()
+                            blueValue = (0xFF0E5A63L and 0xFF).toFloat()
+                        }
+                        else -> viewModel.updatePrefs {
+                            it.copy(stylePreset = "custom")
+                        }
+                    }
+                },
+            )
+            Spacer(Modifier.height(16.dp))
+            Text("聊天背景", style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(8.dp))
+            OptionChips(
+                options = listOf(
+                    "doodle" to "涂鸦",
+                    "gradient" to "渐变",
+                    "plain" to "纯色",
+                ),
+                selected = prefs.chatBackground,
+                onSelect = { value ->
+                    viewModel.updatePrefs { it.copy(chatBackground = value) }
+                },
+            )
+            Spacer(Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(96.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .border(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant,
+                        RoundedCornerShape(14.dp),
+                    ),
+            ) {
+                ChatBackground(
+                    style = prefs.chatBackground,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 14.dp)
+                        .clip(RoundedCornerShape(prefs.cornerRadius.dp))
+                        .background(MaterialTheme.colorScheme.primary)
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                ) {
+                    Text(
+                        "你好，今天想学什么？",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                }
+            }
+            Spacer(Modifier.height(16.dp))
             Text("主题模式", style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(8.dp))
             OptionChips(
@@ -476,7 +612,9 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                                     },
                                 )
                                 .clickable {
-                                    viewModel.updatePrefs { it.copy(accentColor = value) }
+                                    viewModel.updatePrefs {
+                                        it.copy(accentColor = value, stylePreset = "custom")
+                                    }
                                     redValue = ((value shr 16) and 0xFF).toFloat()
                                     greenValue = ((value shr 8) and 0xFF).toFloat()
                                     blueValue = (value and 0xFF).toFloat()
@@ -511,15 +649,17 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                         (redValue.toInt().toLong() shl 16) or
                         (greenValue.toInt().toLong() shl 8) or
                         blueValue.toInt().toLong()
-                    viewModel.updatePrefs { it.copy(accentColor = argb) }
+                    viewModel.updatePrefs {
+                        it.copy(accentColor = argb, stylePreset = "custom")
+                    }
                 },
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("应用自定义颜色") }
 
             Spacer(Modifier.height(16.dp))
-            Text(
-                "字体大小 ${String.format("%.2f", prefs.fontScale)} 倍",
-                style = MaterialTheme.typography.titleSmall,
+            ValueLabel(
+                "字体大小",
+                "${String.format("%.2f", prefs.fontScale)} 倍",
             )
             Slider(
                 value = prefs.fontScale,
@@ -545,14 +685,13 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                 },
             )
             Spacer(Modifier.height(12.dp))
-            Text(
-                "气泡圆角 ${prefs.cornerRadius.toInt()}",
-                style = MaterialTheme.typography.titleSmall,
-            )
+            ValueLabel("气泡圆角", "${prefs.cornerRadius.toInt()}")
             Slider(
                 value = prefs.cornerRadius,
                 onValueChange = { value ->
-                    viewModel.updatePrefs { it.copy(cornerRadius = value) }
+                    viewModel.updatePrefs {
+                        it.copy(cornerRadius = value, stylePreset = "custom")
+                    }
                 },
                 valueRange = 0f..28f,
                 modifier = Modifier.fillMaxWidth(),
@@ -593,6 +732,8 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                             viewModel.updatePrefs { it.copy(personaId = persona.id) }
                         },
                     )
+                    ChatAvatar(name = persona.name, size = 38.dp)
+                    Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(persona.name, style = MaterialTheme.typography.titleSmall)
                         Text(
@@ -663,9 +804,9 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
 
         // 4. 模型参数
         SettingsSection(title = "模型参数") {
-            Text(
-                "温度 ${String.format("%.2f", prefs.temperature)}（越高越发散）",
-                style = MaterialTheme.typography.titleSmall,
+            ValueLabel(
+                "温度（越高越发散）",
+                String.format("%.2f", prefs.temperature),
             )
             Slider(
                 value = prefs.temperature,
@@ -675,10 +816,7 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                 valueRange = 0f..2f,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Text(
-                "Top P ${String.format("%.2f", prefs.topP)}",
-                style = MaterialTheme.typography.titleSmall,
-            )
+            ValueLabel("Top P", String.format("%.2f", prefs.topP))
             Slider(
                 value = prefs.topP,
                 onValueChange = { value ->
@@ -703,10 +841,7 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(12.dp))
-            Text(
-                "上下文消息数 ${prefs.contextLimit} 条",
-                style = MaterialTheme.typography.titleSmall,
-            )
+            ValueLabel("上下文消息数", "${prefs.contextLimit} 条")
             Slider(
                 value = prefs.contextLimit.toFloat(),
                 onValueChange = { value ->
@@ -740,15 +875,26 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                 )
             }
             prefs.quickPrompts.forEachIndexed { index, prompt ->
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    IconChip(
+                        glyph = prompt.trim().firstOrNull()?.toString() ?: "令",
+                        color = avatarColorFor(prompt),
+                    )
+                    Spacer(Modifier.width(10.dp))
                     Text(
                         prompt,
                         style = MaterialTheme.typography.bodyLarge,
                         modifier = Modifier.weight(1f),
                     )
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
                     TextButton(
                         onClick = {
                             viewModel.updatePrefs { current ->
@@ -787,6 +933,8 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                             }
                         },
                     ) { Text("删除") }
+                }
+                HairlineDivider(indent = 40.dp)
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -897,23 +1045,16 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                 Spacer(Modifier.height(8.dp))
             }
             prefs.tutors.forEach { tutor ->
+                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(Color(tutor.colorArgb)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            tutor.name.trim().firstOrNull()?.toString() ?: "师",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White,
-                        )
-                    }
+                    ChatAvatar(
+                        name = tutor.name,
+                        size = 40.dp,
+                        colorArgb = tutor.colorArgb,
+                    )
                     Column(
                         modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
                     ) {
@@ -932,6 +1073,11 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                             viewModel.saveTutor(tutor.copy(enabled = checked))
                         },
                     )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
                     TextButton(
                         onClick = {
                             tutorId = tutor.id
@@ -947,6 +1093,8 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                         onClick = { deleteTutorTarget = tutor },
                         enabled = prefs.tutors.size > 1,
                     ) { Text("删除") }
+                }
+                HairlineDivider(indent = 52.dp)
                 }
             }
             val enabledTutorCount = prefs.tutors.count { it.enabled }
@@ -1148,7 +1296,7 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                 modifier = Modifier.padding(top = 4.dp),
             )
             Text(
-                "版本 0.3.0",
+                "版本 0.4.0",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 8.dp),
             )
@@ -1166,9 +1314,11 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
             )
         }
 
-        Spacer(Modifier.height(16.dp))
+    }
     }
 
+    // AlertDialogs are platform-centered and inset-safe; long content
+    // (tutor editor) scrolls internally.
     deleteProfileTarget?.let { profile ->
         AlertDialog(
             onDismissRequest = { deleteProfileTarget = null },
@@ -1372,17 +1522,50 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * Telegram-style grouped section: accent header above a flat rounded
+ * block (radius 18) holding the rows. Content keeps its own controls.
+ */
 @Composable
 private fun SettingsSection(
     title: String,
     content: @Composable () -> Unit,
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(12.dp))
+    Column(modifier = Modifier.fillMaxWidth()) {
+        TelegramSectionHeader(title)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                )
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
             content()
         }
+    }
+}
+
+/** Slider/option label: title on the left, grey value on the right. */
+@Composable
+private fun ValueLabel(title: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -1393,19 +1576,28 @@ private fun SwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.bodyLarge)
-            Text(
-                description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconChip(
+                glyph = label.trim().firstOrNull()?.toString() ?: "开",
+                color = avatarColorFor(label),
             )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(label, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Switch(checked = checked, onCheckedChange = onCheckedChange)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        HairlineDivider(indent = 42.dp)
     }
 }
 
