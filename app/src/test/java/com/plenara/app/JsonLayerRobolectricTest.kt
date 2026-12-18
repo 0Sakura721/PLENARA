@@ -22,6 +22,7 @@ import com.plenara.app.data.providerProfileFromConfigJson
 import com.plenara.app.data.toConfigJson
 import com.plenara.app.data.toJson
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -445,41 +446,53 @@ class JsonLayerRobolectricTest {
             id = "ct1", name = "工具", url = url, headersJson = headersJson,
         )
         // 缺失参数替换为空串：url 只剩占位符时报未配置地址。
-        val missing = CustomTools.execute(
-            def("{{missing}}"), JSONObject(), allowIntranet = false,
-        )
+        // withTimeout：这些路径本应在发请求前返回；若校验回归导致
+        // 真触网，超时只挂本用例，不拖死整个 CI 任务。
+        val missing = withTimeout(15_000) {
+            CustomTools.execute(
+                def("{{missing}}"), JSONObject(), allowIntranet = false,
+            )
+        }
         assertTrue(missing.contains("未配置请求地址"))
 
         // 替换后的非法 URL 出现在错误信息里（证明字符串参数已代入）。
-        val substituted = CustomTools.execute(
-            def("{{target}}"),
-            JSONObject().put("target", "not a url"),
-            allowIntranet = false,
-        )
+        val substituted = withTimeout(15_000) {
+            CustomTools.execute(
+                def("{{target}}"),
+                JSONObject().put("target", "not a url"),
+                allowIntranet = false,
+            )
+        }
         assertTrue(substituted.contains("not a url"))
 
         // 对象参数 JSON 编码后代入。
-        val objectArg = CustomTools.execute(
-            def("{{payload}}"),
-            JSONObject().put("payload", JSONObject().put("a", 1)),
-            allowIntranet = false,
-        )
+        val objectArg = withTimeout(15_000) {
+            CustomTools.execute(
+                def("{{payload}}"),
+                JSONObject().put("payload", JSONObject().put("a", 1)),
+                allowIntranet = false,
+            )
+        }
         assertTrue(objectArg.contains("""{"a":1}"""))
 
         // 内网地址在发请求前被 SSRF 拦截（无网络）。
-        val blocked = CustomTools.execute(
-            def("http://localhost:8080/{{path}}"),
-            JSONObject().put("path", "x"),
-            allowIntranet = false,
-        )
+        val blocked = withTimeout(15_000) {
+            CustomTools.execute(
+                def("http://localhost:8080/{{path}}"),
+                JSONObject().put("path", "x"),
+                allowIntranet = false,
+            )
+        }
         assertTrue(blocked.contains("内网"))
 
         // 畸形 headersJson 在发请求前报错。
-        val badHeaders = CustomTools.execute(
-            def("https://example.com", headersJson = "不是 JSON"),
-            JSONObject(),
-            allowIntranet = false,
-        )
+        val badHeaders = withTimeout(15_000) {
+            CustomTools.execute(
+                def("https://example.com", headersJson = "不是 JSON"),
+                JSONObject(),
+                allowIntranet = false,
+            )
+        }
         assertTrue(badHeaders.contains("请求头 JSON 格式不正确"))
     }
 
@@ -574,28 +587,35 @@ class JsonLayerRobolectricTest {
         // JSON-RPC/SSE 解析是 McpClient private 且需真实 HTTP 响应，
         // 无 MockWebServer 依赖时只能测公开面的校验失败路径
         // （均在发请求前返回，不触网）。
-        val malformed = McpClient(
-            McpServerConfig(id = "m1", name = "坏地址", url = "不是地址"),
-        ).initialize()
+        val malformed = withTimeout(15_000) {
+            McpClient(
+                McpServerConfig(id = "m1", name = "坏地址", url = "不是地址"),
+            ).initialize()
+        }
         assertTrue(malformed.isFailure)
         assertTrue(
             malformed.exceptionOrNull()!!.message!!.contains("地址格式不正确"),
         )
 
-        val intranet = McpClient(
-            McpServerConfig(
-                id = "m2", name = "内网", url = "http://localhost:8080/mcp",
-                allowIntranet = false,
-            ),
-        ).probe()
+        val intranet = withTimeout(15_000) {
+            McpClient(
+                McpServerConfig(
+                    id = "m2", name = "内网",
+                    url = "http://localhost:8080/mcp",
+                    allowIntranet = false,
+                ),
+            ).probe()
+        }
         assertTrue(intranet.isFailure)
         assertTrue(intranet.exceptionOrNull()!!.message!!.contains("内网"))
 
-        val callBlocked = McpClient(
-            McpServerConfig(
-                id = "m3", name = "内网", url = "http://nas.local/mcp",
-            ),
-        ).callTool("ping", JSONObject())
+        val callBlocked = withTimeout(15_000) {
+            McpClient(
+                McpServerConfig(
+                    id = "m3", name = "内网", url = "http://nas.local/mcp",
+                ),
+            ).callTool("ping", JSONObject())
+        }
         assertTrue(callBlocked.isFailure)
     }
 

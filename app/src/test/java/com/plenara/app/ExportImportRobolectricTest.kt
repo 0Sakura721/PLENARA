@@ -3,6 +3,7 @@ package com.plenara.app
 import android.app.Application
 import android.content.Context
 import android.os.Looper
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import com.plenara.app.data.ConceptEntity
 import com.plenara.app.data.ConceptEvidenceEntity
@@ -20,9 +21,11 @@ import com.plenara.app.data.SettingsStore
 import com.plenara.app.data.SourceEntity
 import com.plenara.app.data.WrongAnswerEntity
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -51,6 +54,9 @@ class ExportImportRobolectricTest {
 
     private val now = System.currentTimeMillis()
 
+    /** 本类建的 VM；@After 取消其 scope，防 widget 循环/流收集跨用例累积。 */
+    private val viewModels = mutableListOf<PlenaraViewModel>()
+
     @Before
     fun setUp() = runBlocking {
         context = ApplicationProvider.getApplicationContext()
@@ -58,6 +64,18 @@ class ExportImportRobolectricTest {
         store = SettingsStore(context)
         clearAllTables()
         store.resetAll()
+        // 冲掉同 sandbox 其他类 VM 遗留在主 looper 上的到期任务，
+        // 免得它们在本用例中途才跑（草稿 flush / 流发射等）。
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    @After
+    fun tearDown() {
+        // 不取消的话每个 VM 的 widget 60s 循环 + Eagerly 流收集会一直
+        // 活在共享 sandbox 里，后续用例每次写库/写 prefs 都要喂全部
+        // 遗留 VM，主 looper 与 Room 执行器越积越堵，await 易超时。
+        viewModels.forEach { it.viewModelScope.cancel() }
+        viewModels.clear()
     }
 
     private suspend fun clearAllTables() {
@@ -80,34 +98,82 @@ class ExportImportRobolectricTest {
         dao.deleteAllWeeklyReports()
     }
 
-    /** 主 looper 在 Robolectric 下暂停：轮询时反复 idle 推进协程。 */
-    private fun awaitCondition(description: String, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 10_000
+    /**
+     * 主 looper 在 Robolectric 下暂停：轮询时反复 idle 推进协程。
+     * 上限 30s（CI 冷 sandbox + 共享执行器下 10s 偏紧）；超时信息带
+     * [diagnostics] 现场状态，便于从 CI 报告直接定位卡在哪一步。
+     */
+    private fun awaitCondition(
+        description: String,
+        diagnostics: () -> String = { "" },
+        condition: () -> Boolean,
+    ) {
+        val deadline = System.currentTimeMillis() + 30_000
         while (System.currentTimeMillis() < deadline) {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             if (condition()) return
             Thread.sleep(15)
         }
         Shadows.shadowOf(Looper.getMainLooper()).idle()
-        if (!condition()) fail("等待超时：$description")
+        if (!condition()) {
+            fail("等待超时：$description；${diagnostics()}")
+        }
     }
 
-    private fun newViewModel(): PlenaraViewModel =
-        PlenaraViewModel(ApplicationProvider.getApplicationContext<Application>())
+    private fun vmState(viewModel: PlenaraViewModel): String =
+        "dataBusy=${viewModel.dataBusy.value} " +
+            "dataStatus=${viewModel.dataStatus.value} " +
+            "appLockReady=${viewModel.appLockReady.value} " +
+            "error=${viewModel.error.value}"
+
+    /** 真实时间沉降：泵主 looper 让 VM init 异步任务跑完。 */
+    private fun settleMain(millis: Long = 300) {
+        val deadline = System.currentTimeMillis() + millis
+        while (System.currentTimeMillis() < deadline) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(15)
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun newViewModel(): PlenaraViewModel {
+        val viewModel = PlenaraViewModel(
+            ApplicationProvider.getApplicationContext<Application>(),
+        )
+        viewModels += viewModel
+        // VM init 有异步启动维护（DataPolicy 回收站保留/自动过期）+
+        // 自动备份检查，读的是执行时刻的 prefs/库。若不等它沉降，
+        // 它可能在 export/import 中途才跑，时序随 CI 负载漂移。
+        // 先等首次 prefs 决策完成（appLockReady），再沉降一小段让
+        // 维护任务跑完，后续断言面对的是确定状态。种子已设
+        // trashRetentionDays=0 且活会话未到期，维护本身应为 no-op。
+        awaitCondition("VM init prefs 就绪", { vmState(viewModel) }) {
+            viewModel.appLockReady.value
+        }
+        settleMain()
+        return viewModel
+    }
 
     private fun export(viewModel: PlenaraViewModel): String {
         val result = AtomicReference<String?>()
         viewModel.exportJson { result.set(it) }
-        awaitCondition("exportJson 回调") { result.get() != null }
+        awaitCondition("exportJson 回调", { vmState(viewModel) }) {
+            result.get() != null
+        }
         return result.get()!!
     }
 
     private fun import(viewModel: PlenaraViewModel, json: String) {
-        awaitCondition("导入前 dataBusy 空闲") { !viewModel.dataBusy.value }
+        awaitCondition("导入前 dataBusy 空闲", { vmState(viewModel) }) {
+            !viewModel.dataBusy.value
+        }
         viewModel.importJson(json)
-        awaitCondition("导入完成") {
+        awaitCondition("导入完成", { vmState(viewModel) }) {
+            // 「正在导入…」也以「导入」开头，必须排除，免得 dataBusy
+            // 任何竞态下误判完成、随后断言读到导入中途状态。
             !viewModel.dataBusy.value &&
-                viewModel.dataStatus.value?.startsWith("导入") == true
+                viewModel.dataStatus.value?.startsWith("导入") == true &&
+                viewModel.dataStatus.value != "正在导入…"
         }
     }
 
@@ -238,7 +304,7 @@ class ExportImportRobolectricTest {
         seedLiveAndTrashWithSecrets()
         val viewModel = newViewModel()
         // buildExportJson 读 prefs.value，先等它加载到种入的敏感值。
-        awaitCondition("prefs 加载") {
+        awaitCondition("prefs 加载", { vmState(viewModel) }) {
             viewModel.prefs.value.webdavEncryptedPassword == "SECRET_WEBDAV_PW"
         }
 
@@ -316,7 +382,7 @@ class ExportImportRobolectricTest {
     fun exportImportRoundTripRestoresLiveDataOnly() = runBlocking {
         seedLiveAndTrashWithSecrets()
         val viewModel = newViewModel()
-        awaitCondition("prefs 加载") {
+        awaitCondition("prefs 加载", { vmState(viewModel) }) {
             viewModel.prefs.value.webdavEncryptedPassword == "SECRET_WEBDAV_PW"
         }
         val exported = export(viewModel)
