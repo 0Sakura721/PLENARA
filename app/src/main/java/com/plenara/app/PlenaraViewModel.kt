@@ -5,11 +5,19 @@ import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.plenara.app.agent.BlockParser
+import com.plenara.app.agent.Fsrs
+import com.plenara.app.agent.Growth
+import com.plenara.app.agent.GrowthStats
 import com.plenara.app.agent.MemoryParser
+import com.plenara.app.agent.QuizData
+import com.plenara.app.agent.SourceRetrieval
 import com.plenara.app.agent.SystemPrompt
 import com.plenara.app.data.AppPreferences
 import com.plenara.app.data.ConceptEntity
 import com.plenara.app.data.FlashcardEntity
+import com.plenara.app.data.GoalEntity
+import com.plenara.app.data.GoalTaskEntity
+import com.plenara.app.data.GrowthEntity
 import com.plenara.app.data.KeystoreCrypto
 import com.plenara.app.data.MessageEntity
 import com.plenara.app.data.PlanStateEntity
@@ -19,12 +27,16 @@ import com.plenara.app.data.ProviderSettings
 import com.plenara.app.data.QuizAttemptEntity
 import com.plenara.app.data.SessionEntity
 import com.plenara.app.data.SettingsStore
+import com.plenara.app.data.SourceEntity
+import com.plenara.app.data.TutorProfile
+import com.plenara.app.data.WrongAnswerEntity
 import com.plenara.app.data.appPreferencesFromJson
 import com.plenara.app.data.toJson
 import com.plenara.app.net.ChatClient
 import com.plenara.app.net.ChatException
 import com.plenara.app.net.ChatTurn
 import com.plenara.app.net.ModelParams
+import com.plenara.app.net.SearchClient
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -49,6 +61,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     private val dao = PlenaraDatabase.get(application).dao()
     private val settingsStore = SettingsStore(application)
     private val chatClient = ChatClient()
+    private val searchClient = SearchClient()
 
     val prefs: StateFlow<AppPreferences> = settingsStore.prefs.stateIn(
         viewModelScope, SharingStarted.Eagerly, AppPreferences(),
@@ -82,6 +95,21 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     val messageTimestamps: StateFlow<List<Long>> = dao.observeMessageTimestamps().stateIn(
         viewModelScope, SharingStarted.Eagerly, emptyList(),
     )
+    val sources: StateFlow<List<SourceEntity>> = dao.observeSources().stateIn(
+        viewModelScope, SharingStarted.Eagerly, emptyList(),
+    )
+    val wrongAnswers: StateFlow<List<WrongAnswerEntity>> = dao.observeWrongAnswers().stateIn(
+        viewModelScope, SharingStarted.Eagerly, emptyList(),
+    )
+    val goals: StateFlow<List<GoalEntity>> = dao.observeGoals().stateIn(
+        viewModelScope, SharingStarted.Eagerly, emptyList(),
+    )
+    val goalTasks: StateFlow<List<GoalTaskEntity>> = dao.observeGoalTasks().stateIn(
+        viewModelScope, SharingStarted.Eagerly, emptyList(),
+    )
+    val growth: StateFlow<GrowthEntity> = dao.observeGrowth()
+        .map { it ?: GrowthEntity() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, GrowthEntity())
 
     private val _currentSessionId = MutableStateFlow<Long?>(null)
     val currentSessionId: StateFlow<Long?> = _currentSessionId.asStateFlow()
@@ -111,6 +139,12 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     private val _isStreaming = MutableStateFlow(false)
     val isStreaming: StateFlow<Boolean> = _isStreaming.asStateFlow()
 
+    /** Name/color of the tutor currently speaking in a roundtable. */
+    private val _streamingSpeakerName = MutableStateFlow<String?>(null)
+    val streamingSpeakerName: StateFlow<String?> = _streamingSpeakerName.asStateFlow()
+    private val _streamingSpeakerColor = MutableStateFlow(0L)
+    val streamingSpeakerColor: StateFlow<Long> = _streamingSpeakerColor.asStateFlow()
+
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
@@ -122,6 +156,15 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
 
     private val _selectedDepth = MutableStateFlow(2)
     val selectedDepth: StateFlow<Int> = _selectedDepth.asStateFlow()
+
+    private val _selectedRoundtable = MutableStateFlow(false)
+    val selectedRoundtable: StateFlow<Boolean> = _selectedRoundtable.asStateFlow()
+
+    private val _selectedSourceIds = MutableStateFlow<Set<Long>>(emptySet())
+    val selectedSourceIds: StateFlow<Set<Long>> = _selectedSourceIds.asStateFlow()
+
+    private val _webSearchOn = MutableStateFlow(false)
+    val webSearchOn: StateFlow<Boolean> = _webSearchOn.asStateFlow()
 
     private val _modelList = MutableStateFlow<List<String>>(emptyList())
     val modelList: StateFlow<List<String>> = _modelList.asStateFlow()
@@ -150,6 +193,9 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         sessions.value.firstOrNull { it.id == sessionId }?.let { session ->
             _selectedMode.value = session.mode
             _selectedDepth.value = session.depth
+            _selectedRoundtable.value = session.roundtable
+            _webSearchOn.value = session.webSearch
+            _selectedSourceIds.value = parseIdSet(session.sourceIdsJson)
         }
     }
 
@@ -185,11 +231,49 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun setRoundtable(enabled: Boolean) {
+        _selectedRoundtable.value = enabled
+        _currentSessionId.value?.let { id ->
+            viewModelScope.launch { dao.setSessionRoundtable(id, enabled) }
+        }
+    }
+
+    fun setWebSearchOn(enabled: Boolean) {
+        _webSearchOn.value = enabled
+        _currentSessionId.value?.let { id ->
+            viewModelScope.launch { dao.setSessionWebSearch(id, enabled) }
+        }
+    }
+
+    fun toggleSourceSelection(sourceId: Long) {
+        val next = _selectedSourceIds.value.toMutableSet()
+        if (!next.add(sourceId)) next.remove(sourceId)
+        _selectedSourceIds.value = next
+        _currentSessionId.value?.let { id ->
+            viewModelScope.launch {
+                dao.setSessionSources(id, JSONArray(next.sorted()).toString())
+            }
+        }
+    }
+
     fun deleteMessage(message: MessageEntity) {
         viewModelScope.launch { dao.deleteMessage(message.id) }
     }
 
-    // ---------- Generation ----------
+    /** Starts a fresh session about [conceptName] (knowledge map entry). */
+    fun startConceptSession(conceptName: String) {
+        if (_isStreaming.value) return
+        _currentSessionId.value = null
+        _error.value = null
+        send("我想系统学习「$conceptName」。请先用一两个问题诊断我的基础，再带我一步步学透。")
+    }
+
+    private fun parseIdSet(json: String): Set<Long> = runCatching {
+        val array = JSONArray(json)
+        (0 until array.length()).map { array.optLong(it) }.toSet()
+    }.getOrDefault(emptySet())
+
+    // ---------- Generation (solo + roundtable) ----------
 
     fun send(text: String, imagePath: String? = null) {
         val trimmed = text.trim()
@@ -211,10 +295,12 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                     updatedAt = now,
                     mode = _selectedMode.value,
                     depth = _selectedDepth.value,
+                    roundtable = _selectedRoundtable.value,
+                    sourceIdsJson = JSONArray(_selectedSourceIds.value.sorted()).toString(),
+                    webSearch = _webSearchOn.value,
                 ),
             ).also { _currentSessionId.value = it }
 
-            val history = dao.messagesOnce(sessionId)
             dao.insertMessage(
                 MessageEntity(
                     sessionId = sessionId,
@@ -225,10 +311,9 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 ),
             )
             dao.touchSession(sessionId, now)
+            awardXp(2)
 
-            val turns = buildTurns(currentPrefs, history) +
-                ChatTurn("user", trimmed, imageBase64(imagePath))
-            generate(sessionId, active, currentPrefs, turns)
+            runGeneration(sessionId, active, currentPrefs, trimmed, imagePath)
         }
     }
 
@@ -250,9 +335,13 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             val history = dao.messagesOnce(sessionId)
             val lastAssistant = history.lastOrNull { it.role == "assistant" } ?: return@launch
             dao.deleteMessagesFrom(sessionId, lastAssistant.id)
-            val remaining = history.filter { it.id < lastAssistant.id }
+            val lastUser = history.lastOrNull { it.role == "user" }
             val currentPrefs = settingsStore.currentPrefs()
-            generate(sessionId, active, currentPrefs, buildTurns(currentPrefs, remaining))
+            runGeneration(
+                sessionId, active, currentPrefs,
+                lastUser?.content.orEmpty(), lastUser?.imagePath,
+                onlySpeakerId = lastAssistant.speakerId,
+            )
         }
     }
 
@@ -265,57 +354,56 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun buildTurns(
-        currentPrefs: AppPreferences,
-        history: List<MessageEntity>,
-    ): List<ChatTurn> {
-        val conceptList = if (currentPrefs.memoryEnabled) concepts.value else emptyList()
-        val system = SystemPrompt.build(
-            prefs = currentPrefs,
-            modeId = _selectedMode.value,
-            depth = _selectedDepth.value,
-            concepts = conceptList,
-        )
-        val historyTurns = history.takeLast(currentPrefs.contextLimit.coerceAtLeast(1))
-            .map { msg -> ChatTurn(msg.role, msg.content, imageBase64(msg.imagePath)) }
-        return listOf(ChatTurn("system", system)) + historyTurns
-    }
-
-    private fun imageBase64(imagePath: String?): String? {
-        if (imagePath.isNullOrBlank()) return null
-        return runCatching {
-            val file = File(imagePath)
-            if (!file.exists() || file.length() > 8 * 1024 * 1024) return null
-            Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
-        }.getOrNull()
-    }
-
-    private suspend fun generate(
+    /**
+     * One generation round: solo reply, or a roundtable sequence of tutor
+     * replies. Grounding (sources / web search) is resolved once per round.
+     */
+    private suspend fun runGeneration(
         sessionId: Long,
         active: ProviderSettings,
         currentPrefs: AppPreferences,
-        turns: List<ChatTurn>,
+        userText: String,
+        imagePath: String?,
+        onlySpeakerId: String? = null,
     ) {
         stopRequested = false
         _isStreaming.value = true
         _streamingText.value = ""
+        _streamingSpeakerName.value = null
+        var currentSpeaker: TutorProfile? = null
         try {
-            val reply = chatClient.streamCompletion(
-                settings = active,
-                turns = turns,
-                params = ModelParams(
-                    temperature = currentPrefs.temperature.toDouble(),
-                    topP = currentPrefs.topP.toDouble(),
-                    maxTokens = currentPrefs.maxTokens,
-                    streaming = currentPrefs.streaming,
-                ),
-            ) { delta -> _streamingText.value += delta }
-            persistAssistantReply(sessionId, reply, currentPrefs)
+            val sourcesContext = buildSourcesContext(currentPrefs, userText)
+            val webContext = buildWebContext(sessionId, currentPrefs, userText)
+
+            if (!_selectedRoundtable.value) {
+                val history = dao.messagesOnce(sessionId)
+                val turns = buildSoloTurns(currentPrefs, history, sourcesContext, webContext)
+                val reply = streamOne(active, currentPrefs, turns, null)
+                persistAssistantReply(sessionId, reply, currentPrefs, null)
+            } else {
+                val roster = currentPrefs.tutors.filter { it.enabled }
+                    .ifEmpty { currentPrefs.tutors.take(2) }
+                val sequence = speakerSequence(roster, userText, currentPrefs, onlySpeakerId)
+                for (tutor in sequence) {
+                    if (stopRequested) break
+                    currentSpeaker = tutor
+                    _streamingSpeakerName.value = "${tutor.name}（${tutor.role}）"
+                    _streamingSpeakerColor.value = tutor.colorArgb
+                    _streamingText.value = ""
+                    val history = dao.messagesOnce(sessionId)
+                    val turns = buildTutorTurns(
+                        currentPrefs, history, tutor, roster,
+                        sourcesContext, webContext, imagePath,
+                    )
+                    val reply = streamOne(active, currentPrefs, turns, tutor)
+                    persistAssistantReply(sessionId, reply, currentPrefs, tutor)
+                }
+            }
         } catch (e: CancellationException) {
             val partial = _streamingText.value
             if (partial.isNotBlank()) {
                 withContext(NonCancellable) {
-                    persistAssistantReply(sessionId, partial, currentPrefs)
+                    persistAssistantReply(sessionId, partial, currentPrefs, currentSpeaker)
                 }
             }
             if (stopRequested) _notice.value = "已停止生成"
@@ -324,7 +412,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             val partial = _streamingText.value
             if (partial.isNotBlank()) {
                 withContext(NonCancellable) {
-                    persistAssistantReply(sessionId, partial, currentPrefs)
+                    persistAssistantReply(sessionId, partial, currentPrefs, currentSpeaker)
                 }
             }
             if (stopRequested) {
@@ -339,17 +427,196 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         } finally {
             _isStreaming.value = false
             _streamingText.value = ""
+            _streamingSpeakerName.value = null
+            _streamingSpeakerColor.value = 0
         }
+    }
+
+    /** Tutor speaking order; @名字 in the user text leads the round. */
+    private fun speakerSequence(
+        roster: List<TutorProfile>,
+        userText: String,
+        currentPrefs: AppPreferences,
+        onlySpeakerId: String?,
+    ): List<TutorProfile> {
+        if (roster.isEmpty()) return emptyList()
+        if (onlySpeakerId != null) {
+            roster.firstOrNull { it.id == onlySpeakerId }?.let { return listOf(it) }
+        }
+        val mentioned = roster.firstOrNull { userText.contains("@${it.name}") }
+        val ordered = if (mentioned != null) {
+            listOf(mentioned) + roster.filter { it.id != mentioned.id }
+        } else {
+            roster
+        }
+        val rounds = currentPrefs.roundtableRounds.coerceIn(1, 3)
+        return (0 until rounds).flatMap { ordered }
+    }
+
+    private suspend fun buildSourcesContext(
+        currentPrefs: AppPreferences,
+        userText: String,
+    ): String {
+        val selected = sources.value.filter { it.id in _selectedSourceIds.value }
+        if (selected.isEmpty()) return ""
+        val excerpts = SourceRetrieval.retrieve(selected, userText)
+        return SourceRetrieval.contextSection(excerpts)
+    }
+
+    private suspend fun buildWebContext(
+        sessionId: Long,
+        currentPrefs: AppPreferences,
+        userText: String,
+    ): String {
+        if (!_webSearchOn.value) return ""
+        if (!currentPrefs.searchEnabled) return ""
+        val key = currentPrefs.searchEncryptedKey.takeIf { it.isNotBlank() }
+            ?.let { KeystoreCrypto.decrypt(it) }.orEmpty()
+        if (key.isBlank() || userText.isBlank()) {
+            insertSystemNotice(sessionId, "联网已开启，但还没有配置搜索 API Key，本轮未联网。可在「我的」里配置。")
+            return ""
+        }
+        return try {
+            val results = searchClient.search(
+                currentPrefs.searchEndpoint, key, userText,
+            )
+            if (results.isEmpty()) {
+                insertSystemNotice(sessionId, "联网搜索没有返回结果，本轮基于模型自身知识回答。")
+                ""
+            } else {
+                SearchClient.contextSection(results)
+            }
+        } catch (e: ChatException) {
+            insertSystemNotice(sessionId, "${e.message}\n本轮已降级为不联网回答。")
+            ""
+        } catch (e: Exception) {
+            insertSystemNotice(sessionId, "联网搜索出错（${e.message ?: e.javaClass.simpleName}），本轮已降级为不联网回答。")
+            ""
+        }
+    }
+
+    private suspend fun insertSystemNotice(sessionId: Long, text: String) {
+        dao.insertMessage(
+            MessageEntity(
+                sessionId = sessionId,
+                role = "assistant",
+                content = text,
+                createdAt = System.currentTimeMillis(),
+                speakerName = "系统",
+            ),
+        )
+    }
+
+    private fun buildSoloTurns(
+        currentPrefs: AppPreferences,
+        history: List<MessageEntity>,
+        sourcesContext: String,
+        webContext: String,
+    ): List<ChatTurn> {
+        val conceptList = if (currentPrefs.memoryEnabled) concepts.value else emptyList()
+        val system = SystemPrompt.build(
+            prefs = currentPrefs,
+            modeId = _selectedMode.value,
+            depth = _selectedDepth.value,
+            concepts = conceptList,
+            sourcesContext = sourcesContext,
+            webContext = webContext,
+        )
+        val historyTurns = history.takeLast(currentPrefs.contextLimit.coerceAtLeast(1))
+            .map { msg -> ChatTurn(msg.role, msg.content, imageBase64(msg.imagePath)) }
+        return listOf(ChatTurn("system", system)) + historyTurns
+    }
+
+    private fun buildTutorTurns(
+        currentPrefs: AppPreferences,
+        history: List<MessageEntity>,
+        tutor: TutorProfile,
+        roster: List<TutorProfile>,
+        sourcesContext: String,
+        webContext: String,
+        imagePath: String?,
+    ): List<ChatTurn> {
+        val conceptList = if (currentPrefs.memoryEnabled) concepts.value else emptyList()
+        val system = SystemPrompt.buildTutor(
+            prefs = currentPrefs,
+            modeId = _selectedMode.value,
+            depth = _selectedDepth.value,
+            concepts = conceptList,
+            tutor = tutor,
+            roster = roster,
+            sourcesContext = sourcesContext,
+            webContext = webContext,
+        )
+        val recent = history.takeLast(currentPrefs.contextLimit.coerceAtLeast(1))
+        val transcript = recent.joinToString("\n\n") { msg ->
+            val label = when {
+                msg.role == "user" -> "学习者"
+                msg.speakerName != null -> {
+                    val role = roster.firstOrNull { it.id == msg.speakerId }?.role
+                    if (role != null) "${msg.speakerName}（$role）" else msg.speakerName
+                }
+                else -> "导师"
+            }
+            "$label：${MemoryParser.stripForDisplay(msg.content)}"
+        }
+        val prompt = "以下是圆桌对话记录：\n\n$transcript\n\n" +
+            "现在轮到你（${tutor.name}，${tutor.role}）发言。直接说你的内容，不要写名字前缀。"
+        return listOf(
+            ChatTurn("system", system),
+            ChatTurn("user", prompt, imageBase64(imagePath)),
+        )
+    }
+
+    private fun imageBase64(imagePath: String?): String? {
+        if (imagePath.isNullOrBlank()) return null
+        return runCatching {
+            val file = File(imagePath)
+            if (!file.exists() || file.length() > 8 * 1024 * 1024) return null
+            Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+        }.getOrNull()
+    }
+
+    private suspend fun streamOne(
+        active: ProviderSettings,
+        currentPrefs: AppPreferences,
+        turns: List<ChatTurn>,
+        speaker: TutorProfile?,
+    ): String {
+        _streamingText.value = ""
+        return chatClient.streamCompletion(
+            settings = active,
+            turns = turns,
+            params = ModelParams(
+                temperature = currentPrefs.temperature.toDouble(),
+                topP = currentPrefs.topP.toDouble(),
+                maxTokens = currentPrefs.maxTokens,
+                streaming = currentPrefs.streaming,
+                reasoningEffort = if (currentPrefs.reasoningEnabled) {
+                    currentPrefs.reasoningEffort
+                } else {
+                    null
+                },
+            ),
+        ) { delta -> _streamingText.value += delta }
     }
 
     private suspend fun persistAssistantReply(
         sessionId: Long,
         reply: String,
         currentPrefs: AppPreferences,
+        speaker: TutorProfile?,
     ) {
         val now = System.currentTimeMillis()
         dao.insertMessage(
-            MessageEntity(sessionId = sessionId, role = "assistant", content = reply, createdAt = now),
+            MessageEntity(
+                sessionId = sessionId,
+                role = "assistant",
+                content = reply,
+                createdAt = now,
+                speakerId = speaker?.id,
+                speakerName = speaker?.name,
+                speakerColor = speaker?.colorArgb ?: 0,
+            ),
         )
         dao.touchSession(sessionId, now)
 
@@ -370,9 +637,41 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
+        // Goal tasks the model scheduled become dated 今日 tasks.
+        for (body in extractBlocks(reply, "plenara-tasks")) {
+            val parsed = BlockParser.parseTasks(body) ?: continue
+            val goal = goals.value.firstOrNull {
+                !it.archived && parsed.goal.isNotBlank() &&
+                    (it.title.contains(parsed.goal) || parsed.goal.contains(it.title))
+            } ?: goals.value.firstOrNull { !it.archived }
+                ?: run {
+                    val id = dao.insertGoal(
+                        GoalEntity(
+                            title = parsed.goal.ifBlank { "学习目标" },
+                            createdAt = now,
+                        ),
+                    )
+                    GoalEntity(id = id, title = parsed.goal, createdAt = now)
+                }
+            for (task in parsed.tasks) {
+                dao.insertGoalTask(
+                    GoalTaskEntity(
+                        goalId = goal.id,
+                        title = task.title,
+                        dateKey = Growth.shiftDateKey(Growth.todayKey(), task.daysFromNow),
+                        createdAt = now,
+                    ),
+                )
+            }
+            _notice.value = "已为目标「${goal.title}」排了 ${parsed.tasks.size} 个任务"
+        }
+
         if (!currentPrefs.memoryEnabled) return
         for (update in MemoryParser.parse(reply)) {
             val existing = dao.conceptByName(update.name)
+            val mergedRelations = (
+                parseStringList(existing?.relationsJson) + update.relations
+                ).distinct().filter { it != update.name }
             dao.upsertConcept(
                 ConceptEntity(
                     name = update.name,
@@ -381,36 +680,139 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                     lastReviewedAt = existing?.lastReviewedAt ?: 0,
                     nextReviewAt = now + update.reviewInDays * DAY_MS,
                     updatedAt = now,
+                    relationsJson = JSONArray(mergedRelations).toString(),
                 ),
             )
+            // Ensure relation targets exist as nodes on the knowledge map.
+            for (relation in update.relations) {
+                if (dao.conceptByName(relation) == null) {
+                    dao.upsertConcept(
+                        ConceptEntity(
+                            name = relation,
+                            mastery = 0.1,
+                            nextReviewAt = now + DAY_MS,
+                            updatedAt = now,
+                            relationsJson = JSONArray(listOf(update.name)).toString(),
+                        ),
+                    )
+                }
+            }
         }
+    }
+
+    private fun parseStringList(json: String?): List<String> {
+        if (json.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val array = JSONArray(json)
+            (0 until array.length()).map { array.optString(it) }
+                .filter { it.isNotBlank() }
+        }.getOrDefault(emptyList())
     }
 
     private fun extractBlocks(text: String, label: String): List<String> =
         Regex("```$label\\s*\\n(.*?)```", setOf(RegexOption.DOT_MATCHES_ALL))
             .findAll(text).map { it.groupValues[1].trim() }.toList()
 
-    // ---------- Quiz / plan / cards / concepts ----------
+    // ---------- Quiz / wrong book / plan / cards / concepts ----------
 
     fun recordQuiz(messageId: Long, selected: Int, correct: Boolean, concept: String?) {
         viewModelScope.launch {
-            val now = System.currentTimeMillis()
-            dao.upsertQuizAttempt(QuizAttemptEntity(messageId, selected, correct, now))
-            if (!concept.isNullOrBlank() && prefs.value.memoryEnabled) {
-                val existing = dao.conceptByName(concept)
-                val base = existing?.mastery ?: 0.3
-                dao.upsertConcept(
-                    ConceptEntity(
-                        name = concept,
-                        mastery = (base + if (correct) 0.15 else -0.12).coerceIn(0.0, 1.0),
-                        misconception = existing?.misconception,
-                        lastReviewedAt = now,
-                        nextReviewAt = now + (if (correct) 3 else 1) * DAY_MS,
-                        updatedAt = now,
-                    ),
-                )
+            applyQuizResult(messageId, selected, correct, concept)
+        }
+    }
+
+    /** Full quiz answer: attempt + wrong-book collection + XP + mastery. */
+    fun recordQuizAnswer(messageId: Long, quiz: QuizData, selected: Int) {
+        viewModelScope.launch {
+            val correct = selected == quiz.answerIndex
+            applyQuizResult(messageId, selected, correct, quiz.concept)
+            if (!correct) {
+                val now = System.currentTimeMillis()
+                val existing = dao.openWrongByQuestion(quiz.question)
+                if (existing != null) {
+                    dao.updateWrongAnswer(
+                        existing.copy(
+                            selectedIndex = selected,
+                            redoCount = existing.redoCount + 1,
+                            createdAt = now,
+                        ),
+                    )
+                } else {
+                    dao.insertWrongAnswer(
+                        WrongAnswerEntity(
+                            question = quiz.question,
+                            optionsJson = JSONArray(quiz.options).toString(),
+                            selectedIndex = selected,
+                            answerIndex = quiz.answerIndex,
+                            explanation = quiz.explanation,
+                            concept = quiz.concept,
+                            createdAt = now,
+                        ),
+                    )
+                }
+                _notice.value = "已收入错题本"
             }
         }
+    }
+
+    private suspend fun applyQuizResult(
+        messageId: Long,
+        selected: Int,
+        correct: Boolean,
+        concept: String?,
+    ) {
+        val now = System.currentTimeMillis()
+        dao.upsertQuizAttempt(QuizAttemptEntity(messageId, selected, correct, now))
+        if (correct) {
+            awardXp(10) { it.copy(totalQuizCorrect = it.totalQuizCorrect + 1) }
+        } else {
+            awardXp(2)
+        }
+        if (!concept.isNullOrBlank() && prefs.value.memoryEnabled) {
+            val existing = dao.conceptByName(concept)
+            val base = existing?.mastery ?: 0.3
+            dao.upsertConcept(
+                ConceptEntity(
+                    name = concept,
+                    mastery = (base + if (correct) 0.15 else -0.12).coerceIn(0.0, 1.0),
+                    misconception = existing?.misconception,
+                    lastReviewedAt = now,
+                    nextReviewAt = now + (if (correct) 3 else 1) * DAY_MS,
+                    updatedAt = now,
+                    relationsJson = existing?.relationsJson ?: "[]",
+                ),
+            )
+        }
+    }
+
+    fun redoWrongAnswer(item: WrongAnswerEntity, selected: Int) {
+        viewModelScope.launch {
+            val correct = selected == item.answerIndex
+            dao.updateWrongAnswer(
+                item.copy(
+                    selectedIndex = selected,
+                    redoCount = item.redoCount + 1,
+                    mastered = if (correct) true else item.mastered,
+                ),
+            )
+            if (correct) {
+                awardXp(8) { it.copy(totalQuizCorrect = it.totalQuizCorrect + 1) }
+                _notice.value = "答对了，这道错题已掌握"
+            } else {
+                _notice.value = "还是不对，已更新错题记录"
+            }
+        }
+    }
+
+    fun markWrongMastered(item: WrongAnswerEntity) {
+        viewModelScope.launch {
+            dao.updateWrongAnswer(item.copy(mastered = true))
+            _notice.value = "已标记掌握"
+        }
+    }
+
+    fun deleteWrongAnswer(item: WrongAnswerEntity) {
+        viewModelScope.launch { dao.deleteWrongAnswer(item.id) }
     }
 
     fun togglePlanStep(messageId: Long, index: Int, checked: Boolean) {
@@ -420,58 +822,18 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             dao.upsertPlanState(
                 PlanStateEntity(messageId, JSONArray(current.sorted()).toString()),
             )
+            if (checked) awardXp(3)
         }
     }
 
-    /** grade: 0 忘了 / 1 模糊 / 2 记得 / 3 熟练 (SM-2-like scheduling). */
+    /** grade: 0 忘了 / 1 模糊 / 2 记得 / 3 熟练 (FSRS-style scheduling). */
     fun gradeCard(card: FlashcardEntity, grade: Int) {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
-            val updated = when (grade) {
-                0 -> card.copy(
-                    repetitions = 0,
-                    lapses = card.lapses + 1,
-                    ease = (card.ease - 0.2).coerceAtLeast(1.3),
-                    intervalDays = 1.0,
-                    lastReviewedAt = now,
-                    nextReviewAt = now + 10 * 60 * 1000L,
-                )
-                1 -> {
-                    val interval = (card.intervalDays * 1.2).coerceAtLeast(1.0)
-                    card.copy(
-                        repetitions = card.repetitions + 1,
-                        ease = (card.ease - 0.05).coerceAtLeast(1.3),
-                        intervalDays = interval,
-                        lastReviewedAt = now,
-                        nextReviewAt = now + (interval * DAY_MS).toLong(),
-                    )
-                }
-                3 -> {
-                    val interval = if (card.repetitions == 0) 3.0
-                        else card.intervalDays * card.ease * 1.3
-                    card.copy(
-                        repetitions = card.repetitions + 1,
-                        ease = card.ease + 0.1,
-                        intervalDays = interval,
-                        lastReviewedAt = now,
-                        nextReviewAt = now + (interval * DAY_MS).toLong(),
-                    )
-                }
-                else -> {
-                    val interval = when (card.repetitions) {
-                        0 -> 1.0
-                        1 -> 3.0
-                        else -> card.intervalDays * card.ease
-                    }
-                    card.copy(
-                        repetitions = card.repetitions + 1,
-                        intervalDays = interval,
-                        lastReviewedAt = now,
-                        nextReviewAt = now + (interval * DAY_MS).toLong(),
-                    )
-                }
+            dao.updateCard(Fsrs.schedule(card, grade, now))
+            awardXp(if (grade >= 3) 5 else 3) {
+                it.copy(totalReviews = it.totalReviews + 1)
             }
-            dao.updateCard(updated)
         }
     }
 
@@ -509,6 +871,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                     lastReviewedAt = existing?.lastReviewedAt ?: 0,
                     nextReviewAt = existing?.nextReviewAt ?: (now + DAY_MS),
                     updatedAt = now,
+                    relationsJson = existing?.relationsJson ?: "[]",
                 ),
             )
         }
@@ -526,6 +889,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                     updatedAt = now,
                 ),
             )
+            awardXp(3) { it.copy(totalReviews = it.totalReviews + 1) }
         }
     }
 
@@ -533,10 +897,222 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { dao.deleteConcept(concept.name) }
     }
 
-    // ---------- Preferences & provider profiles ----------
+    // ---------- Sources （资料库） ----------
+
+    fun addSource(title: String, content: String, origin: String) {
+        val trimmedContent = content.trim()
+        if (trimmedContent.isEmpty()) {
+            _error.value = "资料内容是空的"
+            return
+        }
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            dao.insertSource(
+                SourceEntity(
+                    title = title.trim().ifBlank { "未命名资料" }.take(80),
+                    content = trimmedContent.take(200_000),
+                    createdAt = now,
+                    updatedAt = now,
+                    origin = origin,
+                ),
+            )
+            awardXp(5)
+            _notice.value = "资料已加入资料库，在学习页勾选后即可引用"
+        }
+    }
+
+    /** Saves the current session transcript as a source document. */
+    fun saveSessionAsSource() {
+        val markdown = currentSessionMarkdown()
+        if (markdown.isNullOrBlank()) {
+            _notice.value = "当前会话还没有内容"
+            return
+        }
+        val title = sessions.value.firstOrNull { it.id == _currentSessionId.value }
+            ?.title ?: "学习会话"
+        addSource(title, markdown, "会话")
+    }
+
+    fun deleteSource(source: SourceEntity) {
+        viewModelScope.launch {
+            dao.deleteSource(source.id)
+            _selectedSourceIds.value = _selectedSourceIds.value - source.id
+            _notice.value = "资料已删除"
+        }
+    }
+
+    // ---------- Goals & daily tasks ----------
+
+    fun addGoal(title: String, deadlineAt: Long, dailyMinutes: Int) {
+        if (title.isBlank()) return
+        viewModelScope.launch {
+            dao.insertGoal(
+                GoalEntity(
+                    title = title.trim().take(60),
+                    deadlineAt = deadlineAt,
+                    dailyMinutes = dailyMinutes.coerceIn(5, 600),
+                    createdAt = System.currentTimeMillis(),
+                ),
+            )
+            _notice.value = "目标已创建"
+        }
+    }
+
+    fun archiveGoal(goal: GoalEntity) {
+        viewModelScope.launch {
+            dao.updateGoal(goal.copy(archived = true))
+            _notice.value = "目标已归档"
+        }
+    }
+
+    fun deleteGoal(goal: GoalEntity) {
+        viewModelScope.launch {
+            dao.deleteTasksOfGoal(goal.id)
+            dao.deleteGoal(goal.id)
+            _notice.value = "目标已删除"
+        }
+    }
+
+    fun addGoalTask(goalId: Long, title: String, dateKey: String) {
+        if (title.isBlank()) return
+        viewModelScope.launch {
+            dao.insertGoalTask(
+                GoalTaskEntity(
+                    goalId = goalId,
+                    title = title.trim().take(120),
+                    dateKey = dateKey,
+                    createdAt = System.currentTimeMillis(),
+                ),
+            )
+        }
+    }
+
+    fun toggleGoalTask(task: GoalTaskEntity) {
+        viewModelScope.launch {
+            val nowDone = !task.done
+            val award = nowDone && !task.xpAwarded
+            dao.updateGoalTask(
+                task.copy(done = nowDone, xpAwarded = task.xpAwarded || award),
+            )
+            if (award) {
+                awardXp(15) { it.copy(totalTasksDone = it.totalTasksDone + 1) }
+            }
+        }
+    }
+
+    fun deleteGoalTask(task: GoalTaskEntity) {
+        viewModelScope.launch { dao.deleteGoalTask(task.id) }
+    }
+
+    /** Asks the model to schedule daily tasks for [goal] in a new session. */
+    fun generateGoalPlan(goal: GoalEntity) {
+        if (_isStreaming.value) return
+        _currentSessionId.value = null
+        _error.value = null
+        val deadlineText = if (goal.deadlineAt > 0) {
+            val days = ((goal.deadlineAt - System.currentTimeMillis()) / DAY_MS)
+                .coerceAtLeast(1)
+            "，截止日期在 $days 天后"
+        } else {
+            ""
+        }
+        send(
+            "我的学习目标是「${goal.title}」$deadlineText，每天能投入约 ${goal.dailyMinutes} 分钟。" +
+                "请先简要诊断并给出整体路线，然后用 plenara-tasks 块把接下来 7 天的每日任务排出来" +
+                "（goal 字段填「${goal.title}」，任务具体可执行、每天总量与我的时间匹配）。",
+        )
+    }
+
+    // ---------- Growth (XP / streak / badges) ----------
+
+    /**
+     * Awards XP, touches the streak, grants a freeze card on level-up,
+     * and unlocks any newly-earned badges (with a notice).
+     */
+    private suspend fun awardXp(
+        amount: Int,
+        counters: (GrowthEntity) -> GrowthEntity = { it },
+    ) {
+        val current = dao.growthOnce() ?: GrowthEntity()
+        val (touched, freezeUsed) = Growth.touchStreak(current)
+        var next = counters(touched).copy(xp = touched.xp + amount)
+        val oldLevel = Growth.levelForXp(current.xp)
+        val newLevel = Growth.levelForXp(next.xp)
+        if (newLevel > oldLevel) {
+            next = next.copy(freezeCount = next.freezeCount + (newLevel - oldLevel))
+            _notice.value = "升级了！Lv.$newLevel ${Growth.levelTitle(newLevel)}，补签卡 +${newLevel - oldLevel}"
+        } else if (freezeUsed) {
+            _notice.value = "已用一张补签卡保住连续学习 ${next.streakDays} 天"
+        }
+        val stats = GrowthStats(
+            xp = next.xp,
+            streakDays = next.streakDays,
+            conceptsMastered = concepts.value.count { it.mastery >= 0.8 },
+            totalQuizCorrect = next.totalQuizCorrect,
+            totalReviews = next.totalReviews,
+            totalTasksDone = next.totalTasksDone,
+            wrongCleared = wrongAnswers.value.isNotEmpty() &&
+                wrongAnswers.value.all { it.mastered },
+            sessionsCount = sessions.value.size,
+            sourcesCount = sources.value.size,
+        )
+        val unlocked = Growth.parseBadges(next.badgesJson).toMutableMap()
+        val newly = Growth.earnedBadges(stats) - unlocked.keys
+        if (newly.isNotEmpty()) {
+            val now = System.currentTimeMillis()
+            newly.forEach { unlocked[it] = now }
+            next = next.copy(badgesJson = Growth.badgesToJson(unlocked))
+            val names = newly.mapNotNull { id ->
+                Growth.BADGES.firstOrNull { it.id == id }?.name
+            }
+            if (names.isNotEmpty() && newLevel <= oldLevel) {
+                _notice.value = "成就解锁：${names.joinToString("、")}"
+            }
+        }
+        dao.upsertGrowth(next)
+    }
+
+    // ---------- Preferences, tutors, profiles ----------
 
     fun updatePrefs(transform: (AppPreferences) -> AppPreferences) {
         viewModelScope.launch { settingsStore.update(transform) }
+    }
+
+    fun completeOnboarding() {
+        updatePrefs { it.copy(onboardingDone = true) }
+    }
+
+    fun saveTutor(tutor: TutorProfile) {
+        updatePrefs { current ->
+            val tutors = if (current.tutors.any { it.id == tutor.id }) {
+                current.tutors.map { if (it.id == tutor.id) tutor else it }
+            } else {
+                current.tutors + tutor
+            }
+            current.copy(tutors = tutors)
+        }
+        _notice.value = "导师已保存"
+    }
+
+    fun deleteTutor(id: String) {
+        updatePrefs { current ->
+            current.copy(tutors = current.tutors.filterNot { it.id == id })
+        }
+        _notice.value = "导师已删除"
+    }
+
+    /** Stores the web-search API key encrypted; blank keeps the old key. */
+    fun saveSearchKey(apiKey: String) {
+        if (apiKey.isBlank()) return
+        updatePrefs {
+            it.copy(searchEncryptedKey = KeystoreCrypto.encrypt(apiKey.trim()))
+        }
+        _notice.value = "搜索 Key 已加密保存"
+    }
+
+    fun clearSearchKey() {
+        updatePrefs { it.copy(searchEncryptedKey = "") }
+        _notice.value = "搜索 Key 已清除"
     }
 
     fun saveProfile(profile: ProviderProfile, apiKey: String) {
@@ -595,8 +1171,6 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // ---------- Export / import / clear ----------
-
     fun currentSessionMarkdown(): String? {
         val sessionId = _currentSessionId.value ?: return null
         val session = sessions.value.firstOrNull { it.id == sessionId }
@@ -605,17 +1179,24 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         return buildString {
             append("# ").append(session?.title ?: "PLENARA 学习会话").append("\n\n")
             for (msg in msgs) {
-                append(if (msg.role == "user") "## 我\n\n" else "## PLENARA\n\n")
+                val who = when {
+                    msg.role == "user" -> "我"
+                    msg.speakerName != null -> msg.speakerName
+                    else -> "PLENARA"
+                }
+                append("## ").append(who).append("\n\n")
                 append(MemoryParser.stripForDisplay(msg.content)).append("\n\n")
             }
         }
     }
 
+    // ---------- Export / import / clear ----------
+
     fun exportJson(onResult: (String) -> Unit) {
         viewModelScope.launch {
             val root = JSONObject().apply {
                 put("app", "PLENARA")
-                put("version", 2)
+                put("version", 3)
                 put("exportedAt", System.currentTimeMillis())
                 put("sessions", JSONArray().apply {
                     dao.allSessionsOnce().forEach { s ->
@@ -623,6 +1204,9 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                             put("id", s.id); put("title", s.title)
                             put("createdAt", s.createdAt); put("updatedAt", s.updatedAt)
                             put("pinned", s.pinned); put("mode", s.mode); put("depth", s.depth)
+                            put("roundtable", s.roundtable)
+                            put("sourceIdsJson", s.sourceIdsJson)
+                            put("webSearch", s.webSearch)
                         })
                     }
                 })
@@ -632,6 +1216,9 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                             put("id", m.id); put("sessionId", m.sessionId)
                             put("role", m.role); put("content", m.content)
                             put("createdAt", m.createdAt)
+                            put("speakerId", m.speakerId ?: JSONObject.NULL)
+                            put("speakerName", m.speakerName ?: JSONObject.NULL)
+                            put("speakerColor", m.speakerColor)
                         })
                     }
                 })
@@ -642,6 +1229,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                             put("misconception", c.misconception ?: JSONObject.NULL)
                             put("lastReviewedAt", c.lastReviewedAt)
                             put("nextReviewAt", c.nextReviewAt); put("updatedAt", c.updatedAt)
+                            put("relationsJson", c.relationsJson)
                         })
                     }
                 })
@@ -654,12 +1242,70 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                             put("intervalDays", c.intervalDays); put("ease", c.ease)
                             put("repetitions", c.repetitions); put("lapses", c.lapses)
                             put("lastReviewedAt", c.lastReviewedAt)
+                            put("stability", c.stability); put("difficulty", c.difficulty)
+                            put("fsrsState", c.fsrsState)
                         })
                     }
                 })
-                // Preferences without API keys.
+                put("sources", JSONArray().apply {
+                    dao.allSourcesOnce().forEach { s ->
+                        put(JSONObject().apply {
+                            put("id", s.id); put("title", s.title)
+                            put("content", s.content)
+                            put("createdAt", s.createdAt); put("updatedAt", s.updatedAt)
+                            put("origin", s.origin)
+                        })
+                    }
+                })
+                put("wrongAnswers", JSONArray().apply {
+                    dao.allWrongOnce().forEach { w ->
+                        put(JSONObject().apply {
+                            put("id", w.id); put("question", w.question)
+                            put("optionsJson", w.optionsJson)
+                            put("selectedIndex", w.selectedIndex)
+                            put("answerIndex", w.answerIndex)
+                            put("explanation", w.explanation)
+                            put("concept", w.concept ?: JSONObject.NULL)
+                            put("createdAt", w.createdAt)
+                            put("mastered", w.mastered); put("redoCount", w.redoCount)
+                        })
+                    }
+                })
+                put("goals", JSONArray().apply {
+                    dao.allGoalsOnce().forEach { g ->
+                        put(JSONObject().apply {
+                            put("id", g.id); put("title", g.title)
+                            put("deadlineAt", g.deadlineAt)
+                            put("dailyMinutes", g.dailyMinutes)
+                            put("createdAt", g.createdAt); put("archived", g.archived)
+                        })
+                    }
+                })
+                put("goalTasks", JSONArray().apply {
+                    dao.allGoalTasksOnce().forEach { t ->
+                        put(JSONObject().apply {
+                            put("id", t.id); put("goalId", t.goalId)
+                            put("title", t.title); put("dateKey", t.dateKey)
+                            put("done", t.done); put("xpAwarded", t.xpAwarded)
+                            put("createdAt", t.createdAt)
+                        })
+                    }
+                })
+                dao.growthOnce()?.let { g ->
+                    put("growth", JSONObject().apply {
+                        put("xp", g.xp); put("streakDays", g.streakDays)
+                        put("freezeCount", g.freezeCount)
+                        put("lastActiveDateKey", g.lastActiveDateKey)
+                        put("badgesJson", g.badgesJson)
+                        put("totalQuizCorrect", g.totalQuizCorrect)
+                        put("totalReviews", g.totalReviews)
+                        put("totalTasksDone", g.totalTasksDone)
+                    })
+                }
+                // Preferences without any API keys.
                 val safePrefs = prefs.value.copy(
                     profiles = prefs.value.profiles.map { it.copy(encryptedKey = "") },
+                    searchEncryptedKey = "",
                 )
                 put("prefs", JSONObject(safePrefs.toJson()))
             }
@@ -677,6 +1323,11 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 dao.deleteAllSessions()
                 dao.deleteAllConcepts()
                 dao.deleteAllCards()
+                dao.deleteAllSources()
+                dao.deleteAllWrongAnswers()
+                dao.deleteAllGoalTasks()
+                dao.deleteAllGoals()
+                dao.deleteAllGrowth()
                 root.optJSONArray("sessions")?.let { array ->
                     for (i in 0 until array.length()) {
                         val o = array.optJSONObject(i) ?: continue
@@ -689,6 +1340,9 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                                 pinned = o.optBoolean("pinned"),
                                 mode = o.optString("mode", "free"),
                                 depth = o.optInt("depth", 2),
+                                roundtable = o.optBoolean("roundtable"),
+                                sourceIdsJson = o.optString("sourceIdsJson", "[]"),
+                                webSearch = o.optBoolean("webSearch"),
                             ),
                         )
                     }
@@ -703,6 +1357,11 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                                 role = o.optString("role", "user"),
                                 content = o.optString("content"),
                                 createdAt = o.optLong("createdAt"),
+                                speakerId = o.optString("speakerId")
+                                    .takeIf { it.isNotBlank() && it != "null" },
+                                speakerName = o.optString("speakerName")
+                                    .takeIf { it.isNotBlank() && it != "null" },
+                                speakerColor = o.optLong("speakerColor"),
                             ),
                         )
                     }
@@ -719,6 +1378,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                                 lastReviewedAt = o.optLong("lastReviewedAt"),
                                 nextReviewAt = o.optLong("nextReviewAt"),
                                 updatedAt = o.optLong("updatedAt"),
+                                relationsJson = o.optString("relationsJson", "[]"),
                             ),
                         )
                     }
@@ -740,17 +1400,101 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                                 repetitions = o.optInt("repetitions"),
                                 lapses = o.optInt("lapses"),
                                 lastReviewedAt = o.optLong("lastReviewedAt"),
+                                stability = o.optDouble("stability", 0.0),
+                                difficulty = o.optDouble("difficulty", 5.0),
+                                fsrsState = o.optInt("fsrsState"),
                             ),
                         )
                     }
                 }
+                root.optJSONArray("sources")?.let { array ->
+                    for (i in 0 until array.length()) {
+                        val o = array.optJSONObject(i) ?: continue
+                        dao.insertSourceWithId(
+                            SourceEntity(
+                                id = o.optLong("id"),
+                                title = o.optString("title", "未命名资料"),
+                                content = o.optString("content"),
+                                createdAt = o.optLong("createdAt"),
+                                updatedAt = o.optLong("updatedAt"),
+                                origin = o.optString("origin", "粘贴"),
+                            ),
+                        )
+                    }
+                }
+                root.optJSONArray("wrongAnswers")?.let { array ->
+                    for (i in 0 until array.length()) {
+                        val o = array.optJSONObject(i) ?: continue
+                        dao.insertWrongWithId(
+                            WrongAnswerEntity(
+                                id = o.optLong("id"),
+                                question = o.optString("question"),
+                                optionsJson = o.optString("optionsJson", "[]"),
+                                selectedIndex = o.optInt("selectedIndex"),
+                                answerIndex = o.optInt("answerIndex"),
+                                explanation = o.optString("explanation"),
+                                concept = o.optString("concept")
+                                    .takeIf { it.isNotBlank() && it != "null" },
+                                createdAt = o.optLong("createdAt"),
+                                mastered = o.optBoolean("mastered"),
+                                redoCount = o.optInt("redoCount"),
+                            ),
+                        )
+                    }
+                }
+                root.optJSONArray("goals")?.let { array ->
+                    for (i in 0 until array.length()) {
+                        val o = array.optJSONObject(i) ?: continue
+                        dao.insertGoalWithId(
+                            GoalEntity(
+                                id = o.optLong("id"),
+                                title = o.optString("title", "学习目标"),
+                                deadlineAt = o.optLong("deadlineAt"),
+                                dailyMinutes = o.optInt("dailyMinutes", 20),
+                                createdAt = o.optLong("createdAt"),
+                                archived = o.optBoolean("archived"),
+                            ),
+                        )
+                    }
+                }
+                root.optJSONArray("goalTasks")?.let { array ->
+                    for (i in 0 until array.length()) {
+                        val o = array.optJSONObject(i) ?: continue
+                        dao.insertGoalTaskWithId(
+                            GoalTaskEntity(
+                                id = o.optLong("id"),
+                                goalId = o.optLong("goalId"),
+                                title = o.optString("title"),
+                                dateKey = o.optString("dateKey"),
+                                done = o.optBoolean("done"),
+                                xpAwarded = o.optBoolean("xpAwarded"),
+                                createdAt = o.optLong("createdAt"),
+                            ),
+                        )
+                    }
+                }
+                root.optJSONObject("growth")?.let { o ->
+                    dao.upsertGrowth(
+                        GrowthEntity(
+                            xp = o.optInt("xp"),
+                            streakDays = o.optInt("streakDays"),
+                            freezeCount = o.optInt("freezeCount", 1),
+                            lastActiveDateKey = o.optString("lastActiveDateKey"),
+                            badgesJson = o.optString("badgesJson", "{}"),
+                            totalQuizCorrect = o.optInt("totalQuizCorrect"),
+                            totalReviews = o.optInt("totalReviews"),
+                            totalTasksDone = o.optInt("totalTasksDone"),
+                        ),
+                    )
+                }
                 root.optJSONObject("prefs")?.let { prefsJson ->
                     val imported = appPreferencesFromJson(prefsJson.toString())
-                    // Keep existing profiles (and their keys); import the rest.
+                    // Keep existing profiles/keys; import the rest.
                     settingsStore.update { current ->
                         imported.copy(
                             profiles = current.profiles,
                             activeProfileId = current.activeProfileId,
+                            searchEncryptedKey = current.searchEncryptedKey,
                         )
                     }
                 }
@@ -770,8 +1514,14 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             dao.deleteAllSessions()
             dao.deleteAllConcepts()
             dao.deleteAllCards()
+            dao.deleteAllSources()
+            dao.deleteAllWrongAnswers()
+            dao.deleteAllGoalTasks()
+            dao.deleteAllGoals()
+            dao.deleteAllGrowth()
             settingsStore.resetAll()
             _currentSessionId.value = null
+            _selectedSourceIds.value = emptySet()
             _notice.value = "全部数据已清空"
         }
     }
