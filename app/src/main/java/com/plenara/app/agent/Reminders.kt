@@ -1,6 +1,7 @@
 package com.plenara.app.agent
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -192,6 +193,7 @@ object ReminderScheduler {
     private fun alarmManager(context: Context): AlarmManager =
         context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
+    @SuppressLint("MissingPermission") // canScheduleExactAlarms checked above; SecurityException caught
     private fun setAlarm(context: Context, triggerAt: Long, pending: PendingIntent) {
         val alarms = alarmManager(context)
         val canExact = canScheduleExactAlarms(context)
@@ -273,6 +275,7 @@ class ReminderReceiver : BroadcastReceiver() {
         notify(context, notificationId = 200_001, text = text, openTab = "review")
     }
 
+    @SuppressLint("MissingPermission") // hasNotificationPermission checked at entry
     private fun notify(
         context: Context,
         notificationId: Int,
