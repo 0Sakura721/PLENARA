@@ -117,3 +117,12 @@ course marketplace, built-in content library.
 - 设计语言：借鉴 Telegram 的扁平蓝、聊天气泡、头像列表、涂鸦背景、分组设置列表，全部原创实现；风格预设电报风（默认）/经典/自定义，聊天背景涂鸦/渐变/纯色，DIY 叠加不冲突，老用户未改过的默认主题色自动迁移为电报蓝。
 - 自适应：自研窗口宽度分级 Compact<600 / Medium 600–840 / Expanded>840dp（无新依赖）；导航底栏→图标轨→常驻侧栏；学习与资料库中大屏双栏；网格列数随宽度；聊天/设置/引导内容限宽居中；横屏短高压缩 chrome；尊重系统字体缩放。
 - Insets：根 Scaffold 统一避让系统栏，全屏弹窗（引导/讲义/画板/组件）各自 statusBarsPadding+navigationBarsPadding，输入区 imePadding。
+
+## v0.5.0（2026-12-18）
+
+用户截图反馈三件事：引导页按钮仍被手势条遮挡、底栏改电报新版悬浮胶囊样式、深度适配 DeepSeek 全家桶。
+
+- **引导覆盖层**：Dialog 窗口 insets 在手势导航设备上不可靠，引导改为主窗口全屏覆盖层（safeDrawingPadding + 底部 28dp）；讲义/画板/组件全屏 Dialog 同步加固（safeDrawingPadding + 底部 36dp）。
+- **悬浮底栏**：Compact 宽度默认悬浮圆角胶囊（选中胶囊高亮、复习到期徽标、我的头像、半透明 + 软阴影），内容经 LocalBottomBarInset 避让并可在栏下滚动，键盘弹出自动隐藏；DIY 可切经典扁平栏。
+- **DeepSeek 深度适配**（API 事实核实于 2026-12-18）：deepseek-flash / deepseek-v4-pro 家族预设与退役模型一键切换；thinking + reasoning_effort 四档思考，reasoning_content 流式折叠卡（持久化、不回传）；思考模式不发送采样参数、max_tokens 抬高；智能路由 Flash/Pro 与「用 Pro 重答」；/user/balance 余额查询；usage/缓存命中统计（消息级、会话级、今日/累计）；HTTP 错误中文指引 + 重试；长上下文历史下限 120 条。结构化生成不走 JSON mode 二次调用（成本/延迟取舍），沿用代码块解析。
+- Room v3→v4 真实迁移：messages 新增 reasoning/modelName/usage 列。
