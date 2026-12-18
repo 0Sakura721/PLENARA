@@ -4,7 +4,13 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,9 +23,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -46,6 +54,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
@@ -383,7 +392,12 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
                     onClick = { configMenuExpanded = true },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    ChatAvatar(name = draft.name, size = 38.dp)
+                    IconChip(
+                        glyph = ProviderTemplates.byId(draft.providerId).name
+                            .firstOrNull()?.toString() ?: "模",
+                        color = providerBrandColor(draft.providerId),
+                        size = 38.dp,
+                    )
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -405,13 +419,33 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
                                 )
                             }
                         }
-                        Text(
-                            draft.modelList().joinToString("、")
-                                .ifBlank { "尚未填写模型" },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (draft.hasKey ||
+                                            draft.keyPool.any { it.hasKey }
+                                        ) {
+                                            Color(0xFF3FA46A)
+                                        } else {
+                                            MaterialTheme.colorScheme.error
+                                        },
+                                    ),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                ProviderTemplates.byId(draft.providerId).name +
+                                    " · " +
+                                    draft.modelList().joinToString("、")
+                                        .ifBlank { "尚未填写模型" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
                     }
                     Text("▾", style = MaterialTheme.typography.titleMedium)
                 }
@@ -429,6 +463,15 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
                     }
                     prefs.profiles.forEach { profile ->
                         DropdownMenuItem(
+                            leadingIcon = {
+                                IconChip(
+                                    glyph = ProviderTemplates
+                                        .byId(profile.providerId).name
+                                        .firstOrNull()?.toString() ?: "模",
+                                    color = providerBrandColor(profile.providerId),
+                                    size = 32.dp,
+                                )
+                            },
                             text = {
                                 Column {
                                     Text(profile.name)
@@ -443,12 +486,33 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
                                 }
                             },
                             trailingIcon = {
-                                if (profile.id == prefs.activeProfileId) {
-                                    Text(
-                                        "当前",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (profile.hasKey ||
+                                                    profile.keyPool.any { it.hasKey }
+                                                ) {
+                                                    Color(0xFF3FA46A)
+                                                } else {
+                                                    MaterialTheme.colorScheme.error
+                                                },
+                                            ),
                                     )
+                                    if (profile.id == prefs.activeProfileId) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            "当前",
+                                            style = MaterialTheme.typography
+                                                .labelSmall,
+                                            color = MaterialTheme.colorScheme
+                                                .primary,
+                                        )
+                                    }
                                 }
                             },
                             onClick = {
@@ -2307,23 +2371,33 @@ private fun McCard(
     content: @Composable () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        if (expanded == null || onToggle == null) {
-            TelegramSectionHeader(title)
-        } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onToggle() }
-                    .padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.weight(1f),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (expanded != null && onToggle != null) {
+                        Modifier.clickable { onToggle() }
+                    } else {
+                        Modifier
+                    },
                 )
+                .padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconChip(
+                glyph = title.firstOrNull()?.toString() ?: "设",
+                color = avatarColorFor(title),
+                size = 26.dp,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f),
+            )
+            if (expanded != null && onToggle != null) {
                 Text(
                     text = if (expanded) "收起 ⌄" else "展开 ›",
                     style = MaterialTheme.typography.labelLarge,
@@ -2331,15 +2405,25 @@ private fun McCard(
                 )
             }
         }
-        if (expanded != false) {
+        AnimatedVisibility(
+            visible = expanded != false,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp)
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .background(
                         MaterialTheme.colorScheme.surfaceVariant
                             .copy(alpha = 0.5f),
+                    )
+                    .border(
+                        width = 0.6.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant
+                            .copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(20.dp),
                     )
                     .padding(horizontal = 16.dp, vertical = 14.dp),
             ) {
@@ -2347,6 +2431,18 @@ private fun McCard(
             }
         }
     }
+}
+
+/** Brand-ish accent color per provider template, for config chips. */
+private fun providerBrandColor(providerId: String): Color = when (providerId) {
+    "deepseek" -> Color(0xFF4D6BFE)
+    "openai" -> Color(0xFF10A37F)
+    "anthropic" -> Color(0xFFD97757)
+    "gemini" -> Color(0xFF4285F4)
+    "openrouter" -> Color(0xFF6467F2)
+    "moonshot" -> Color(0xFF16191E)
+    "siliconflow" -> Color(0xFF7C3AED)
+    else -> Color(0xFF5D8AA8)
 }
 
 /** Label + full-width dropdown button (value to label options). */

@@ -21,6 +21,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,7 +53,7 @@ fun MarkdownText(
     modifier: Modifier = Modifier,
     baseStyle: TextStyle = MaterialTheme.typography.bodyLarge,
 ) {
-    val blocks = remember(text) { parseBlocks(text) }
+    val blocks = remember(text) { parseBlocksCached(text) }
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -65,17 +66,27 @@ fun MarkdownText(
 // Block model + parser
 // ---------------------------------------------------------------------------
 
+@Immutable
 private sealed interface MdBlock {
+    @Immutable
     data class Heading(val level: Int, val text: String) : MdBlock
+    @Immutable
     data class Paragraph(val text: String) : MdBlock
+    @Immutable
     data class ListBlock(val items: List<ListItem>) : MdBlock
+    @Immutable
     data class Quote(val text: String) : MdBlock
+    @Immutable
     data class Table(val header: List<String>, val rows: List<List<String>>) : MdBlock
+    @Immutable
     data class CodeFence(val code: String) : MdBlock
+    @Immutable
     data class Formula(val text: String) : MdBlock
+    @Immutable
     data object Rule : MdBlock
 }
 
+@Immutable
 private data class ListItem(val indent: Int, val marker: String, val text: String)
 
 private val headingRegex = Regex("""^(#{1,6})\s+(.*)$""")
@@ -213,6 +224,120 @@ private fun parseBlocks(text: String): List<MdBlock> {
         }
     }
     return blocks
+}
+
+// ---------------------------------------------------------------------------
+// v0.7.0 PERF: bounded parse caches + streaming prefix reuse
+// ---------------------------------------------------------------------------
+
+/**
+ * Bounded, thread-safe LRU keyed by content hash + length. The full source
+ * text is stored alongside the value and verified on hit, so a hash
+ * collision can never serve a wrong parse. Oversized inputs bypass the
+ * cache entirely to bound memory.
+ */
+private class BoundedParseCache<T>(private val maxEntries: Int) {
+    private class Entry<T>(val source: String, val extra: Any?, val value: T)
+
+    private val map =
+        object : LinkedHashMap<Long, Entry<T>>(maxEntries, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<Long, Entry<T>>?,
+            ): Boolean = size > maxEntries
+        }
+
+    private fun keyOf(source: String, extra: Any?): Long =
+        (source.length.toLong() shl 32) xor
+            (source.hashCode().toLong() and 0xFFFF_FFFFL) xor
+            ((extra?.hashCode() ?: 0).toLong() * -7046029254386353131L)
+
+    fun get(source: String, extra: Any? = null): T? = synchronized(map) {
+        val entry = map[keyOf(source, extra)] ?: return@synchronized null
+        if (entry.source == source && entry.extra == extra) entry.value else null
+    }
+
+    fun put(source: String, extra: Any? = null, value: T) {
+        if (source.length > MAX_CACHED_TEXT_CHARS) return
+        synchronized(map) { map[keyOf(source, extra)] = Entry(source, extra, value) }
+    }
+}
+
+private const val MAX_CACHED_TEXT_CHARS = 64 * 1024
+private val blockCache = BoundedParseCache<List<MdBlock>>(128)
+private val inlineCache = BoundedParseCache<AnnotatedString>(256)
+
+/**
+ * Streaming prefix state: the last parsed text, its last stable boundary,
+ * and the (final) blocks before that boundary. While a reply grows by
+ * appends, only the segment between the old and new boundary plus the
+ * still-changing tail are parsed; stable blocks are reused as-is.
+ * Interleaved static messages simply reset this state (exact-text cache
+ * above still serves them), so correctness never depends on it.
+ */
+private class StreamPrefix(
+    val text: String,
+    val boundary: Int,
+    val prefixBlocks: List<MdBlock>,
+)
+
+@Volatile
+private var lastStreamPrefix: StreamPrefix? = null
+
+private fun parseBlocksCached(text: String): List<MdBlock> {
+    blockCache.get(text)?.let { return it }
+    val previous = lastStreamPrefix
+    var boundary = -1
+    var prefixBlocks: List<MdBlock> = emptyList()
+    val blocks = if (
+        previous != null &&
+        text.length > previous.text.length &&
+        text.startsWith(previous.text)
+    ) {
+        boundary = lastStableBoundary(text, previous.text.length)
+        when {
+            boundary > previous.boundary && previous.boundary > 0 -> {
+                // Boundary advanced: parse only the newly stabilized segment.
+                prefixBlocks = previous.prefixBlocks +
+                    parseBlocks(text.substring(previous.boundary, boundary))
+                prefixBlocks + parseBlocks(text.substring(boundary))
+            }
+            boundary == previous.boundary && boundary > 0 -> {
+                prefixBlocks = previous.prefixBlocks
+                prefixBlocks + parseBlocks(text.substring(boundary))
+            }
+            boundary > 0 -> {
+                prefixBlocks = parseBlocks(text.substring(0, boundary))
+                prefixBlocks + parseBlocks(text.substring(boundary))
+            }
+            else -> parseBlocks(text)
+        }
+    } else {
+        boundary = lastStableBoundary(text, text.length)
+        if (boundary > 0) {
+            prefixBlocks = parseBlocks(text.substring(0, boundary))
+            prefixBlocks + parseBlocks(text.substring(boundary))
+        } else {
+            parseBlocks(text)
+        }
+    }
+    blockCache.put(text, value = blocks)
+    if (text.length <= MAX_CACHED_TEXT_CHARS) {
+        lastStreamPrefix = StreamPrefix(text, boundary, prefixBlocks)
+    }
+    return blocks
+}
+
+private fun buildInlineCached(
+    text: String,
+    codeBackground: Color,
+    linkColor: Color,
+): AnnotatedString {
+    // Colors are part of the key (extra) and verified exactly on hit.
+    val extra = codeBackground.value to linkColor.value
+    inlineCache.get(text, extra)?.let { return it }
+    val built = buildInline(text, codeBackground, linkColor)
+    inlineCache.put(text, extra, built)
+    return built
 }
 
 // ---------------------------------------------------------------------------
@@ -400,7 +525,7 @@ private fun InlineText(text: String, style: TextStyle, modifier: Modifier = Modi
     val codeBackground = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
     val linkColor = MaterialTheme.colorScheme.primary
     val annotated = remember(text, codeBackground, linkColor) {
-        buildInline(text, codeBackground, linkColor)
+        buildInlineCached(text, codeBackground, linkColor)
     }
     val contentColor = LocalContentColor.current
     val effectiveStyle = remember(style, contentColor) {

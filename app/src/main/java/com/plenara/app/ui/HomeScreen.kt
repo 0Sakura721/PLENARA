@@ -1,9 +1,11 @@
 package com.plenara.app.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -12,12 +14,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -38,6 +44,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -77,6 +86,10 @@ fun HomeScreen(
     val sources by viewModel.sources.collectAsState()
     val wrongAnswers by viewModel.wrongAnswers.collectAsState()
     val usageRows by viewModel.usageRows.collectAsState()
+    val prefs by viewModel.prefs.collectAsState()
+    val growth by viewModel.growth.collectAsState()
+    EnsureDefaultConfig(viewModel)
+    var showSetupWizard by remember { mutableStateOf(false) }
     val adaptive = LocalAdaptive.current
     val bottomBarInset = LocalBottomBarInset.current
 
@@ -129,38 +142,248 @@ fun HomeScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = if (adaptive.shortHeight) 8.dp else 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    ChatAvatar(
-                        name = "PLENARA",
-                        size = if (adaptive.shortHeight) 40.dp else 52.dp,
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            greeting,
-                            style = if (adaptive.shortHeight) {
-                                MaterialTheme.typography.titleLarge
-                            } else {
-                                MaterialTheme.typography.headlineMedium
-                            },
-                            fontWeight = FontWeight.SemiBold,
+                PlenaraEntrance(index = 0, motionLevel = prefs.motionLevel) {
+                    val accent = Color(prefs.accentColor)
+                    val heroBrush = remember(accent) {
+                        Brush.linearGradient(
+                            listOf(accent, accent.copy(alpha = 0.62f)),
                         )
+                    }
+                    val level = Growth.levelForXp(growth.xp).coerceAtLeast(1)
+                    val levelStart = Growth.xpForLevel(level)
+                    val levelNext = Growth.xpForLevel(level + 1)
+                    val levelProgress = if (levelNext > levelStart) {
+                        (growth.xp - levelStart).toFloat() /
+                            (levelNext - levelStart)
+                    } else {
+                        1f
+                    }.coerceIn(0f, 1f)
+                    val tasksDone = todayTasks.count { it.done }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = if (adaptive.shortHeight) 8.dp else 16.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(heroBrush)
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    greeting,
+                                    style = if (adaptive.shortHeight) {
+                                        MaterialTheme.typography.titleLarge
+                                    } else {
+                                        MaterialTheme.typography.headlineMedium
+                                    },
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                )
+                                Text(
+                                    dateLine,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                                Row(
+                                    modifier = Modifier.padding(top = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    IconChip(
+                                        glyph = "火",
+                                        color = Color(0xFFE07B39),
+                                        size = 24.dp,
+                                    )
+                                    Text(
+                                        "连续学习 $streak 天",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
+                                    )
+                                    if (growth.freezeCount > 0) {
+                                        Text(
+                                            "· 补签卡 ${growth.freezeCount}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color.White.copy(alpha = 0.85f),
+                                        )
+                                    }
+                                }
+                            }
+                            // 等级环
+                            Box(
+                                modifier = Modifier.size(76.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Canvas(modifier = Modifier.size(76.dp)) {
+                                    drawArc(
+                                        color = Color.White.copy(alpha = 0.3f),
+                                        startAngle = -90f,
+                                        sweepAngle = 360f,
+                                        useCenter = false,
+                                        style = Stroke(width = 7.dp.toPx()),
+                                    )
+                                    drawArc(
+                                        color = Color.White,
+                                        startAngle = -90f,
+                                        sweepAngle = 360f * levelProgress,
+                                        useCenter = false,
+                                        style = Stroke(width = 7.dp.toPx()),
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        "Lv.$level",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                    )
+                                    Text(
+                                        "${growth.xp} XP",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.88f),
+                                    )
+                                }
+                            }
+                        }
+                        // 今日目标进度
                         Text(
-                            dateLine,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 2.dp),
+                            if (todayTasks.isEmpty()) {
+                                "今日目标：还没有任务，定个目标开始吧"
+                            } else {
+                                "今日目标：已完成 $tasksDone / ${todayTasks.size}"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.92f),
+                            modifier = Modifier.padding(top = 12.dp),
+                        )
+                        LinearProgressIndicator(
+                            progress = {
+                                if (todayTasks.isEmpty()) {
+                                    0f
+                                } else {
+                                    tasksDone.toFloat() / todayTasks.size
+                                }
+                            },
+                            color = Color.White,
+                            trackColor = Color.White.copy(alpha = 0.3f),
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                         )
                     }
                 }
             }
 
-            item { GrowthCard(viewModel = viewModel, modifier = Modifier.fillMaxWidth()) }
+            // 主 CTA：继续上次 / 开始新学习；没填密钥时先引导填密钥。
+            item {
+                PlenaraEntrance(index = 0, motionLevel = prefs.motionLevel) {
+                    HomeFlatCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            if (!settings.isConfigured) {
+                                Text(
+                                    "先填入 API 密钥，就可以开始学习",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    "PLENARA 使用你自己的模型接口，三步就能配好：" +
+                                        "选服务商、粘贴密钥、测试连接。",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.padding(top = 6.dp),
+                                )
+                                Button(
+                                    onClick = { showSetupWizard = true },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 52.dp)
+                                        .padding(top = 12.dp),
+                                ) { Text("填入 API 密钥开始") }
+                            } else if (lastSession != null) {
+                                Text(
+                                    "继续上次学习",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    lastSession.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                                Row(
+                                    modifier = Modifier.padding(top = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Button(
+                                        onClick = { onOpenSession(lastSession.id) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 52.dp),
+                                    ) { Text("继续学习") }
+                                    OutlinedButton(
+                                        onClick = { onOpenSession(null) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 52.dp),
+                                    ) { Text("开始新学习") }
+                                }
+                            } else {
+                                Text(
+                                    "开始你的第一次学习",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    "说出一个目标、贴一道题，或点下面的主题直接开始。",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.padding(top = 6.dp),
+                                )
+                                Button(
+                                    onClick = { onOpenSession(null) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 52.dp)
+                                        .padding(top = 12.dp),
+                                ) { Text("开始新学习") }
+                            }
+                            // 一键主题：点一下直接开新会话并发出第一句。
+                            FlowRow(
+                                modifier = Modifier.padding(top = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                homeTopicSuggestions.forEach { topic ->
+                                    AssistChip(
+                                        onClick = {
+                                            if (settings.isConfigured) {
+                                                viewModel.newSession()
+                                                viewModel.send(
+                                                    "我想学习「$topic」。" +
+                                                        "请先用一两个问题诊断我的基础，" +
+                                                        "再带我一步步学透。",
+                                                )
+                                                onOpenSessionTab()
+                                            } else {
+                                                showSetupWizard = true
+                                            }
+                                        },
+                                        label = { Text(topic) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                PlenaraEntrance(index = 1, motionLevel = prefs.motionLevel) {
+                    GrowthCard(viewModel = viewModel, modifier = Modifier.fillMaxWidth())
+                }
+            }
 
             // 快捷入口：资料库 / 错题本 / 开始复习 / 新建学习，列数随宽度变化
             item {
@@ -217,11 +440,72 @@ fun HomeScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            rowEntries.forEach { entry ->
-                                HomeQuickEntryCard(entry, modifier = Modifier.weight(1f))
+                            rowEntries.forEachIndexed { entryIndex, entry ->
+                                PlenaraEntrance(
+                                    index = 2 + entryIndex,
+                                    motionLevel = prefs.motionLevel,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    HomeQuickEntryCard(
+                                        entry,
+                                        motionLevel = prefs.motionLevel,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
                             }
                             repeat(quickColumns - rowEntries.size) {
                                 Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (dueTotal > 0) {
+                item {
+                    PlenaraEntrance(index = 2, motionLevel = prefs.motionLevel) {
+                        HomeFlatCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .plenaraPressScaleClickable(
+                                    prefs.motionLevel,
+                                    onClick = onStartReview,
+                                ),
+                            containerColor = MaterialTheme.colorScheme
+                                .secondaryContainer.copy(alpha = 0.65f),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                IconChip(
+                                    glyph = "复",
+                                    color = Color(0xFF3FA46A),
+                                    size = 40.dp,
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "有 $dueTotal 项到期复习",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        "闪卡 $dueCards 张 · 概念 $dueConcepts 个，" +
+                                            "趁记忆还热乎过一遍",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme
+                                            .onSurfaceVariant,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                }
+                                Text(
+                                    "开始复习 ›",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
                             }
                         }
                     }
@@ -389,78 +673,151 @@ fun HomeScreen(
                 }
             }
 
-            if (!settings.isConfigured) {
-                item {
-                    HomeFlatCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Text("还没有配置模型", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "PLENARA 使用你自己的模型接口。先到「我的」里填好服务商、模型和密钥，就可以开始学习了。",
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.padding(top = 6.dp),
-                            )
-                            Button(
-                                onClick = onOpenSettings,
-                                modifier = Modifier.padding(top = 12.dp),
-                            ) { Text("去配置") }
-                        }
-                    }
-                }
-            }
-
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    StatCard(
-                        value = "$dueTotal",
-                        label = "今日到期复习",
-                        modifier = Modifier.weight(1f),
-                    )
-                    StatCard(
-                        value = "$streak 天",
-                        label = "连续学习",
-                        modifier = Modifier.weight(1f),
-                    )
-                    StatCard(
-                        value = "${concepts.size}",
-                        label = "概念 · 平均掌握 $averageMastery%",
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (lastSession != null) {
-                        Button(
-                            onClick = { onOpenSession(lastSession.id) },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                "继续上次学习：${lastSession.title}",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                PlenaraEntrance(index = 3, motionLevel = prefs.motionLevel) {
+                    val last7 = remember(timestamps) {
+                        val today = homeDayStart(System.currentTimeMillis())
+                        (6 downTo 0).map { daysAgo ->
+                            val day = today - daysAgo * 86_400_000L
+                            timestamps.count { homeDayStart(it) == day }
                         }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        OutlinedButton(
-                            onClick = { onOpenSession(null) },
-                            modifier = Modifier.weight(1f),
-                        ) { Text("新建学习") }
-                        OutlinedButton(
-                            onClick = onStartReview,
-                            modifier = Modifier.weight(1f),
+                        // 7 天活跃迷你柱状图
+                        HomeFlatCard(modifier = Modifier.weight(1.2f)) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    "近 7 天活跃",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                val barColor = MaterialTheme.colorScheme.primary
+                                val maxCount = (last7.maxOrNull() ?: 0)
+                                    .coerceAtLeast(1)
+                                Canvas(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                        .padding(top = 8.dp),
+                                ) {
+                                    val slot = size.width / last7.size
+                                    val barWidth = slot * 0.55f
+                                    last7.forEachIndexed { index, count ->
+                                        val barHeight = if (count == 0) {
+                                            3.dp.toPx()
+                                        } else {
+                                            size.height * count / maxCount
+                                        }
+                                        drawRoundRect(
+                                            color = barColor.copy(
+                                                alpha = if (index == last7.lastIndex) {
+                                                    1f
+                                                } else {
+                                                    0.55f
+                                                },
+                                            ),
+                                            topLeft = Offset(
+                                                x = slot * index +
+                                                    (slot - barWidth) / 2f,
+                                                y = size.height - barHeight,
+                                            ),
+                                            size = Size(barWidth, barHeight),
+                                            cornerRadius = androidx.compose.ui.geometry
+                                                .CornerRadius(3.dp.toPx()),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    "连续 $streak 天 · 今日 ${last7.lastOrNull() ?: 0} 条消息",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 6.dp),
+                                )
+                            }
+                        }
+                        // 掌握度甜甜圈
+                        HomeFlatCard(modifier = Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Box(
+                                    modifier = Modifier.size(56.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    val ringColor = MaterialTheme.colorScheme.primary
+                                    val trackColor = MaterialTheme.colorScheme
+                                        .surfaceVariant
+                                    Canvas(modifier = Modifier.size(56.dp)) {
+                                        drawArc(
+                                            color = trackColor,
+                                            startAngle = -90f,
+                                            sweepAngle = 360f,
+                                            useCenter = false,
+                                            style = Stroke(width = 7.dp.toPx()),
+                                        )
+                                        drawArc(
+                                            color = ringColor,
+                                            startAngle = -90f,
+                                            sweepAngle = 360f * averageMastery / 100f,
+                                            useCenter = false,
+                                            style = Stroke(width = 7.dp.toPx()),
+                                        )
+                                    }
+                                    Text(
+                                        "$averageMastery%",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                Text(
+                                    "平均掌握 · ${concepts.size} 个概念",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 6.dp),
+                                )
+                            }
+                        }
+                        // 到期复习
+                        HomeFlatCard(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(18.dp))
+                                .plenaraPressScaleClickable(
+                                    prefs.motionLevel,
+                                    onClick = onStartReview,
+                                ),
                         ) {
-                            Text(if (dueTotal > 0) "开始复习（$dueTotal 到期）" else "开始复习")
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    "$dueTotal",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (dueTotal > 0) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                                Text(
+                                    "今日到期复习",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                                Text(
+                                    if (dueTotal > 0) "点按开始 ›" else "全部已完成",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(top = 8.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -581,6 +938,12 @@ fun HomeScreen(
         }
 
     }
+    if (showSetupWizard) {
+        SetupWizardSheet(
+            viewModel = viewModel,
+            onDismiss = { showSetupWizard = false },
+        )
+    }
     if (showNewGoal) {
         NewGoalDialog(
             onDismiss = { showNewGoal = false },
@@ -628,6 +991,16 @@ fun HomeScreen(
         )
     }
 }
+
+/** One-tap starter topics on the home primary CTA card. */
+private val homeTopicSuggestions = listOf(
+    "傅里叶变换",
+    "英语四级备考",
+    "从零学 Python",
+    "量子纠缠",
+    "微积分入门",
+    "光合作用",
+)
 
 @Composable
 private fun NewGoalDialog(
@@ -766,7 +1139,7 @@ private fun HomeFlatCard(
         Card(
             onClick = onClick,
             modifier = modifier,
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(20.dp),
             colors = colors,
             elevation = elevation,
             border = border,
@@ -774,7 +1147,7 @@ private fun HomeFlatCard(
     } else {
         Card(
             modifier = modifier,
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(20.dp),
             colors = colors,
             elevation = elevation,
             border = border,
@@ -804,8 +1177,16 @@ private data class HomeQuickEntry(
 )
 
 @Composable
-private fun HomeQuickEntryCard(entry: HomeQuickEntry, modifier: Modifier = Modifier) {
-    HomeFlatCard(modifier = modifier, onClick = entry.onClick) {
+private fun HomeQuickEntryCard(
+    entry: HomeQuickEntry,
+    motionLevel: String = "standard",
+    modifier: Modifier = Modifier,
+) {
+    HomeFlatCard(
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .plenaraPressScaleClickable(motionLevel, onClick = entry.onClick),
+    ) {
         Column(modifier = Modifier.padding(14.dp)) {
             IconChip(glyph = entry.glyph, color = entry.color, size = 34.dp)
             Text(

@@ -33,6 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,7 +52,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.plenara.app.agent.AudioData
 import com.plenara.app.agent.BlockParser
+import com.plenara.app.agent.CardData
+import com.plenara.app.agent.DeckData
+import com.plenara.app.agent.PlanData
 import com.plenara.app.agent.MemoryParser
 import com.plenara.app.agent.QuizData
 import com.plenara.app.agent.TasksData
@@ -61,17 +66,87 @@ import java.io.File
 import org.json.JSONArray
 import kotlinx.coroutines.delay
 
+@Immutable
 private sealed interface Segment {
+    @Immutable
     data class Plain(val text: String) : Segment
+    @Immutable
     data class Code(val language: String, val code: String) : Segment
+    @Immutable
     data class Widget(val html: String) : Segment
+    @Immutable
     data class Quiz(val body: String) : Segment
+    @Immutable
     data class Cards(val body: String) : Segment
+    @Immutable
     data class Plan(val body: String) : Segment
+    @Immutable
     data class Deck(val body: String) : Segment
+    @Immutable
     data class Audio(val body: String) : Segment
+    @Immutable
     data class Tasks(val body: String) : Segment
 }
+
+// ---------------------------------------------------------------------------
+// v0.7.0 PERF: bounded parse caches (recycled bubbles / re-entry hits)
+// ---------------------------------------------------------------------------
+
+/**
+ * Bounded, thread-safe LRU keyed by content hash + length, with the full
+ * source verified on hit so a hash collision can never serve a wrong
+ * parse. Oversized inputs bypass the cache to bound memory. Cached parse
+ * results are treated as read-only by all renderers.
+ */
+private class BoundedParseCache<T>(private val maxEntries: Int) {
+    private class Entry<T>(val source: String, val value: T)
+
+    private val map =
+        object : LinkedHashMap<Long, Entry<T>>(maxEntries, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<Long, Entry<T>>?,
+            ): Boolean = size > maxEntries
+        }
+
+    private fun keyOf(source: String): Long =
+        (source.length.toLong() shl 32) xor
+            (source.hashCode().toLong() and 0xFFFF_FFFFL)
+
+    fun get(source: String): T? = synchronized(map) {
+        val entry = map[keyOf(source)] ?: return@synchronized null
+        if (entry.source == source) entry.value else null
+    }
+
+    fun put(source: String, value: T) {
+        if (source.length > 64 * 1024) return
+        synchronized(map) { map[keyOf(source)] = Entry(source, value) }
+    }
+
+    inline fun getOrPut(source: String, parse: () -> T): T {
+        get(source)?.let { return it }
+        val parsed = parse()
+        // Only cache successful parses; a still-streaming partial block
+        // that fails today may succeed once its tail arrives under a
+        // different (longer) source string anyway, but caching nulls for
+        // completed-but-invalid blocks is also harmless. Cache either way
+        // except when the value is null, to keep slots for real content.
+        if (parsed != null) put(source, parsed)
+        return parsed
+    }
+}
+
+private val segmentCache = BoundedParseCache<List<Segment>>(128)
+private val quizCache = BoundedParseCache<QuizData?>(64)
+private val cardsCache = BoundedParseCache<List<CardData>>(64)
+private val planCache = BoundedParseCache<PlanData?>(64)
+private val deckCache = BoundedParseCache<DeckData?>(64)
+private val audioCache = BoundedParseCache<AudioData?>(64)
+private val tasksCache = BoundedParseCache<TasksData?>(64)
+private val toolChipCache = BoundedParseCache<List<String>>(64)
+private val widgetHtmlCache = BoundedParseCache<String>(32)
+
+private fun parseSegmentsCached(raw: String): List<Segment> =
+    segmentCache.getOrPut(raw) { parseSegments(raw) }
 
 /**
  * Splits a reply into plain Markdown and fenced blocks. Line-based so a
@@ -145,7 +220,7 @@ fun MessageContent(
     onQuizAnswer: (quiz: QuizData, selected: Int, correct: Boolean) -> Unit = { _, _, _ -> },
     onPlanToggle: (index: Int, checked: Boolean) -> Unit = { _, _ -> },
 ) {
-    val segments = remember(raw) { parseSegments(raw) }
+    val segments = remember(raw) { parseSegmentsCached(raw) }
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -170,7 +245,9 @@ fun MessageContent(
                 }
 
                 is Segment.Quiz -> {
-                    val quiz = remember(segment.body) { BlockParser.parseQuiz(segment.body) }
+                    val quiz = remember(segment.body) {
+                        quizCache.getOrPut(segment.body) { BlockParser.parseQuiz(segment.body) }
+                    }
                     if (quiz != null) {
                         // Key state by message so recycled bubbles don't leak answers.
                         key(messageId) {
@@ -189,7 +266,9 @@ fun MessageContent(
                 }
 
                 is Segment.Cards -> {
-                    val cards = remember(segment.body) { BlockParser.parseCards(segment.body) }
+                    val cards = remember(segment.body) {
+                        cardsCache.getOrPut(segment.body) { BlockParser.parseCards(segment.body) }
+                    }
                     if (!cards.isNullOrEmpty()) {
                         CardsPreview(
                             cards = cards,
@@ -201,7 +280,9 @@ fun MessageContent(
                 }
 
                 is Segment.Plan -> {
-                    val plan = remember(segment.body) { BlockParser.parsePlan(segment.body) }
+                    val plan = remember(segment.body) {
+                        planCache.getOrPut(segment.body) { BlockParser.parsePlan(segment.body) }
+                    }
                     if (plan != null) {
                         PlanCard(
                             plan = plan,
@@ -215,7 +296,9 @@ fun MessageContent(
                 }
 
                 is Segment.Deck -> {
-                    val deck = remember(segment.body) { BlockParser.parseDeck(segment.body) }
+                    val deck = remember(segment.body) {
+                        deckCache.getOrPut(segment.body) { BlockParser.parseDeck(segment.body) }
+                    }
                     if (deck != null) {
                         DeckCard(deck = deck, modifier = Modifier.padding(vertical = 4.dp))
                     } else {
@@ -224,7 +307,9 @@ fun MessageContent(
                 }
 
                 is Segment.Audio -> {
-                    val audio = remember(segment.body) { BlockParser.parseAudio(segment.body) }
+                    val audio = remember(segment.body) {
+                        audioCache.getOrPut(segment.body) { BlockParser.parseAudio(segment.body) }
+                    }
                     if (audio != null) {
                         AudioCard(audio = audio, modifier = Modifier.padding(vertical = 4.dp))
                     } else {
@@ -233,7 +318,9 @@ fun MessageContent(
                 }
 
                 is Segment.Tasks -> {
-                    val tasks = remember(segment.body) { BlockParser.parseTasks(segment.body) }
+                    val tasks = remember(segment.body) {
+                        tasksCache.getOrPut(segment.body) { BlockParser.parseTasks(segment.body) }
+                    }
                     if (tasks != null) {
                         TasksCard(tasks = tasks, modifier = Modifier.padding(vertical = 4.dp))
                     } else {
@@ -253,14 +340,16 @@ private fun ToolCallChips(toolCallsJson: String?) {
         if (toolCallsJson.isNullOrBlank()) {
             emptyList()
         } else {
-            runCatching {
+            toolChipCache.get(toolCallsJson) ?: runCatching {
                 val array = JSONArray(toolCallsJson)
                 (0 until array.length()).mapNotNull { index ->
                     val obj = array.optJSONObject(index) ?: return@mapNotNull null
                     obj.optString("label").takeIf { it.isNotBlank() }
                         ?: obj.optString("name").takeIf { it.isNotBlank() }
                 }
-            }.getOrDefault(emptyList())
+            }.getOrDefault(emptyList()).also { parsed ->
+                toolChipCache.put(toolCallsJson, parsed)
+            }
         }
     }
     if (labels.isEmpty()) return
@@ -539,7 +628,9 @@ private fun WidgetWebView(html: String, modifier: Modifier = Modifier) {
     DisposableEffect(webView) {
         onDispose { webView.destroy() }
     }
-    val document = remember(html) { wrapWidgetHtml(html) }
+    val document = remember(html) {
+        widgetHtmlCache.getOrPut(html) { wrapWidgetHtml(html) }
+    }
     AndroidView(
         factory = { webView },
         update = { view ->

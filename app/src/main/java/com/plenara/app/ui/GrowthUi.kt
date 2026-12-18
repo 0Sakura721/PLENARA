@@ -1,6 +1,13 @@
 package com.plenara.app.ui
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,12 +26,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,8 +45,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
@@ -67,7 +79,7 @@ fun GrowthCard(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface,
         ),
@@ -77,24 +89,27 @@ fun GrowthCard(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
         ),
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
+        Column {
+            // Gradient hero band with a level progress ring.
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(rememberHeroBrush())
+                    .padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                ChatAvatar(
-                    name = Growth.levelTitle(level),
-                    size = if (LocalAdaptive.current.shortHeight) 52.dp else 64.dp,
-                    badge = "Lv.$level",
+                LevelRing(
+                    level = level,
+                    title = Growth.levelTitle(level),
+                    progress = progress,
+                    sizeDp = if (LocalAdaptive.current.shortHeight) 68 else 80,
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = Growth.levelTitle(level),
                         style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -104,13 +119,10 @@ fun GrowthCard(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 2.dp),
                     )
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 10.dp)
-                            .height(8.dp)
-                            .clip(RoundedCornerShape(4.dp)),
+                    AnimatedXpProgress(
+                        progress = progress,
+                        modifier = Modifier.padding(top = 10.dp),
+                        height = 8.dp,
                     )
                     Text(
                         text = if (xpRemaining > 0) {
@@ -125,23 +137,40 @@ fun GrowthCard(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                 }
             }
 
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().entrance(1),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                val flameScale = rememberFlameScale()
                 Box(
                     modifier = Modifier
                         .size(34.dp)
+                        .graphicsLayer {
+                            val scale = flameScale.value
+                            scaleX = scale
+                            scaleY = scale
+                        }
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.secondaryContainer),
+                        .background(
+                            Brush.linearGradient(
+                                listOf(
+                                    Color(0xFFE07B39),
+                                    Color(0xFFD94F70),
+                                ),
+                            ),
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = "焰",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        color = Color.White,
                     )
                 }
                 Text(
@@ -163,7 +192,7 @@ fun GrowthCard(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().entrance(2),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 GrowthStat(
@@ -182,16 +211,94 @@ fun GrowthCard(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                     modifier = Modifier.weight(1f),
                 )
             }
+            }
         }
     }
+}
+
+/** Avatar wrapped in an animated XP progress ring with a level badge. */
+@Composable
+private fun LevelRing(level: Int, title: String, progress: Float, sizeDp: Int) {
+    val animatedProgress = rememberAnimatedProgress(progress)
+    val primary = MaterialTheme.colorScheme.primary
+    val secondary = MaterialTheme.colorScheme.secondary
+    val track = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
+    Box(
+        modifier = Modifier.size(sizeDp.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.size(sizeDp.dp)) {
+            val stroke = 5.dp.toPx()
+            val inset = stroke / 2f + 1.dp.toPx()
+            drawArc(
+                color = track,
+                startAngle = -90f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = Offset(inset, inset),
+                size = Size(size.width - inset * 2, size.height - inset * 2),
+                style = Stroke(width = stroke, cap = StrokeCap.Round),
+            )
+            if (animatedProgress > 0f) {
+                drawArc(
+                    brush = Brush.sweepGradient(listOf(primary, secondary, primary)),
+                    startAngle = -90f,
+                    sweepAngle = 360f * animatedProgress,
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = Size(size.width - inset * 2, size.height - inset * 2),
+                    style = Stroke(width = stroke, cap = StrokeCap.Round),
+                )
+            }
+        }
+        ChatAvatar(
+            name = title,
+            size = (sizeDp - 16).dp,
+            badge = "Lv.$level",
+        )
+    }
+}
+
+/**
+ * Streak flame pulse scale. Infinite only on the standard level while
+ * the page is visible (keep-alive pages stay composed when hidden);
+ * light / off / hidden are static.
+ */
+@Composable
+private fun rememberFlameScale(): State<Float> {
+    val level = LocalMotionLevel.current
+    val visible = LocalPageVisible.current
+    if (level != "standard" || !visible) {
+        return remember { mutableFloatStateOf(1f) }
+    }
+    val transition = rememberInfiniteTransition(label = "flamePulse")
+    // Returned as State and read in the graphicsLayer, so the pulse
+    // does not recompose the card every frame.
+    return transition.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.09f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "flameScale",
+    )
 }
 
 @Composable
 private fun GrowthStat(value: String, label: String, modifier: Modifier = Modifier) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = Color.Transparent,
+        modifier = modifier.background(
+            Brush.linearGradient(
+                listOf(
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.50f),
+                ),
+            ),
+            shape = RoundedCornerShape(16.dp),
+        ),
     ) {
         Column(
             modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
@@ -221,6 +328,27 @@ fun BadgesSection(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
     val unlockedAt = remember(growth.badgesJson) { parseBadgeUnlocks(growth.badgesJson) }
     val unlockedCount = Growth.BADGES.count { unlockedAt.containsKey(it.id) }
     var selected by remember { mutableStateOf<BadgeDef?>(null) }
+
+    // Badge-unlock celebration: diff the unlocked set against the last
+    // one seen while this page was visible. An unlock earned on another
+    // tab (this page is keep-alive but hidden) celebrates on return;
+    // the first composition only sets the baseline.
+    val pageVisible = LocalPageVisible.current
+    var baselineUnlocked by remember { mutableStateOf<Set<String>?>(null) }
+    var celebrationBadge by remember { mutableStateOf<BadgeDef?>(null) }
+    LaunchedEffect(unlockedAt.keys, pageVisible) {
+        val current = unlockedAt.keys
+        val baseline = baselineUnlocked
+        if (baseline != null && pageVisible) {
+            val newlyUnlocked = current - baseline
+            if (newlyUnlocked.isNotEmpty() && celebrationBadge == null) {
+                celebrationBadge = Growth.BADGES.firstOrNull { it.id in newlyUnlocked }
+            }
+        }
+        if (pageVisible || baseline == null) {
+            baselineUnlocked = current
+        }
+    }
 
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -259,17 +387,19 @@ fun BadgesSection(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                 modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Growth.BADGES.chunked(badgeColumns).forEach { rowBadges ->
+                Growth.BADGES.chunked(badgeColumns).forEachIndexed { rowIndex, rowBadges ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        rowBadges.forEach { badge ->
+                        rowBadges.forEachIndexed { columnIndex, badge ->
                             BadgeTile(
                                 badge = badge,
                                 unlocked = unlockedAt.containsKey(badge.id),
                                 onClick = { selected = badge },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .entrance(rowIndex * badgeColumns + columnIndex),
                             )
                         }
                         repeat(badgeColumns - rowBadges.size) {
@@ -332,6 +462,16 @@ fun BadgesSection(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
             },
         )
     }
+
+    // Dismissible celebration (confetti on standard, card only on
+    // light / off). Hidden again if the user leaves the tab mid-show,
+    // and re-shown on return until dismissed.
+    ConfettiOverlay(
+        visible = celebrationBadge != null && pageVisible,
+        onDismiss = { celebrationBadge = null },
+        title = "新徽章解锁",
+        message = celebrationBadge?.let { "${it.name} · ${it.description}" },
+    )
 }
 
 @Composable
@@ -341,11 +481,29 @@ private fun BadgeTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 6.dp),
+            .clip(RoundedCornerShape(16.dp))
+            .then(
+                if (unlocked) {
+                    Modifier.background(
+                        Brush.linearGradient(
+                            listOf(
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.40f),
+                                Color.Transparent,
+                            ),
+                        ),
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .pressScale(interactionSource, pressedScale = 0.94f)
+            .clickable(interactionSource = interactionSource, indication = null) {
+                onClick()
+            }
+            .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         BadgeIcon(badge = badge, unlocked = unlocked, sizeDp = 56)
@@ -372,11 +530,26 @@ private fun BadgeIcon(badge: BadgeDef, unlocked: Boolean, sizeDp: Int) {
             modifier = Modifier
                 .size(sizeDp.dp)
                 .clip(CircleShape)
-                .background(
+                .then(
                     if (unlocked) {
-                        MaterialTheme.colorScheme.primaryContainer
+                        Modifier
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        MaterialTheme.colorScheme.primaryContainer,
+                                        MaterialTheme.colorScheme.secondaryContainer,
+                                    ),
+                                ),
+                            )
+                            .border(
+                                width = 1.5.dp,
+                                brush = rememberAccentBrush(),
+                                shape = CircleShape,
+                            )
                     } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        Modifier.background(
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        )
                     },
                 ),
             contentAlignment = Alignment.Center,

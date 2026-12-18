@@ -29,6 +29,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -358,7 +359,9 @@ fun ChatBackground(style: String, modifier: Modifier = Modifier) {
             ),
     ) {
         if (style == "doodle") {
-            Canvas(modifier = Modifier.fillMaxSize()) {
+            // graphicsLayer caches the doodle pattern as one layer; it is
+            // recorded once per size/theme and replayed cheaply per frame.
+            Canvas(modifier = Modifier.fillMaxSize().graphicsLayer()) {
                 val stepX = 118.dp.toPx()
                 val stepY = 132.dp.toPx()
                 var row = 0

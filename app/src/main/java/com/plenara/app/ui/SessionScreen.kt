@@ -10,6 +10,18 @@ import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -47,9 +59,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -61,15 +75,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -93,7 +116,9 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 private val depthLabels = listOf("入门", "基础", "进阶", "深入", "专家")
 
@@ -123,7 +148,7 @@ private val ChatMaxWidth = 760.dp
 * Scaffold already applied system-bar padding, so no status-bar padding is
 * added here; only the keyboard inset is handled locally.
 */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun SessionScreen(
 viewModel: PlenaraViewModel,
@@ -165,9 +190,10 @@ val tts = rememberTtsSpeaker()
 
 var input by remember { mutableStateOf("")}
 var showHistory by remember { mutableStateOf(false)}
-// Landscape / short windows start with the 学习方式 section collapsed so
-// the conversation keeps most of the height; the user can re-expand it.
-var showLearnSettings by remember { mutableStateOf(!adaptive.shortHeight)}
+var showControlSheet by remember { mutableStateOf(false)}
+var showAttachSheet by remember { mutableStateOf(false)}
+var showSetupWizard by remember { mutableStateOf(false)}
+EnsureDefaultConfig(viewModel)
 var searchQuery by remember { mutableStateOf("")}
 var headerMenuExpanded by remember { mutableStateOf(false)}
 var pendingImagePath by remember { mutableStateOf<String?>(null)}
@@ -177,6 +203,7 @@ var renameTarget by remember { mutableStateOf<SessionEntity?>(null)}
 var renameText by remember { mutableStateOf("")}
 var deleteTarget by remember { mutableStateOf<SessionEntity?>(null)}
 var editTarget by remember { mutableStateOf<MessageEntity?>(null)}
+var deleteMessageTarget by remember { mutableStateOf<MessageEntity?>(null)}
 var editText by remember { mutableStateOf("")}
 var showSourcesDialog by remember { mutableStateOf(false)}
 var showDrawingPad by remember { mutableStateOf(false)}
@@ -202,15 +229,35 @@ val effectiveConfigured = effectiveConfig != null &&
 val lastUserMessageId = messages.lastOrNull { it.role == "user"}?.id
 val lastAssistantMessageId = messages.lastOrNull { it.role == "assistant"}?.id
 
-LaunchedEffect(adaptive.shortHeight) {
-if (adaptive.shortHeight) showLearnSettings = false
-}
-
 val hasSummary = !currentSession?.summary.isNullOrBlank()
-LaunchedEffect(messages.size, streamingText.length, isStreaming, hasSummary) {
-val target = messages.size + (if (hasSummary) 1 else 0) +
-    if (isStreaming) 1 else 0
-if (target > 0) listState.animateScrollToItem(target - 1)
+// Stick to the bottom only while the reader is already near it; scrolling
+// up to re-read history is never yanked back down by new tokens.
+val nearBottom by remember {
+    derivedStateOf {
+        val info = listState.layoutInfo
+        val lastVisible = info.visibleItemsInfo.lastOrNull()
+        lastVisible == null || info.totalItemsCount == 0 ||
+            lastVisible.index >= info.totalItemsCount - 2
+    }
+}
+var prevMessageCount by remember(currentSessionId) { mutableIntStateOf(-1) }
+LaunchedEffect(messages.size, hasSummary) {
+    val target = messages.size + (if (hasSummary) 1 else 0) +
+        if (isStreaming) 1 else 0
+    val firstLoad = prevMessageCount < 0
+    val grew = messages.size > prevMessageCount
+    prevMessageCount = messages.size
+    if (target > 0 && (firstLoad || (grew && nearBottom) ||
+            messages.lastOrNull()?.role == "user")
+    ) {
+        listState.animateScrollToItem(target - 1)
+    }
+}
+LaunchedEffect(streamingText.length, isStreaming) {
+    if (isStreaming && nearBottom) {
+        val target = messages.size + (if (hasSummary) 1 else 0) + 1
+        if (target > 0) listState.scrollToItem(target - 1)
+    }
 }
 
 // 保持屏幕常亮
@@ -362,6 +409,22 @@ input = if (input.isBlank()) spoken else input + spoken
 }
 }
 
+fun launchSpeech() {
+val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+putExtra(
+RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
+)
+putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+putExtra(RecognizerIntent.EXTRA_PROMPT, "请说话")
+}
+try {
+speechLauncher.launch(intent)
+} catch (e: ActivityNotFoundException) {
+// 设备没有语音识别服务时忽略
+}
+}
+
 fun doSend() {
 val body = input.trim()
 if (body.isEmpty() && pendingAttachmentText == null &&
@@ -484,7 +547,7 @@ modifier = Modifier
 .padding(horizontal = 12.dp, vertical = 6.dp),
 verticalAlignment = Alignment.CenterVertically,
 ) {
-ChatAvatar(name = headerTitle, size = 40.dp)
+GradientRingAvatar(name = headerTitle, size = 40.dp, accentArgb = prefs.accentColor)
 Spacer(Modifier.width(10.dp))
 Column(modifier = Modifier.weight(1f)) {
 Text(
@@ -598,243 +661,78 @@ deleteTarget = currentSession
 }
 }
 HairlineDivider(indent = 0.dp)
-
-// 学习方式与深度
+// 紧凑摘要行：模式 · 深度 · 思考 · 模型/配置，点按打开全部控制项
 Row(
-modifier = centered.padding(horizontal = 12.dp),
+modifier = centered
+.padding(horizontal = 12.dp, vertical = 6.dp)
+.clip(RoundedCornerShape(999.dp))
+.background(
+if (effectiveConfigured) {
+MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+} else {
+MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f)
+},
+)
+.plenaraPressScaleClickable(prefs.motionLevel) {
+if (effectiveConfigured) {
+showControlSheet = true
+} else {
+showSetupWizard = true
+}
+}
+.padding(horizontal = 12.dp, vertical = 7.dp),
 verticalAlignment = Alignment.CenterVertically,
 ) {
 Text(
-"学习方式",
-style = MaterialTheme.typography.labelLarge,
-modifier = Modifier.weight(1f),
+text = if (effectiveConfigured) {
+buildString {
+append(modeName)
+append(" · ")
+append(depthLabels.getOrElse(selectedDepth) { "" })
+if (selectedRoundtable) append(" · 圆桌")
+if (selectedSourceIds.isNotEmpty()) {
+append(" · 资料 ${selectedSourceIds.size}")
+}
+if (webSearchOn) append(" · 联网")
+if (isDeepSeek) {
+append(" · 思考")
+append(DeepSeek.thinkingLabel(prefs.deepSeekThinking))
+if (prefs.smartRouting) append(" · 智能路由")
+}
+effectiveConfig?.let { config ->
+append(" · ")
+append(config.name.ifBlank { "模型配置" })
+if (effectiveModel.isNotBlank()) {
+append(" / ")
+append(
+if (isDeepSeek) {
+DeepSeek.displayName(effectiveModel)
+} else {
+effectiveModel
+},
 )
-if (!showLearnSettings) {
-Text(
-text = modeName,
-style = MaterialTheme.typography.bodySmall,
-color = MaterialTheme.colorScheme.onSurfaceVariant,
+}
+}
+}
+} else {
+"还没填 API 密钥，点按填入就可以开始"
+},
+style = MaterialTheme.typography.labelMedium,
+fontWeight = FontWeight.SemiBold,
+color = if (effectiveConfigured) {
+MaterialTheme.colorScheme.onSurfaceVariant
+} else {
+MaterialTheme.colorScheme.onErrorContainer
+},
 maxLines = 1,
 overflow = TextOverflow.Ellipsis,
+modifier = Modifier.weight(1f),
 )
-}
-TextButton(onClick = { showLearnSettings =!showLearnSettings}) {
-Text(if (showLearnSettings) "收起" else "展开")
-}
-}
-if (showLearnSettings) {
-LazyRow(
-modifier = centered.padding(horizontal = 12.dp),
-horizontalArrangement = Arrangement.spacedBy(8.dp),
-) {
-items(SystemPrompt.MODES, key = { it.id}) { mode ->
-FilterChip(
-selected = selectedMode == mode.id,
-onClick = { viewModel.setMode(mode.id)},
-label = { Text(mode.name)},
-)
-}
-}
-SystemPrompt.MODES.firstOrNull { it.id == selectedMode}?.let { mode ->
 Text(
-mode.description,
-style = MaterialTheme.typography.bodySmall,
-color = MaterialTheme.colorScheme.onSurfaceVariant,
-modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
+text = if (effectiveConfigured) "调整 ›" else "填入密钥 ›",
+style = MaterialTheme.typography.labelMedium,
+color = MaterialTheme.colorScheme.primary,
 )
-}
-LazyRow(
-modifier = centered.padding(horizontal = 12.dp),
-horizontalArrangement = Arrangement.spacedBy(8.dp),
-verticalAlignment = Alignment.CenterVertically,
-) {
-item {
-Text("深度", style = MaterialTheme.typography.labelLarge)
-}
-items(depthLabels.indices.toList(), key = { it}) { depth ->
-FilterChip(
-selected = selectedDepth == depth,
-onClick = { viewModel.setDepth(depth)},
-label = { Text(depthLabels[depth])},
-)
-}
-}
-LazyRow(
-modifier = centered.padding(horizontal = 12.dp),
-horizontalArrangement = Arrangement.spacedBy(8.dp),
-verticalAlignment = Alignment.CenterVertically,
-) {
-item {
-FilterChip(
-selected = selectedRoundtable,
-onClick = { viewModel.setRoundtable(!selectedRoundtable)},
-label = { Text("圆桌")},
-)
-}
-item {
-FilterChip(
-selected = selectedSourceIds.isNotEmpty(),
-onClick = { showSourcesDialog = true},
-label = {
-Text(
-if (selectedSourceIds.isEmpty()) {
-"资料"
-} else {
-"资料 · 已选 ${selectedSourceIds.size}"
-},
-)
-},
-)
-}
-item {
-FilterChip(
-selected = webSearchOn,
-onClick = { viewModel.setWebSearchOn(!webSearchOn)},
-label = { Text("联网")},
-)
-}
-}
-LazyRow(
-modifier = centered.padding(horizontal = 12.dp),
-horizontalArrangement = Arrangement.spacedBy(8.dp),
-verticalAlignment = Alignment.CenterVertically,
-) {
-item {
-Text("模型配置", style = MaterialTheme.typography.labelLarge)
-}
-item {
-val activeName = prefs.activeProfile()?.name?.ifBlank { null }
-FilterChip(
-selected = boundConfigId == null,
-onClick = { viewModel.setSessionConfig(null) },
-label = {
-Text(
-if (activeName != null) {
-"跟随默认（$activeName）"
-} else {
-"跟随默认"
-},
-)
-},
-)
-}
-items(prefs.profiles, key = { it.id }) { profile ->
-FilterChip(
-selected = boundConfigId == profile.id,
-onClick = { viewModel.setSessionConfig(profile.id) },
-label = { Text(profile.name.ifBlank { "未命名配置" }) },
-)
-}
-}
-if (prefs.profiles.isEmpty()) {
-Text(
-"还没有模型配置，去「我的」里添加一个。",
-style = MaterialTheme.typography.bodySmall,
-color = MaterialTheme.colorScheme.onSurfaceVariant,
-modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
-)
-}
-if (isDeepSeek) {
-LazyRow(
-modifier = centered.padding(horizontal = 12.dp),
-horizontalArrangement = Arrangement.spacedBy(8.dp),
-verticalAlignment = Alignment.CenterVertically,
-) {
-item {
-Text("思考", style = MaterialTheme.typography.labelLarge)
-}
-items(DeepSeek.THINKING_LEVELS, key = { it.first}) { (level, label) ->
-FilterChip(
-selected = prefs.deepSeekThinking == level,
-onClick = {
-viewModel.updatePrefs { it.copy(deepSeekThinking = level)}
-},
-label = { Text(label)},
-)
-}
-item {
-FilterChip(
-selected = prefs.smartRouting,
-onClick = {
-viewModel.updatePrefs {
-it.copy(smartRouting = !it.smartRouting)
-}
-},
-label = { Text("智能路由")},
-)
-}
-}
-Text(
-if (prefs.smartRouting) {
-"智能路由：日常用 Flash，深度讲解/刷题/考试冲刺自动升级 Pro + 最高思考。"
-} else {
-"思考越高想得越深、越慢也越贵；日常学习用「高」即可，难题开「最高」。"
-},
-style = MaterialTheme.typography.bodySmall,
-color = MaterialTheme.colorScheme.onSurfaceVariant,
-modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
-)
-}
-if (selectedRoundtable) {
-val enabledTutors = prefs.tutors.filter { it.enabled}
-if (enabledTutors.isEmpty()) {
-Text(
-"还没有启用的导师，去「我的」里启用至少两位导师。",
-style = MaterialTheme.typography.bodySmall,
-color = MaterialTheme.colorScheme.onSurfaceVariant,
-modifier = centered.padding(
-horizontal = 16.dp,
-vertical = 2.dp,
-),
-)
-} else {
-LazyRow(
-modifier = centered.padding(horizontal = 12.dp),
-horizontalArrangement = Arrangement.spacedBy(8.dp),
-verticalAlignment = Alignment.CenterVertically,
-) {
-items(enabledTutors, key = { it.id}) { tutor ->
-AssistChip(
-onClick = {
-val mention = "@" + tutor.name + " "
-if (!input.contains("@" + tutor.name)) {
-input = mention + input
-}
-},
-label = {
-Row(verticalAlignment = Alignment.CenterVertically) {
-Box(
-modifier = Modifier
-.size(8.dp)
-.clip(CircleShape)
-.background(Color(tutor.colorArgb)),
-)
-Spacer(Modifier.width(6.dp))
-Text(tutor.name + "（" + tutor.role + "）")
-}
-},
-)
-}
-}
-Text(
-"点导师名字可以 @ 他，让他这一轮先发言。",
-style = MaterialTheme.typography.bodySmall,
-color = MaterialTheme.colorScheme.onSurfaceVariant,
-modifier = centered.padding(
-horizontal = 16.dp,
-vertical = 2.dp,
-),
-)
-}
-}
-if (!prefs.searchEnabled) {
-Text(
-"联网搜索需要在「我的」里先开启并配置搜索服务，开启前打开「联网」不会生效。",
-style = MaterialTheme.typography.bodySmall,
-color = MaterialTheme.colorScheme.onSurfaceVariant,
-modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
-)
-}
 }
 
             // 历史会话面板（Compact 单栏时展开；宽屏已有左侧列表栏）
@@ -885,7 +783,9 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
                                 }
                             }
                             if (!effectiveConfigured) {
-                                TextButton(onClick = onOpenSettings) { Text("去设置") }
+                                TextButton(onClick = { showSetupWizard = true }) {
+                                    Text("填入 API 密钥开始")
+                                }
                             }
                             TextButton(onClick = { viewModel.dismissError() }) {
                                 Text("关闭")
@@ -911,33 +811,108 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
                             .padding(24.dp),
                         verticalArrangement = Arrangement.Center,
                     ) {
-                        Text(
-                            "你想真正搞懂什么？",
-                            style = MaterialTheme.typography.headlineSmall,
-                        )
-                        Text(
-                            "说出一个目标、贴一道题，或报一个主题。PLENARA 会先判断你的起点，" +
-                                "再讲解、提问、模拟、检查，随你的表现调整节奏。",
-                            style = MaterialTheme.typography.bodyLarge,
-                            modifier = Modifier.padding(top = 10.dp),
-                        )
-                        Spacer(Modifier.height(16.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            exampleGoals.forEach { goal ->
-                                AssistChip(
-                                    onClick = { input = goal },
-                                    label = { Text(goal) },
+                        PlenaraEntrance(index = 0, motionLevel = prefs.motionLevel) {
+                            Column {
+                                EmptyStateIllustration(
+                                    accent = Color(prefs.accentColor),
+                                )
+                                Text(
+                                    "你想真正搞懂什么？",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(top = 14.dp),
+                                )
+                                Text(
+                                    "说出一个目标、贴一道题，或报一个主题。PLENARA 会先判断你的起点，" +
+                                        "再讲解、提问、模拟、检查，随你的表现调整节奏。",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 10.dp),
                                 )
                             }
                         }
+                        Spacer(Modifier.height(18.dp))
+                        // 建议卡片网格：点一下直接开始（未配置时先填入输入框）
+                        exampleGoals.chunked(2).forEachIndexed { rowIndex, rowGoals ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                rowGoals.forEachIndexed { colIndex, goal ->
+                                    PlenaraEntrance(
+                                        index = 1 + rowIndex * 2 + colIndex,
+                                        motionLevel = prefs.motionLevel,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(20.dp))
+                                                .background(
+                                                    MaterialTheme.colorScheme
+                                                        .surface.copy(alpha = 0.92f),
+                                                )
+                                                .border(
+                                                    width = 0.6.dp,
+                                                    color = MaterialTheme.colorScheme
+                                                        .outlineVariant
+                                                        .copy(alpha = 0.6f),
+                                                    shape = RoundedCornerShape(20.dp),
+                                                )
+                                                .plenaraPressScaleClickable(
+                                                    prefs.motionLevel,
+                                                ) {
+                                                    if (effectiveConfigured) {
+                                                        if (prefs.hapticsEnabled) {
+                                                            haptic.performHapticFeedback(
+                                                                HapticFeedbackType
+                                                                    .TextHandleMove,
+                                                            )
+                                                        }
+                                                        viewModel.send(goal)
+                                                    } else {
+                                                        input = goal
+                                                    }
+                                                }
+                                                .padding(14.dp),
+                                        ) {
+                                            IconChip(
+                                                glyph = goal.firstOrNull()
+                                                    ?.toString() ?: "学",
+                                                color = avatarColorFor(goal),
+                                                size = 32.dp,
+                                            )
+                                            Text(
+                                                goal,
+                                                style = MaterialTheme.typography
+                                                    .titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(top = 10.dp),
+                                            )
+                                            Text(
+                                                "点按开始",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme
+                                                    .onSurfaceVariant,
+                                                modifier = Modifier.padding(top = 2.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                repeat(2 - rowGoals.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                        }
                         if (!effectiveConfigured) {
                             Button(
-                                onClick = onOpenSettings,
-                                modifier = Modifier.padding(top = 16.dp),
-                            ) { Text("先配置模型") }
+                                onClick = { showSetupWizard = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .padding(top = 6.dp),
+                            ) { Text("填入 API 密钥开始") }
                         }
                     }
                 } else {
@@ -954,7 +929,7 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
                         currentSession?.summary
                             ?.takeIf { it.isNotBlank() }
                             ?.let { summary ->
-                                item(key = "summary") {
+                                item(key = "summary", contentType = "summary") {
                                     SummaryCard(
                                         summary = summary,
                                         summarizing = summarizing,
@@ -965,7 +940,7 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
                                     )
                                 }
                             }
-                        items(messages, key = { it.id }) { message ->
+                        items(messages, key = { it.id }, contentType = { it.role }) { message ->
                             MessageRow(
                                 viewModel = viewModel,
                                 message = message,
@@ -994,10 +969,14 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
                                     editTarget = message
                                     editText = message.content
                                 },
+                                onDeleteRequest = { deleteMessageTarget = message },
+                                motionLevel = prefs.motionLevel,
+                                entrance = message.id == lastUserMessageId ||
+                                    message.id == lastAssistantMessageId,
                             )
                         }
                         if (isStreaming) {
-                            item(key = "streaming") {
+                            item(key = "streaming", contentType = "streaming") {
                                 StreamingBubble(
                                     speakerName = streamingSpeakerName,
                                     speakerColor = streamingSpeakerColor,
@@ -1008,6 +987,7 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
                                     reasoningDisplay = prefs.reasoningDisplay,
                                     cornerRadius = prefs.cornerRadius,
                                     showAvatar = prefs.showAvatar,
+                                    motionLevel = prefs.motionLevel,
                                 )
                             }
                         }
@@ -1053,70 +1033,6 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
                 }
             }
 
-            // 快捷动作与快捷指令
-            LazyRow(
-                modifier = centered.padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                item {
-                    AssistChip(
-                        onClick = {
-                            if (!isStreaming) {
-                                viewModel.send(
-                                    "请把我们正在聊的主题整理成一份讲义，用 plenara-deck 代码块输出" +
-                                        "（包含 title 和 slides，每页含 title、body、note），页数适中、要点清晰。",
-                                )
-                            }
-                        },
-                        enabled = !isStreaming,
-                        label = { Text("生成讲义") },
-                    )
-                }
-                item {
-                    AssistChip(
-                        onClick = {
-                            if (!isStreaming) {
-                                viewModel.send(
-                                    "请把我们正在聊的主题写成一段音频讲解脚本，用 plenara-audio 代码块输出" +
-                                        "（包含 title 和 lines，每行含 speaker、text），口语化、适合朗读。",
-                                )
-                            }
-                        },
-                        enabled = !isStreaming,
-                        label = { Text("音频讲解") },
-                    )
-                }
-                item {
-                    AssistChip(
-                        onClick = { showDrawingPad = true },
-                        enabled = !isStreaming,
-                        label = { Text("画板") },
-                    )
-                }
-                item {
-                    AssistChip(
-                        onClick = { viewModel.saveSessionAsSource() },
-                        enabled = messages.isNotEmpty(),
-                        label = { Text("存为资料") },
-                    )
-                }
-                items(prefs.quickPrompts) { prompt ->
-                    AssistChip(
-                        onClick = {
-                            if (!isStreaming) {
-                                if (prefs.hapticsEnabled) {
-                                    haptic.performHapticFeedback(
-                                        HapticFeedbackType.TextHandleMove,
-                                    )
-                                }
-                                viewModel.send(prompt)
-                            }
-                        },
-                        label = { Text(prompt) },
-                    )
-                }
-            }
-
             // 待发送附件预览
             if (pendingImagePath != null || pendingAttachmentName != null ||
                 pendingMediaPath != null
@@ -1126,13 +1042,7 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     pendingImagePath?.let { path ->
-                        val bitmap = remember(path) {
-                            try {
-                                BitmapFactory.decodeFile(path)?.asImageBitmap()
-                            } catch (e: Exception) {
-                                null
-                            }
-                        }
+                        val bitmap = rememberDownsampledBitmap(path, maxDim = 160)
                         if (bitmap != null) {
                             Image(
                                 bitmap = bitmap,
@@ -1187,89 +1097,51 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
                 }
             }
 
-            // 输入区（imePadding 让键盘不遮挡输入框）
-            Column(
+            // 输入区：+ 附件 | 输入胶囊 | 语音/发送变形按钮
+            // （imePadding 让键盘不遮挡输入框；输入是本地状态，不逐字进 VM）
+            val canSend = input.isNotBlank() || pendingAttachmentText != null ||
+                pendingImagePath != null || pendingMediaPath != null
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .imePadding(),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.Bottom,
             ) {
-                LazyRow(
-                    modifier = centered.padding(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    item {
-                        TextButton(onClick = { imageLauncher.launch("image/*") }) {
-                            Text("图片")
-                        }
-                    }
-                    item {
-                        TextButton(
-                            onClick = {
-                                fileLauncher.launch(
-                                    arrayOf(
-                                        "text/plain",
-                                        "text/markdown",
-                                        "text/*",
-                                        "application/json",
-                                    ),
-                                )
-                            },
-                        ) { Text("文件") }
-                    }
-                    item {
-                        TextButton(onClick = { audioLauncher.launch("audio/*") }) {
-                            Text("音频")
-                        }
-                    }
-                    item {
-                        TextButton(onClick = { videoLauncher.launch("video/*") }) {
-                            Text("视频")
-                        }
-                    }
-                    item {
-                        TextButton(
-                            onClick = {
-                                val intent = Intent(
-                                    RecognizerIntent.ACTION_RECOGNIZE_SPEECH,
-                                ).apply {
-                                    putExtra(
-                                        RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                                        RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
-                                    )
-                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
-                                    putExtra(RecognizerIntent.EXTRA_PROMPT, "请说话")
-                                }
-                                try {
-                                    speechLauncher.launch(intent)
-                                } catch (e: ActivityNotFoundException) {
-                                    // 设备没有语音识别服务时忽略
-                                }
-                            },
-                        ) { Text("语音") }
-                    }
-                    if (prefs.autoTts) {
-                        item {
-                            TextButton(onClick = { tts.stop() }) {
-                                Text("停止朗读")
-                            }
-                        }
-                    }
-                }
                 Row(
                     modifier = centered.padding(
                         start = 12.dp,
                         end = 12.dp,
                         bottom = 12.dp,
+                        top = 4.dp,
                     ),
                     verticalAlignment = Alignment.Bottom,
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(
+                                MaterialTheme.colorScheme.surfaceVariant
+                                    .copy(alpha = 0.8f),
+                            )
+                            .plenaraPressScaleClickable(prefs.motionLevel) {
+                                showAttachSheet = true
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "+",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
                     OutlinedTextField(
                         value = input,
                         onValueChange = { input = it },
                         placeholder = { Text("说说你想学什么，或贴一道题…") },
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(24.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedContainerColor = MaterialTheme.colorScheme.surface,
                             unfocusedContainerColor = MaterialTheme.colorScheme.surface,
@@ -1282,22 +1154,483 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
                         maxLines = 5,
                     )
                     Spacer(Modifier.width(8.dp))
-                    if (isStreaming) {
-                        Button(onClick = { viewModel.stopGeneration() }) {
-                            Text("停止")
+                    val sendBrush = remember(prefs.accentColor) {
+                        val accent = Color(prefs.accentColor)
+                        Brush.linearGradient(
+                            listOf(accent, accent.copy(alpha = 0.72f)),
+                        )
+                    }
+                    AnimatedContent(
+                        targetState = when {
+                            isStreaming -> "stop"
+                            canSend -> "send"
+                            else -> "mic"
+                        },
+                        transitionSpec = {
+                            if (prefs.motionLevel == "off") {
+                                fadeIn() togetherWith fadeOut()
+                            } else {
+                                (fadeIn() + scaleIn(initialScale = 0.8f)) togetherWith
+                                    (fadeOut() + scaleOut(targetScale = 0.8f))
+                            }
+                        },
+                        label = "sendMorph",
+                    ) { mode ->
+                        when (mode) {
+                            "stop" -> Box(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        MaterialTheme.colorScheme.errorContainer,
+                                    )
+                                    .plenaraPressScaleClickable(
+                                        prefs.motionLevel,
+                                    ) { viewModel.stopGeneration() }
+                                    .padding(horizontal = 18.dp, vertical = 13.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    "停止",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme
+                                        .onErrorContainer,
+                                )
+                            }
+                            "send" -> Box(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(sendBrush)
+                                    .plenaraPressScaleClickable(
+                                        prefs.motionLevel,
+                                    ) { doSend() }
+                                    .padding(horizontal = 20.dp, vertical = 13.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    "发送",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                )
+                            }
+                            else -> Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        MaterialTheme.colorScheme.primaryContainer,
+                                    )
+                                    .plenaraPressScaleClickable(
+                                        prefs.motionLevel,
+                                    ) { launchSpeech() },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    "语音",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme
+                                        .onPrimaryContainer,
+                                )
+                            }
                         }
-                    } else {
-                        Button(
-                            onClick = { doSend() },
-                            enabled = input.isNotBlank() ||
-                                pendingAttachmentText != null ||
-                                pendingImagePath != null ||
-                                pendingMediaPath != null,
-                        ) { Text("发送") }
                     }
                 }
             }
         }
+    }
+
+
+    // 学习控制面板：摘要行点开，全部控制项都在这里（≤2 次点按可达）
+    if (showControlSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showControlSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 680.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .padding(bottom = 20.dp),
+            ) {
+                Text(
+                    "学习设置",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+                SheetSectionTitle("学习方式")
+
+LazyRow(
+modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+horizontalArrangement = Arrangement.spacedBy(8.dp),
+) {
+items(SystemPrompt.MODES, key = { it.id}, contentType = { "mode" }) { mode ->
+FilterChip(
+selected = selectedMode == mode.id,
+onClick = { viewModel.setMode(mode.id)},
+label = { Text(mode.name)},
+)
+}
+}
+SystemPrompt.MODES.firstOrNull { it.id == selectedMode}?.let { mode ->
+Text(
+mode.description,
+style = MaterialTheme.typography.bodySmall,
+color = MaterialTheme.colorScheme.onSurfaceVariant,
+modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+)
+}
+LazyRow(
+modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+horizontalArrangement = Arrangement.spacedBy(8.dp),
+verticalAlignment = Alignment.CenterVertically,
+) {
+item {
+Text("深度", style = MaterialTheme.typography.labelLarge)
+}
+items(depthLabels.indices.toList(), key = { it}, contentType = { "depth" }) { depth ->
+FilterChip(
+selected = selectedDepth == depth,
+onClick = { viewModel.setDepth(depth)},
+label = { Text(depthLabels[depth])},
+)
+}
+}
+LazyRow(
+modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+horizontalArrangement = Arrangement.spacedBy(8.dp),
+verticalAlignment = Alignment.CenterVertically,
+) {
+item {
+FilterChip(
+selected = selectedRoundtable,
+onClick = { viewModel.setRoundtable(!selectedRoundtable)},
+label = { Text("圆桌")},
+)
+}
+item {
+FilterChip(
+selected = selectedSourceIds.isNotEmpty(),
+onClick = { showControlSheet = false; showSourcesDialog = true},
+label = {
+Text(
+if (selectedSourceIds.isEmpty()) {
+"资料"
+} else {
+"资料 · 已选 ${selectedSourceIds.size}"
+},
+)
+},
+)
+}
+item {
+FilterChip(
+selected = webSearchOn,
+onClick = { viewModel.setWebSearchOn(!webSearchOn)},
+label = { Text("联网")},
+)
+}
+}
+LazyRow(
+modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+horizontalArrangement = Arrangement.spacedBy(8.dp),
+verticalAlignment = Alignment.CenterVertically,
+) {
+item {
+Text("模型配置", style = MaterialTheme.typography.labelLarge)
+}
+item {
+val activeName = prefs.activeProfile()?.name?.ifBlank { null }
+FilterChip(
+selected = boundConfigId == null,
+onClick = { viewModel.setSessionConfig(null) },
+label = {
+Text(
+if (activeName != null) {
+"跟随默认（$activeName）"
+} else {
+"跟随默认"
+},
+)
+},
+)
+}
+items(prefs.profiles, key = { it.id }, contentType = { "config" }) { profile ->
+FilterChip(
+selected = boundConfigId == profile.id,
+onClick = { viewModel.setSessionConfig(profile.id) },
+label = { Text(profile.name.ifBlank { "未命名配置" }) },
+)
+}
+}
+if (prefs.profiles.isEmpty() || !effectiveConfigured) {
+Button(
+onClick = { showControlSheet = false; showSetupWizard = true },
+modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+.heightIn(min = 48.dp),
+) { Text("填入 API 密钥开始") }
+}
+if (isDeepSeek) {
+LazyRow(
+modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+horizontalArrangement = Arrangement.spacedBy(8.dp),
+verticalAlignment = Alignment.CenterVertically,
+) {
+item {
+Text("思考", style = MaterialTheme.typography.labelLarge)
+}
+items(DeepSeek.THINKING_LEVELS, key = { it.first}, contentType = { "thinking" }) { (level, label) ->
+FilterChip(
+selected = prefs.deepSeekThinking == level,
+onClick = {
+viewModel.updatePrefs { it.copy(deepSeekThinking = level)}
+},
+label = { Text(label)},
+)
+}
+item {
+FilterChip(
+selected = prefs.smartRouting,
+onClick = {
+viewModel.updatePrefs {
+it.copy(smartRouting = !it.smartRouting)
+}
+},
+label = { Text("智能路由")},
+)
+}
+}
+Text(
+if (prefs.smartRouting) {
+"智能路由：日常用 Flash，深度讲解/刷题/考试冲刺自动升级 Pro + 最高思考。"
+} else {
+"思考越高想得越深、越慢也越贵；日常学习用「高」即可，难题开「最高」。"
+},
+style = MaterialTheme.typography.bodySmall,
+color = MaterialTheme.colorScheme.onSurfaceVariant,
+modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+)
+}
+if (selectedRoundtable) {
+val enabledTutors = prefs.tutors.filter { it.enabled}
+if (enabledTutors.isEmpty()) {
+Text(
+"还没有启用的导师，去「我的」里启用至少两位导师。",
+style = MaterialTheme.typography.bodySmall,
+color = MaterialTheme.colorScheme.onSurfaceVariant,
+modifier = Modifier.fillMaxWidth().padding(
+horizontal = 16.dp,
+vertical = 2.dp,
+),
+)
+} else {
+LazyRow(
+modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+horizontalArrangement = Arrangement.spacedBy(8.dp),
+verticalAlignment = Alignment.CenterVertically,
+) {
+items(enabledTutors, key = { it.id}, contentType = { "tutor" }) { tutor ->
+AssistChip(
+onClick = {
+val mention = "@" + tutor.name + " "
+if (!input.contains("@" + tutor.name)) {
+input = mention + input
+}
+showControlSheet = false
+},
+label = {
+Row(verticalAlignment = Alignment.CenterVertically) {
+Box(
+modifier = Modifier
+.size(8.dp)
+.clip(CircleShape)
+.background(Color(tutor.colorArgb)),
+)
+Spacer(Modifier.width(6.dp))
+Text(tutor.name + "（" + tutor.role + "）")
+}
+},
+)
+}
+}
+Text(
+"点导师名字可以 @ 他，让他这一轮先发言。",
+style = MaterialTheme.typography.bodySmall,
+color = MaterialTheme.colorScheme.onSurfaceVariant,
+modifier = Modifier.fillMaxWidth().padding(
+horizontal = 16.dp,
+vertical = 2.dp,
+),
+)
+}
+}
+if (!prefs.searchEnabled) {
+Text(
+"联网搜索需要在「我的」里先开启并配置搜索服务，开启前打开「联网」不会生效。",
+style = MaterialTheme.typography.bodySmall,
+color = MaterialTheme.colorScheme.onSurfaceVariant,
+modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+)
+}
+
+                SheetSectionTitle("快速操作")
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(
+                        prefs.quickPrompts,
+                        key = { it },
+                        contentType = { "quickPrompt" },
+                    ) { prompt ->
+                        AssistChip(
+                            onClick = {
+                                if (!isStreaming) {
+                                    if (prefs.hapticsEnabled) {
+                                        haptic.performHapticFeedback(
+                                            HapticFeedbackType.TextHandleMove,
+                                        )
+                                    }
+                                    showControlSheet = false
+                                    viewModel.send(prompt)
+                                }
+                            },
+                            enabled = !isStreaming,
+                            label = { Text(prompt) },
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AssistChip(
+                        onClick = {
+                            showControlSheet = false
+                            showAttachSheet = true
+                        },
+                        label = { Text("附件与生成…") },
+                    )
+                    AssistChip(
+                        onClick = {
+                            showControlSheet = false
+                            onOpenSettings()
+                        },
+                        label = { Text("模型配置详情") },
+                    )
+                }
+            }
+        }
+    }
+
+    // + 面板：附件与生成动作
+    if (showAttachSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAttachSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 680.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .padding(bottom = 20.dp),
+            ) {
+                Text(
+                    "添加与生成",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(vertical = 6.dp),
+                )
+                AttachSheetRow("图", "图片", "拍题或截图，让导师看图讲解") {
+                    showAttachSheet = false
+                    imageLauncher.launch("image/*")
+                }
+                AttachSheetRow("文", "文件", "导入文本 / Markdown 作为提问材料") {
+                    showAttachSheet = false
+                    fileLauncher.launch(
+                        arrayOf(
+                            "text/plain",
+                            "text/markdown",
+                            "text/*",
+                            "application/json",
+                        ),
+                    )
+                }
+                AttachSheetRow("音", "音频", "上传录音文件解析") {
+                    showAttachSheet = false
+                    audioLauncher.launch("audio/*")
+                }
+                AttachSheetRow("视", "视频", "上传视频文件解析") {
+                    showAttachSheet = false
+                    videoLauncher.launch("video/*")
+                }
+                AttachSheetRow("说", "语音输入", "说话转成文字填入输入框") {
+                    showAttachSheet = false
+                    launchSpeech()
+                }
+                AttachSheetRow("画", "手写画板", "写下推导过程，请导师检查") {
+                    showAttachSheet = false
+                    showDrawingPad = true
+                }
+                SheetSectionTitle("生成")
+                AttachSheetRow(
+                    "义",
+                    "生成讲义",
+                    "把正在聊的主题整理成讲义",
+                    enabled = !isStreaming,
+                ) {
+                    showAttachSheet = false
+                    viewModel.send(
+                        "请把我们正在聊的主题整理成一份讲义，用 plenara-deck 代码块输出" +
+                            "（包含 title 和 slides，每页含 title、body、note），页数适中、要点清晰。",
+                    )
+                }
+                AttachSheetRow(
+                    "讲",
+                    "音频讲解",
+                    "生成一段适合朗读的讲解脚本",
+                    enabled = !isStreaming,
+                ) {
+                    showAttachSheet = false
+                    viewModel.send(
+                        "请把我们正在聊的主题写成一段音频讲解脚本，用 plenara-audio 代码块输出" +
+                            "（包含 title 和 lines，每行含 speaker、text），口语化、适合朗读。",
+                    )
+                }
+                AttachSheetRow(
+                    "存",
+                    "存为资料",
+                    "把本会话存入资料库，之后可引用",
+                    enabled = messages.isNotEmpty(),
+                ) {
+                    showAttachSheet = false
+                    viewModel.saveSessionAsSource()
+                }
+                if (prefs.autoTts) {
+                    AttachSheetRow("停", "停止朗读", "停止当前自动朗读") {
+                        showAttachSheet = false
+                        tts.stop()
+                    }
+                }
+            }
+        }
+    }
+
+    if (showSetupWizard) {
+        SetupWizardSheet(
+            viewModel = viewModel,
+            onDismiss = { showSetupWizard = false },
+        )
     }
 
     // 附件能力/大小门控对话框
@@ -1394,7 +1727,7 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
                             modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            items(sources, key = { it.id }) { source ->
+                            items(sources, key = { it.id }, contentType = { "source" }) { source ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1532,6 +1865,28 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
             },
         )
     }
+
+    // 删除消息确认（无恢复接口，不提供假撤销）
+    deleteMessageTarget?.let { message ->
+        AlertDialog(
+            onDismissRequest = { deleteMessageTarget = null },
+            title = { Text("删除这条消息？") },
+            text = { Text("删除后无法恢复。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteMessage(message)
+                        deleteMessageTarget = null
+                    },
+                ) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteMessageTarget = null }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
 }
 
 /**
@@ -1567,7 +1922,7 @@ private fun SessionListContent(
         )
     } else {
         LazyColumn(modifier = listModifier.fillMaxWidth()) {
-            items(sessions, key = { it.id }) { session ->
+            items(sessions, key = { it.id }, contentType = { "session" }) { session ->
                 SessionListRow(
                     session = session,
                     selected = session.id == currentSessionId,
@@ -1682,13 +2037,14 @@ private fun StreamingBubble(
     reasoningDisplay: String,
     cornerRadius: Float,
     showAvatar: Boolean,
+    motionLevel: String = "standard",
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Top,
     ) {
         if (showAvatar) {
-            ChatAvatar(
+            GradientRingAvatar(
                 name = speakerName ?: "PLENARA",
                 size = 32.dp,
                 colorArgb = if (speakerColor != 0L) speakerColor else null,
@@ -1724,7 +2080,7 @@ private fun StreamingBubble(
             }
             if (text.isBlank()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                    TypingDots(motionLevel = motionLevel)
                     Spacer(Modifier.width(12.dp))
                     Text(
                         if (reasoning.isNotBlank()) {
@@ -1767,6 +2123,9 @@ private fun MessageRow(
     onCopy: () -> Unit,
     onSpeak: () -> Unit,
     onEditRequest: () -> Unit,
+    onDeleteRequest: () -> Unit = {},
+    motionLevel: String = "standard",
+    entrance: Boolean = false,
 ) {
     val isUser = message.role == "user"
     var menuExpanded by remember(message.id) { mutableStateOf(false) }
@@ -1774,12 +2133,16 @@ private fun MessageRow(
         SimpleDateFormat("HH:mm", Locale.CHINA).format(Date(message.createdAt))
     }
 
+    PlenaraEntrance(
+        index = 0,
+        motionLevel = if (entrance) motionLevel else "off",
+    ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Top,
     ) {
         if (!isUser && showAvatar) {
-            ChatAvatar(
+            GradientRingAvatar(
                 name = message.speakerName ?: "PLENARA",
                 size = 32.dp,
                 colorArgb = if (message.speakerColor != 0L) {
@@ -1813,14 +2176,23 @@ private fun MessageRow(
                     .fillMaxWidth()
                     .padding(vertical = 6.dp, horizontal = 2.dp)
                 else -> {
+                    val userBrush = Brush.linearGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.primaryContainer,
+                            MaterialTheme.colorScheme.secondaryContainer
+                                .copy(alpha = 0.85f),
+                        ),
+                    )
                     val base = Modifier
                         .fillMaxWidth(if (isUser) 0.85f else 0.92f)
                         .clip(shape)
-                        .background(
+                        .then(
                             if (isUser) {
-                                MaterialTheme.colorScheme.primaryContainer
+                                Modifier.background(userBrush)
                             } else {
-                                MaterialTheme.colorScheme.surface
+                                Modifier.background(
+                                    MaterialTheme.colorScheme.surface,
+                                )
                             },
                         )
                     val bordered = if (isUser) {
@@ -1847,13 +2219,7 @@ private fun MessageRow(
                     }
                 }
                 message.imagePath?.let { path ->
-                    val bitmap = remember(path) {
-                        try {
-                            BitmapFactory.decodeFile(path)?.asImageBitmap()
-                        } catch (e: Exception) {
-                            null
-                        }
-                    }
+                    val bitmap = rememberDownsampledBitmap(path, maxDim = 900)
                     if (bitmap != null) {
                         Image(
                             bitmap = bitmap,
@@ -1864,8 +2230,27 @@ private fun MessageRow(
                                 .height(180.dp)
                                 .clip(RoundedCornerShape(12.dp)),
                         )
-                        Spacer(Modifier.height(8.dp))
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(120.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                        .copy(alpha = 0.6f),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "图片加载中…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                            )
+                        }
                     }
+                    Spacer(Modifier.height(8.dp))
                 }
                 if (!isUser && !message.reasoning.isNullOrBlank() &&
                     reasoningDisplay != "hidden"
@@ -2040,7 +2425,7 @@ private fun MessageRow(
                             text = { Text("删除") },
                             onClick = {
                                 menuExpanded = false
-                                viewModel.deleteMessage(message)
+                                onDeleteRequest()
                             },
                         )
                     }
@@ -2051,6 +2436,7 @@ private fun MessageRow(
             Spacer(Modifier.width(8.dp))
             ChatAvatar(name = "我", size = 32.dp)
         }
+    }
     }
 }
 
@@ -2254,4 +2640,246 @@ private fun SummaryCard(
             },
         )
     }
+}
+
+/** Small accent section title inside bottom sheets. */
+@Composable
+private fun SheetSectionTitle(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 4.dp),
+    )
+}
+
+/** One tappable row in the + (attach / generate) sheet. */
+@Composable
+private fun AttachSheetRow(
+    glyph: String,
+    title: String,
+    subtitle: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconChip(
+            glyph = glyph,
+            color = avatarColorFor(title)
+                .copy(alpha = if (enabled) 1f else 0.4f),
+            size = 38.dp,
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (enabled) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+        Text(
+            "›",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** Avatar wrapped in an accent gradient ring (tutor / header). */
+@Composable
+private fun GradientRingAvatar(
+    name: String,
+    size: androidx.compose.ui.unit.Dp,
+    colorArgb: Long? = null,
+    accentArgb: Long? = null,
+) {
+    val ringColor = when {
+        colorArgb != null && colorArgb != 0L -> Color(colorArgb)
+        accentArgb != null -> Color(accentArgb)
+        else -> avatarColorFor(name)
+    }
+    val ringBrush = remember(ringColor) {
+        Brush.linearGradient(
+            listOf(ringColor, ringColor.copy(alpha = 0.45f)),
+        )
+    }
+    Box(
+        modifier = Modifier
+            .size(size + 4.dp)
+            .clip(CircleShape)
+            .background(ringBrush)
+            .padding(2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        ChatAvatar(name = name, size = size, colorArgb = colorArgb)
+    }
+}
+
+/** Three bouncing dots while waiting for the first token. */
+@Composable
+private fun TypingDots(motionLevel: String) {
+    val color = MaterialTheme.colorScheme.primary
+    if (motionLevel == "off") {
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            repeat(3) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(color.copy(alpha = 0.7f)),
+                )
+            }
+        }
+        return
+    }
+    val transition = rememberInfiniteTransition(label = "typing")
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        repeat(3) { index ->
+            val offset by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = -5f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(
+                        durationMillis = 420,
+                        delayMillis = index * 130,
+                    ),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "typingDot$index",
+            )
+            Box(
+                modifier = Modifier
+                    .graphicsLayer { translationY = offset }
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(color.copy(alpha = 0.85f)),
+            )
+        }
+    }
+}
+
+/**
+ * Original Canvas illustration for the empty session state: an open book
+ * with rising sparkles in the accent color. Cheap static drawing.
+ */
+@Composable
+private fun EmptyStateIllustration(accent: Color) {
+    val primary = MaterialTheme.colorScheme.primary
+    val soft = MaterialTheme.colorScheme.primaryContainer
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(120.dp),
+    ) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        // Halo
+        drawCircle(color = soft.copy(alpha = 0.55f), radius = 58.dp.toPx(), center = Offset(cx, cy))
+        drawCircle(
+            color = accent.copy(alpha = 0.35f),
+            radius = 58.dp.toPx(),
+            center = Offset(cx, cy),
+            style = Stroke(width = 1.5.dp.toPx()),
+        )
+        // Open book: two page quads + spine
+        val bookW = 84.dp.toPx()
+        val bookH = 52.dp.toPx()
+        val left = cx - bookW / 2f
+        val top = cy - bookH / 2f + 8.dp.toPx()
+        drawRect(
+            color = primary.copy(alpha = 0.16f),
+            topLeft = Offset(left, top),
+            size = Size(bookW / 2f, bookH),
+        )
+        drawRect(
+            color = primary.copy(alpha = 0.28f),
+            topLeft = Offset(cx, top),
+            size = Size(bookW / 2f, bookH),
+        )
+        drawLine(
+            color = primary,
+            start = Offset(cx, top),
+            end = Offset(cx, top + bookH),
+            strokeWidth = 2.dp.toPx(),
+        )
+        // Text lines on pages
+        repeat(3) { row ->
+            val y = top + 12.dp.toPx() + row * 13.dp.toPx()
+            drawLine(
+                color = primary.copy(alpha = 0.65f),
+                start = Offset(left + 9.dp.toPx(), y),
+                end = Offset(cx - 9.dp.toPx(), y),
+                strokeWidth = 2.5.dp.toPx(),
+            )
+            drawLine(
+                color = primary.copy(alpha = 0.65f),
+                start = Offset(cx + 9.dp.toPx(), y),
+                end = Offset(left + bookW - 9.dp.toPx(), y),
+                strokeWidth = 2.5.dp.toPx(),
+            )
+        }
+        // Sparkles
+        listOf(
+            Offset(cx - 52.dp.toPx(), cy - 42.dp.toPx()) to 5.dp.toPx(),
+            Offset(cx + 48.dp.toPx(), cy - 50.dp.toPx()) to 6.dp.toPx(),
+            Offset(cx + 62.dp.toPx(), cy - 18.dp.toPx()) to 4.dp.toPx(),
+            Offset(cx - 64.dp.toPx(), cy - 8.dp.toPx()) to 4.dp.toPx(),
+        ).forEach { (center, radius) ->
+            drawCircle(color = accent.copy(alpha = 0.8f), radius = radius, center = center)
+        }
+    }
+}
+
+/**
+ * Decodes [path] downsampled to roughly [maxDim] px on the long edge, off
+ * the main thread. Null while loading or when the file is unreadable.
+ */
+@Composable
+private fun rememberDownsampledBitmap(path: String, maxDim: Int): ImageBitmap? {
+    val state = produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = path,
+        key2 = maxDim,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val bounds = BitmapFactory.Options().apply {
+                    inJustDecodeBounds = true
+                }
+                BitmapFactory.decodeFile(path, bounds)
+                var sample = 1
+                var width = bounds.outWidth
+                var height = bounds.outHeight
+                while (width > maxDim || height > maxDim) {
+                    sample *= 2
+                    width /= 2
+                    height /= 2
+                }
+                val options = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                }
+                BitmapFactory.decodeFile(path, options)?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    return state.value
 }
