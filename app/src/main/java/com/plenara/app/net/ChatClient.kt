@@ -117,6 +117,8 @@ data class CompletionResult(
     /** Tool calls requested by the model; text may be empty when present. */
     val toolCalls: List<ToolCallData> = emptyList(),
     val finishReason: String = "",
+    /** v0.8.0: JSON array of tool timeline records for this reply. */
+    val toolTimelineJson: String? = null,
 )
 
 /** DeepSeek account balance (GET /user/balance). */
