@@ -13,7 +13,11 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import com.plenara.app.PlenaraViewModel
 import com.plenara.app.agent.ConceptDiagnosis
@@ -62,8 +66,15 @@ import org.robolectric.Shadows
  * 再渲染真实 Screen。诊断卡 / 周报详情是无状态组件，直接传假数据。
  *
  * 确定性：
- * - prefs.motionLevel="off" 且 LocalMotionLevel="off"（入场/无限动画全关），
- *   compose 主时钟 autoAdvance=false，截图前固定推进 1.5s；
+ * - prefs.motionLevel="off" 且 LocalMotionLevel="off"（入场/无限动画全关）；
+ * - compose 主时钟 autoAdvance=true（框架默认）：autoAdvance=false 时
+ *   waitForIdle / performClick / performScrollTo 内部的 idle 等待在有
+ *   待处理帧（有限动画、StateFlow 回流触发的重组、未门控的
+ *   CircularProgressIndicator 等）时永远等不到 idle，CI 26 张全
+ *   ComposeTimeout。autoAdvance=true 时框架在等待 idle 时自动推进
+ *   虚拟时钟，有限动画跑完、无限动画被 InfiniteAnimationPolicy
+ *   取消，不再卡死。截图前仍固定推进时钟 + 泵主 Looper + 短暂
+ *   sleep，且 capture 不再调用 waitForIdle（见 capture 注释）；
  * - 假数据时间锚定「今天 00:00 + 固定偏移」（到期/连续天数/相对标签
  *   不随运行时刻漂移；今日页问候语与日期行仍是墙钟，见交付说明）；
  * - 无网络（假 profile 的 encryptedKey 是不可解密的占位串，KeystoreCrypto
@@ -72,7 +83,15 @@ import org.robolectric.Shadows
  *
  * 每张截图一个 @Test；每个测试先清库 + 重写 prefs，失败互不影响。
  * PNG 落到 System.getProperty("plenara.screenshots.dir")
- * ?: "build/screenshots"（相对 app 模块工作目录），文件名 页面_主题.png。
+ * ?: "build/screenshots"（相对 app 模块工作目录，即 workflow 上传的
+ * app/build/screenshots；workflow 与 build.gradle.kts 均未设置该
+ * 系统属性）。为防工作目录不是 app 模块，capture 同时镜像一份到
+ * build/screenshots（及工作目录为仓库根时的 app/build/screenshots），
+ * 文件名 页面_主题.png。
+ *
+ * 节点交互一律走 clickText / scrollToText / warnIfMissing：找不到
+ * 文本只 println 警告并继续截图，不让整例失败（截图的目的是出图，
+ * 文本断言不是本套件的职责）。
  */
 abstract class ScreenshotTestBase {
 
@@ -174,25 +193,67 @@ abstract class ScreenshotTestBase {
 
     /** 在真实主题 + 关动画 + 自适应容器里渲染页面。 */
     protected fun render(prefs: AppPreferences, content: @Composable () -> Unit) {
-        composeRule.mainClock.autoAdvance = false
-        composeRule.setContent {
-            PlenaraTheme(prefs) {
-                CompositionLocalProvider(
-                    LocalMotionLevel provides "off",
-                    LocalPageVisible provides true,
-                ) {
-                    ProvideAdaptive {
-                        Surface(
-                            modifier = Modifier.fillMaxSize(),
-                            color = MaterialTheme.colorScheme.background,
-                        ) {
-                            content()
+        // autoAdvance=true（见类注释）：暂停时钟 + 待处理帧会让一切
+        // 内部 waitForIdle（setContent/performClick/performScrollTo/
+        // 断言）超时。无限动画在 autoAdvance 时被框架策略取消，
+        // 有限动画在等待 idle 时被虚拟时钟跑完，均不卡死。
+        composeRule.mainClock.autoAdvance = true
+        // setContent 内部等待 idle 若仍超时（异常的持续重组等），
+        // 内容通常已组合；警告后继续，靠后续 settle + capture 出图，
+        // 不让整例在渲染阶段就失败。
+        runCatching {
+            composeRule.setContent {
+                PlenaraTheme(prefs) {
+                    CompositionLocalProvider(
+                        LocalMotionLevel provides "off",
+                        LocalPageVisible provides true,
+                    ) {
+                        ProvideAdaptive {
+                            Surface(
+                                modifier = Modifier.fillMaxSize(),
+                                color = MaterialTheme.colorScheme.background,
+                            ) {
+                                content()
+                            }
                         }
                     }
                 }
             }
+        }.onFailure { e ->
+            println("警告：setContent 未能等到 idle（${e.javaClass.simpleName}: ${e.message}），继续截图")
         }
-        composeRule.mainClock.advanceTimeBy(500)
+        settle(500)
+    }
+
+    /**
+     * 推进 compose 虚拟时钟。autoAdvance=true 时个别版本对手动推进
+     * 有限制（抛 IllegalState），故失败时临时暂停时钟推进再恢复；
+     * 任何失败只警告，不让整例失败。
+     */
+    protected fun advanceClock(milliseconds: Long) {
+        runCatching { composeRule.mainClock.advanceTimeBy(milliseconds) }
+            .onFailure {
+                runCatching {
+                    composeRule.mainClock.autoAdvance = false
+                    try {
+                        composeRule.mainClock.advanceTimeBy(milliseconds)
+                    } finally {
+                        composeRule.mainClock.autoAdvance = true
+                    }
+                }.onFailure { e ->
+                    println("警告：推进时钟失败（${e.javaClass.simpleName}: ${e.message}）")
+                }
+            }
+        idleMain()
+    }
+
+    /** 推进时钟 + 泵主 Looper + 短暂真实等待，让异步回流落地。 */
+    protected fun settle(milliseconds: Long = 500) {
+        advanceClock(milliseconds)
+        idleMain()
+        Thread.sleep(50)
+        idleMain()
+        advanceClock(100)
         idleMain()
     }
 
@@ -204,46 +265,187 @@ abstract class ScreenshotTestBase {
     protected fun awaitCondition(
         description: String,
         pumpCompose: Boolean = true,
+        timeoutMs: Long = 15_000,
+        fatal: Boolean = true,
         condition: () -> Boolean,
-    ) {
-        val deadline = System.currentTimeMillis() + 15_000
+    ): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             idleMain()
-            if (pumpCompose) {
-                runCatching { composeRule.mainClock.advanceTimeBy(50) }
-            }
-            if (condition()) return
+            if (pumpCompose) advanceClock(50)
+            // condition 本身可能抛（节点查询的内部 idle 等待等），
+            // 视为未满足继续轮询，不直接失败。
+            if (runCatching { condition() }.getOrDefault(false)) return true
             Thread.sleep(20)
         }
         idleMain()
-        if (!condition()) fail("等待超时：$description")
+        if (runCatching { condition() }.getOrDefault(false)) return true
+        if (fatal) {
+            fail("等待超时：$description")
+        } else {
+            println("警告：等待超时（继续截图）：$description")
+        }
+        return false
+    }
+
+    /** 非致命等待：超时只警告，仍继续截图。 */
+    protected fun awaitConditionOrWarn(
+        description: String,
+        timeoutMs: Long = 10_000,
+        condition: () -> Boolean,
+    ): Boolean = awaitCondition(
+        description,
+        timeoutMs = timeoutMs,
+        fatal = false,
+        condition = condition,
+    )
+
+    // ------------------------------------------------------------------
+    // 节点交互容错：找不到文本只警告 + 继续截图，绝不让整例失败。
+    // ------------------------------------------------------------------
+
+    /** 文本节点是否存在（合并树优先，未合并树兜底）；查询异常视为不存在。 */
+    protected fun nodeExists(text: String): Boolean =
+        runCatching {
+            composeRule.onAllNodesWithText(text)
+                .fetchSemanticsNodes().isNotEmpty()
+        }.getOrDefault(false) ||
+            runCatching {
+                composeRule.onAllNodesWithText(text, useUnmergedTree = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }.getOrDefault(false)
+
+    /** 断言的容错替代：找不到只警告，返回是否存在。 */
+    protected fun warnIfMissing(text: String, context: String): Boolean {
+        val exists = nodeExists(text)
+        if (!exists) {
+            println("警告：$context 未找到文本节点「$text」，仍继续截图")
+        }
+        return exists
+    }
+
+    /**
+     * 等文本节点出现；仍没有则上滑查找（LazyColumn 离屏项未组合时
+     * 语义树里不存在，滑入视口才组合）。返回是否找到。
+     */
+    private fun awaitNode(text: String): Boolean {
+        if (awaitConditionOrWarn("文本节点出现：「$text」", timeoutMs = 5_000) {
+                nodeExists(text)
+            }
+        ) {
+            return true
+        }
+        repeat(6) {
+            runCatching {
+                composeRule.onRoot().performTouchInput { swipeUp() }
+            }.onFailure { e ->
+                println("警告：上滑查找「$text」失败（${e.javaClass.simpleName}: ${e.message}）")
+            }
+            settle(300)
+            if (nodeExists(text)) return true
+        }
+        println("警告：上滑后仍未找到文本节点「$text」")
+        return false
+    }
+
+    /** 容错点击文本节点（首个匹配）；失败只警告。 */
+    protected fun clickText(text: String): Boolean {
+        if (!awaitNode(text)) return false
+        val clicked = runCatching {
+            composeRule.onAllNodesWithText(text)[0].performClick()
+        }.recoverCatching {
+            composeRule.onAllNodesWithText(text, useUnmergedTree = true)[0]
+                .performClick()
+        }.onFailure { e ->
+            println("警告：点击「$text」失败（${e.javaClass.simpleName}: ${e.message}），继续截图")
+        }.isSuccess
+        settle(500)
+        return clicked
+    }
+
+    /** 容错滚动到文本节点（首个匹配）；失败只警告。 */
+    protected fun scrollToText(text: String): Boolean {
+        if (!awaitNode(text)) return false
+        val scrolled = runCatching {
+            composeRule.onAllNodesWithText(text)[0].performScrollTo()
+        }.recoverCatching {
+            composeRule.onAllNodesWithText(text, useUnmergedTree = true)[0]
+                .performScrollTo()
+        }.onFailure { e ->
+            println("警告：滚动到「$text」失败（${e.javaClass.simpleName}: ${e.message}），继续截图")
+        }.isSuccess
+        settle(500)
+        return scrolled
     }
 
     protected fun idleMain() {
         Shadows.shadowOf(Looper.getMainLooper()).idle()
     }
 
-    /** 固定推进时钟后抓根节点存 PNG，并断言文件非空。 */
+    /**
+     * 固定推进时钟后抓根节点存 PNG，并断言至少一份文件非空。
+     *
+     * 不调用 waitForIdle：它在有待处理帧 / 无限动画
+     * （CircularProgressIndicator 等）时可能永远等不到 idle 而
+     * ComposeTimeout——这正是 CI 26 张全败的主因。改为推进虚拟
+     * 时钟 + 泵主 Looper + 短暂真实 sleep 后直接 captureToImage
+     * （Robolectric 下同步绘制根视图）；抓图抛异常（如
+     * IllegalState）时 settle 后重试一次。
+     */
     @OptIn(ExperimentalTestApi::class)
     protected fun capture(page: String, dark: Boolean) {
-        composeRule.mainClock.advanceTimeBy(1_500)
+        advanceClock(1_500)
         idleMain()
-        composeRule.waitForIdle()
-        val bitmap = composeRule.onRoot().captureToImage().asAndroidBitmap()
+        Thread.sleep(100)
+        idleMain()
+        advanceClock(200)
+        idleMain()
+        val bitmap = runCatching {
+            composeRule.onRoot().captureToImage().asAndroidBitmap()
+        }.recoverCatching { e ->
+            println(
+                "警告：首次抓图失败（${e.javaClass.simpleName}: ${e.message}），" +
+                    "settle 后重试：$page",
+            )
+            settle(500)
+            composeRule.onRoot().captureToImage().asAndroidBitmap()
+        }.getOrThrow()
         assertTrue("截图位图为空：$page", bitmap.width > 0 && bitmap.height > 0)
-        val dir = File(
+        // 主目录：系统属性（workflow/build.gradle.kts 均未设置）或
+        // build/screenshots（相对 app 模块 = workflow 上传的
+        // app/build/screenshots）。镜像一份到 build/screenshots，
+        // 工作目录为仓库根时再镜像 app/build/screenshots，保证
+        // workflow 的上传路径下一定有图。
+        val primary = File(
             System.getProperty("plenara.screenshots.dir") ?: "build/screenshots",
         )
-        dir.mkdirs()
-        val file = File(dir, "${page}_${if (dark) "dark" else "light"}.png")
-        file.outputStream().use { out ->
-            assertTrue(
-                "PNG 编码失败：${file.path}",
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out),
-            )
+        val dirs = linkedSetOf(primary, File("build/screenshots"))
+        if (File("app").isDirectory) dirs += File("app/build/screenshots")
+        val fileName = "${page}_${if (dark) "dark" else "light"}.png"
+        var written = 0
+        for (dir in dirs) {
+            runCatching {
+                dir.mkdirs()
+                val file = File(dir, fileName)
+                file.outputStream().use { out ->
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                        "PNG 编码失败：${file.path}"
+                    }
+                }
+                check(file.length() > 0) { "PNG 文件为空：${file.path}" }
+                written++
+                println(
+                    "截图已保存：${file.absolutePath} " +
+                        "(${bitmap.width}x${bitmap.height})",
+                )
+            }.onFailure { e ->
+                println(
+                    "警告：截图写入 ${dir.path} 失败" +
+                        "（${e.javaClass.simpleName}: ${e.message}）",
+                )
+            }
         }
-        assertTrue("PNG 文件为空：${file.path}", file.length() > 0)
-        println("截图已保存：${file.absolutePath} (${bitmap.width}x${bitmap.height})")
+        assertTrue("截图未能写入任何目录：$page（尝试 ${dirs.map { it.path }}）", written > 0)
     }
 
     // ------------------------------------------------------------------

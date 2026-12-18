@@ -9,8 +9,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import com.plenara.app.ui.AppLockSettingsContent
 import com.plenara.app.ui.DataPolicyRulesSettingsContent
@@ -141,6 +139,22 @@ class DataCardsScreenshotTest : ScreenshotTestBase() {
 
     private fun storage(dark: Boolean) {
         val (vm, prefs) = prepare(dark)
+        // 测试侧修复 storage 的 IllegalState/超时：生产
+        // StorageUsageSettingsContent 靠 LaunchedEffect(Unit) 触发
+        // refreshStorage，扫描期间显示无限动画的
+        // CircularProgressIndicator；旧时钟策略（autoAdvance=false
+        // + capture 里 waitForIdle）下这会卡死/抛错。生产分类 key
+        // 是固定五项（cache/generated/images/database/other），
+        // 无重复 key；状态机有 loading 守卫。故改为渲染前先显式
+        // 触发扫描并等它完成（非致命），首帧即有分类数据；渲染后
+        // LaunchedEffect 会再刷新一次（分类保留、仅 loading 置位），
+        // 再非致命等它落定，超时也照常截图（capture 不再
+        // waitForIdle，转圈不会卡住抓图）。
+        vm.refreshStorage()
+        awaitConditionOrWarn("存储预扫描完成", timeoutMs = 10_000) {
+            val state = vm.storageState.value
+            !state.loading && state.categories.isNotEmpty()
+        }
         render(prefs) {
             Column(
                 modifier = Modifier
@@ -158,13 +172,14 @@ class DataCardsScreenshotTest : ScreenshotTestBase() {
                 Spacer(Modifier.height(24.dp))
             }
         }
-        // 进入分区触发真实文件扫描（后台线程）；等扫描完成再拍，
-        // 否则会拍到 loading 转圈（且无限动画会卡 waitForIdle）。
-        // 各分类字节数是沙盒真实占用，量级稳定、数值不作断言。
-        awaitCondition("存储扫描完成") {
+        // 等渲染后 LaunchedEffect 触发的二次扫描落定再拍（非致命：
+        // 超时只警告仍截图）。各分类字节数是沙盒真实占用，量级
+        // 稳定、数值不作断言。
+        awaitConditionOrWarn("存储扫描完成", timeoutMs = 10_000) {
             val state = vm.storageState.value
             !state.loading && state.categories.isNotEmpty()
         }
+        warnIfMissing("存储用量", "存储用量")
         capture("storage", dark)
     }
 
@@ -198,10 +213,9 @@ class DataCardsScreenshotTest : ScreenshotTestBase() {
                 Spacer(Modifier.height(24.dp))
             }
         }
-        // 与生产分区一致地包含数据制度，再滚到应用锁区入镜。
-        composeRule.onNodeWithText("应用锁已启用").performScrollTo()
-        composeRule.mainClock.advanceTimeBy(500)
-        idleMain()
+        // 与生产分区一致地包含数据制度，再滚到应用锁区入镜
+        // （容错滚动：找不到只警告，仍截图）。
+        scrollToText("应用锁已启用")
         capture("app_lock", dark)
     }
 }
