@@ -2387,19 +2387,19 @@ private fun McCard(
             IconChip(
                 glyph = title.firstOrNull()?.toString() ?: "设",
                 color = avatarColorFor(title),
-                size = 26.dp,
+                size = 28.dp,
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(10.dp))
             Text(
                 text = title,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
             )
             if (expanded != null && onToggle != null) {
                 Text(
-                    text = if (expanded) "收起 ⌄" else "展开 ›",
+                    text = if (expanded) "收起" else "展开",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -2415,14 +2415,11 @@ private fun McCard(
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp)
                     .clip(RoundedCornerShape(20.dp))
-                    .background(
-                        MaterialTheme.colorScheme.surfaceVariant
-                            .copy(alpha = 0.5f),
-                    )
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
                     .border(
-                        width = 0.6.dp,
+                        width = 0.7.dp,
                         color = MaterialTheme.colorScheme.outlineVariant
-                            .copy(alpha = 0.45f),
+                            .copy(alpha = 0.75f),
                         shape = RoundedCornerShape(20.dp),
                     )
                     .padding(horizontal = 16.dp, vertical = 14.dp),

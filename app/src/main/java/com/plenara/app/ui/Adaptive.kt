@@ -2,6 +2,7 @@ package com.plenara.app.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -121,9 +122,9 @@ fun AdaptiveCenter(
 // ---------------------------------------------------------------------------
 
 private val AvatarPalette = listOf(
-    Color(0xFF2AABEE), Color(0xFF7C6BD9), Color(0xFF3FA46A),
-    Color(0xFFE07B39), Color(0xFFD94F70), Color(0xFF2E9DB4),
-    Color(0xFF8A6D3B), Color(0xFF5B7C99),
+    Color(0xFF3D8BFD), Color(0xFF7C6BD9), Color(0xFF2FA37C),
+    Color(0xFFE08A3C), Color(0xFFD94F70), Color(0xFF2E9DB4),
+    Color(0xFFB08A3E), Color(0xFF5B7C99),
 )
 
 /** Deterministic per-name avatar color, like chat apps assign per contact. */
@@ -133,7 +134,7 @@ fun avatarColorFor(name: String): Color {
     return AvatarPalette[abs(hash) % AvatarPalette.size]
 }
 
-/** Round avatar with the first character, optional small badge bottom-end. */
+/** Round avatar: tonal gradient disc with hairline ring, optional badge. */
 @Composable
 fun ChatAvatar(
     name: String,
@@ -148,7 +149,16 @@ fun ChatAvatar(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(CircleShape)
-                .background(color),
+                .background(
+                    Brush.linearGradient(
+                        listOf(color, color.shiftHue(-24f)),
+                    ),
+                )
+                .border(
+                    0.7.dp,
+                    Color.White.copy(alpha = 0.22f),
+                    CircleShape,
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -163,14 +173,20 @@ fun ChatAvatar(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary)
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(
+                        0.7.dp,
+                        MaterialTheme.colorScheme.outlineVariant,
+                        CircleShape,
+                    )
                     .padding(horizontal = 5.dp, vertical = 1.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = badge,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onPrimary,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
                 )
             }
@@ -178,15 +194,15 @@ fun ChatAvatar(
     }
 }
 
-/** Small accent section header, Telegram settings style. */
+/** Micro section header above a card group (design-system style). */
 @Composable
 fun TelegramSectionHeader(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
-        style = MaterialTheme.typography.labelLarge,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = modifier.padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 6.dp),
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier.padding(start = 20.dp, end = 16.dp, top = 20.dp, bottom = 8.dp),
     )
 }
 
@@ -195,8 +211,8 @@ fun TelegramSectionHeader(text: String, modifier: Modifier = Modifier) {
 fun HairlineDivider(indent: Dp = 72.dp) {
     HorizontalDivider(
         modifier = Modifier.padding(start = indent),
-        thickness = 0.6.dp,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+        thickness = 0.7.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
     )
 }
 
@@ -218,17 +234,18 @@ fun TelegramListRow(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val background = if (selected) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.09f)
     } else {
         Color.Transparent
     }
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
             .background(background)
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .heightIn(min = 56.dp)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .heightIn(min = 60.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ChatAvatar(name = avatarName, size = 46.dp, colorArgb = avatarColorArgb)
@@ -287,7 +304,10 @@ fun TelegramListRow(
     }
 }
 
-/** Colored rounded-square icon chip used in settings rows. */
+/**
+ * Glyph chip: tonal container + colored glyph (the saturated-block look
+ * is retired; PIconChip in Design.kt is the icon-based sibling).
+ */
 @Composable
 fun IconChip(
     glyph: String,
@@ -295,24 +315,27 @@ fun IconChip(
     modifier: Modifier = Modifier,
     size: Dp = 30.dp,
 ) {
+    val dark = rememberIsDarkScheme()
+    val shape = RoundedCornerShape(size * 0.32f)
     Box(
         modifier = modifier
             .size(size)
-            .clip(RoundedCornerShape(8.dp))
-            .background(color),
+            .clip(shape)
+            .background(color.copy(alpha = if (dark) 0.20f else 0.13f))
+            .border(0.7.dp, color.copy(alpha = if (dark) 0.32f else 0.22f), shape),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = glyph,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Bold,
-            color = Color.White,
+            color = color,
             maxLines = 1,
         )
     }
 }
 
-/** Pill-shaped grey search field. */
+/** Pill search field with line icon and hairline border. */
 @Composable
 fun PillSearchField(
     value: String,
@@ -323,14 +346,28 @@ fun PillSearchField(
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        placeholder = { Text(placeholder) },
+        placeholder = {
+            Text(
+                placeholder,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        leadingIcon = {
+            PIcon(
+                kind = PIconKind.Search,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                size = 19.dp,
+            )
+        },
         singleLine = true,
         shape = CircleShape,
+        textStyle = MaterialTheme.typography.bodyMedium,
         colors = OutlinedTextFieldDefaults.colors(
-            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-            focusedBorderColor = Color.Transparent,
-            unfocusedBorderColor = Color.Transparent,
+            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
         ),
         modifier = modifier.fillMaxWidth(),
     )
@@ -344,8 +381,8 @@ fun PillSearchField(
 @Composable
 fun ChatBackground(style: String, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
-    val top = scheme.surfaceVariant.copy(alpha = 0.35f)
-    val bottom = scheme.primaryContainer.copy(alpha = 0.30f)
+    val top = scheme.primary.copy(alpha = 0.05f)
+    val bottom = scheme.tertiary.copy(alpha = 0.045f)
     val ink = scheme.primary
     Box(
         modifier = modifier
@@ -362,8 +399,8 @@ fun ChatBackground(style: String, modifier: Modifier = Modifier) {
             // graphicsLayer caches the doodle pattern as one layer; it is
             // recorded once per size/theme and replayed cheaply per frame.
             Canvas(modifier = Modifier.fillMaxSize().graphicsLayer()) {
-                val stepX = 118.dp.toPx()
-                val stepY = 132.dp.toPx()
+                val stepX = 148.dp.toPx()
+                val stepY = 164.dp.toPx()
                 var row = 0
                 var y = stepY * 0.45f
                 while (y < size.height + stepY) {
@@ -374,7 +411,7 @@ fun ChatBackground(style: String, modifier: Modifier = Modifier) {
                         val r = 13.dp.toPx()
                         when (seed) {
                             0 -> drawCircle(
-                                color = ink.copy(alpha = 0.07f),
+                                color = ink.copy(alpha = 0.045f),
                                 radius = r,
                                 center = Offset(x, y),
                                 style = Stroke(width = 1.6.dp.toPx()),
@@ -389,7 +426,7 @@ fun ChatBackground(style: String, modifier: Modifier = Modifier) {
                                     quadraticBezierTo(x, y, x, y - r)
                                     close()
                                 }
-                                drawPath(path, color = ink.copy(alpha = 0.08f))
+                                drawPath(path, color = ink.copy(alpha = 0.05f))
                             }
                             2 -> {
                                 // Open book: two page arcs.
@@ -406,11 +443,11 @@ fun ChatBackground(style: String, modifier: Modifier = Modifier) {
                                 }
                                 drawPath(
                                     path,
-                                    color = ink.copy(alpha = 0.07f),
+                                    color = ink.copy(alpha = 0.045f),
                                     style = Stroke(width = 1.6.dp.toPx()),
                                 )
                                 drawLine(
-                                    color = ink.copy(alpha = 0.07f),
+                                    color = ink.copy(alpha = 0.045f),
                                     start = Offset(x, y - h),
                                     end = Offset(x, y + h),
                                     strokeWidth = 1.4.dp.toPx(),
@@ -419,20 +456,20 @@ fun ChatBackground(style: String, modifier: Modifier = Modifier) {
                             3 -> {
                                 // Plus / formula glyph.
                                 drawLine(
-                                    ink.copy(alpha = 0.09f),
+                                    ink.copy(alpha = 0.055f),
                                     Offset(x - r * 0.7f, y),
                                     Offset(x + r * 0.7f, y),
                                     strokeWidth = 2.dp.toPx(),
                                 )
                                 drawLine(
-                                    ink.copy(alpha = 0.09f),
+                                    ink.copy(alpha = 0.055f),
                                     Offset(x, y - r * 0.7f),
                                     Offset(x, y + r * 0.7f),
                                     strokeWidth = 2.dp.toPx(),
                                 )
                             }
                             else -> drawCircle(
-                                color = ink.copy(alpha = 0.06f),
+                                color = ink.copy(alpha = 0.04f),
                                 radius = r * 0.35f,
                                 center = Offset(x, y),
                             )

@@ -1,13 +1,18 @@
 package com.plenara.app.ui
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +23,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,8 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,8 +56,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -65,10 +68,9 @@ import com.plenara.app.agent.Growth
 import com.plenara.app.agent.SystemPrompt
 import com.plenara.app.data.modelList
 import com.plenara.app.data.TutorProfile
-import kotlinx.coroutines.launch
 
 private val accentPresets = listOf(
-    "电报蓝" to 0xFF2AABEEL,
+    "极光蓝" to 0xFF2AABEEL,
     "青绿" to 0xFF0E5A63L,
     "蓝色" to 0xFF1565C0L,
     "紫色" to 0xFF6A1B9AL,
@@ -79,9 +81,50 @@ private val accentPresets = listOf(
     "棕色" to 0xFF5D4037L,
 )
 
+
+/** Settings categories (v0.9.0): 「我的」is a category navigator. */
+private enum class SettingsCategory(
+    val title: String,
+    val icon: PIconKind,
+) {
+    MODEL("模型与 Agent", PIconKind.Model),
+    LEARN("学习偏好", PIconKind.Learn),
+    APPEARANCE("外观与动效", PIconKind.Appearance),
+    DATA("资料与数据", PIconKind.Data),
+    ABOUT("关于", PIconKind.About),
+}
+
+/** One searchable settings entry: tapping a result opens its category. */
+private data class SettingsSearchEntry(
+    val title: String,
+    val category: SettingsCategory,
+    val keywords: String,
+)
+
+private val settingsSearchIndex = listOf(
+    SettingsSearchEntry("模型配置", SettingsCategory.MODEL, "模型 配置 密钥 api key 服务商 端点 提供商"),
+    SettingsSearchEntry("深度求索 DeepSeek", SettingsCategory.MODEL, "deepseek 深度求索 思考 余额 智能路由 用量"),
+    SettingsSearchEntry("Agent 工具", SettingsCategory.MODEL, "agent 工具 轮次 抓取 js 执行 复核 toolcall"),
+    SettingsSearchEntry("联网搜索", SettingsCategory.MODEL, "联网 搜索 tavily 搜索密钥"),
+    SettingsSearchEntry("导师人格", SettingsCategory.LEARN, "导师 人格 提示词 回复 语言 长度 系统提示词"),
+    SettingsSearchEntry("多导师圆桌", SettingsCategory.LEARN, "圆桌 多导师 讨论 圈数"),
+    SettingsSearchEntry("快捷指令", SettingsCategory.LEARN, "快捷指令 快捷 指令"),
+    SettingsSearchEntry("功能开关", SettingsCategory.LEARN, "功能 开关 流式 记忆 朗读 触感 震动 常亮 组件"),
+    SettingsSearchEntry("外观", SettingsCategory.APPEARANCE, "外观 主题 颜色 风格 背景 字体 气泡 动效 动画 头像 底栏 动态取色 圆角"),
+    SettingsSearchEntry("资料库", SettingsCategory.DATA, "资料 资料库 文档 导入资料"),
+    SettingsSearchEntry("数据", SettingsCategory.DATA, "数据 导出 导入 备份 清空 用量统计"),
+    SettingsSearchEntry("新手引导", SettingsCategory.ABOUT, "新手 引导 教程"),
+    SettingsSearchEntry("关于", SettingsCategory.ABOUT, "关于 版本 plenara 介绍"),
+    SettingsSearchEntry("成长与徽章", SettingsCategory.ABOUT, "成长 徽章 等级 经验 xp"),
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
+fun SettingsScreen(
+    viewModel: PlenaraViewModel,
+    modifier: Modifier = Modifier,
+    onOpenSources: () -> Unit = {},
+) {
     val prefs by viewModel.prefs.collectAsState()
     val growth by viewModel.growth.collectAsState()
     val usageRows by viewModel.usageRows.collectAsState()
@@ -113,15 +156,15 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
     var showClearConfirm by remember { mutableStateOf(false) }
     var showSetupWizard by remember { mutableStateOf(false) }
     var settingsQuery by remember { mutableStateOf("") }
-    val settingsScrollState = rememberScrollState()
-    val settingsScope = rememberCoroutineScope()
-    var modelConfigY by remember { mutableIntStateOf(0) }
     EnsureDefaultConfig(viewModel)
-    // Pragmatic settings search: a section shows when the query is blank or
-    // matches any of its keywords (title + entry names).
-    fun matchesSettings(vararg keywords: String): Boolean {
-        val query = settingsQuery.trim()
-        return query.isEmpty() || keywords.any { it.contains(query, ignoreCase = true) }
+    // v0.9.0 category navigation: null = category home; a category opens
+    // its detail page (single pane) or fills the detail pane (wide).
+    var categoryName by rememberSaveable { mutableStateOf<String?>(null) }
+    val category = SettingsCategory.entries.firstOrNull { it.name == categoryName }
+    val adaptive = LocalAdaptive.current
+    val wideSettings = adaptive.widthClass != WindowWidthClass.Compact
+    BackHandler(enabled = category != null && !wideSettings) {
+        categoryName = null
     }
 
     // 多导师圆桌编辑状态
@@ -172,34 +215,76 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
         }
     }
 
-    // Centered single column (max 680dp) on wide screens; Scaffold insets
-    // are handled by PlenaraApp, so no status-bar padding here.
     val bottomBarInset = LocalBottomBarInset.current
-    AdaptiveCenter(maxWidth = 680.dp, modifier = modifier) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(settingsScrollState)
-            .padding(bottom = 24.dp + bottomBarInset),
-    ) {
-        Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp)) {
-            Text("我的", style = MaterialTheme.typography.headlineSmall)
-            Text(
-                "模型、外观、人格与数据都在这里，改动即时生效。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp),
-            )
+
+    @Composable
+    fun categoryAccent(cat: SettingsCategory): Color {
+        val accents = rememberSectionAccents(5)
+        return accents[cat.ordinal % accents.size]
+    }
+
+    @Composable
+    fun categorySummary(cat: SettingsCategory): String = when (cat) {
+        SettingsCategory.MODEL -> {
+            val profile = prefs.activeProfile()
+            val model = profile?.modelList()?.firstOrNull() ?: profile?.model.orEmpty()
+            when {
+                profile == null -> "尚未配置模型"
+                model.isBlank() -> profile.name
+                else -> "${profile.name} · $model"
+            }
         }
+        SettingsCategory.LEARN -> {
+            val persona = SystemPrompt.PERSONAS
+                .firstOrNull { it.id == prefs.personaId }?.name ?: "导师人格"
+            val tutors = prefs.tutors.count { it.enabled }
+            "$persona · 圆桌 $tutors 位导师 · ${prefs.replyLength}回复"
+        }
+        SettingsCategory.APPEARANCE -> {
+            val mode = when (prefs.themeMode) {
+                "light" -> "浅色"
+                "dark" -> "深色"
+                else -> "跟随系统"
+            }
+            val preset = when (prefs.stylePreset) {
+                "classic" -> "经典"
+                "custom" -> "自定义"
+                else -> "墨与极光"
+            }
+            "$mode · $preset · 动效${
+                when (prefs.motionLevel) {
+                    "off" -> "关"
+                    "light" -> "轻"
+                    else -> "标准"
+                }
+            }"
+        }
+        SettingsCategory.DATA -> "资料库 · 导出 / 导入 / 清空"
+        SettingsCategory.ABOUT -> "PLENARA 0.9.0 · 新手引导"
+    }
+
+    @Composable
+    fun SettingsHome() {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 24.dp + bottomBarInset),
+        ) {
+        PTopBar(
+            title = "我的",
+            subtitle = "模型、外观、人格与数据，改动即时生效",
+        )
 
         // 个人资料头：accent 渐变卡（头像 / 等级 / 连续天数 / XP）
         val level = Growth.levelForXp(growth.xp).coerceAtLeast(1)
         val accent = Color(prefs.accentColor)
-        val heroBrush = remember(accent, MaterialTheme.colorScheme.surface) {
+        val scheme = MaterialTheme.colorScheme
+        val heroBrush = remember(accent, scheme.surfaceContainerHigh, scheme.background) {
             Brush.linearGradient(
                 listOf(
-                    accent.copy(alpha = 0.92f),
-                    accent.copy(alpha = 0.55f),
+                    blendColor(accent, scheme.surfaceContainerHigh, 0.72f),
+                    blendColor(accent.shiftHue(-28f), scheme.background, 0.82f),
                 ),
             )
         }
@@ -208,8 +293,13 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 12.dp)
-                    .clip(RoundedCornerShape(24.dp))
+                    .clip(RoundedCornerShape(26.dp))
                     .background(heroBrush)
+                    .border(
+                        0.7.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                        RoundedCornerShape(26.dp),
+                    )
                     .padding(horizontal = 18.dp, vertical = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -225,12 +315,12 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                         "PLENARA",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
                         "Lv.$level · ${Growth.levelTitle(level)} · ${growth.xp} XP",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.92f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 2.dp),
                     )
                     Text(
@@ -241,7 +331,7 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                                 ""
                             },
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.85f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 2.dp),
                     )
                 }
@@ -264,14 +354,15 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp)
                     .clip(RoundedCornerShape(20.dp))
-                    .background(
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .border(
+                        0.7.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
+                        RoundedCornerShape(20.dp),
                     )
                     .plenaraPressScaleClickable(prefs.motionLevel) {
                         if (statusReady) {
-                            settingsScope.launch {
-                                settingsScrollState.animateScrollTo(modelConfigY)
-                            }
+                            categoryName = SettingsCategory.MODEL.name
                         } else {
                             showSetupWizard = true
                         }
@@ -279,17 +370,12 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (statusReady) {
-                                Color(0xFF3FA46A)
-                            } else {
-                                MaterialTheme.colorScheme.error
-                            },
-                        ),
+                PStatusDot(
+                    color = if (statusReady) {
+                        MaterialTheme.colorScheme.successColor
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -311,7 +397,7 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                     )
                 }
                 Text(
-                    if (statusReady) "配置 ›" else "填入密钥 ›",
+                    if (statusReady) "配置" else "填入密钥",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -333,39 +419,107 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
             value = settingsQuery,
             onValueChange = { settingsQuery = it },
             placeholder = "搜索设置（例如：密钥 / 主题 / 动效）",
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
         )
 
+
+        // 分类导航 / 搜索结果
+        val query = settingsQuery.trim()
+        if (query.isNotEmpty()) {
+            val results = settingsSearchIndex.filter { entry ->
+                entry.title.contains(query, ignoreCase = true) ||
+                    entry.keywords.contains(query, ignoreCase = true) ||
+                    entry.category.title.contains(query, ignoreCase = true)
+            }
+            PSectionTitle("搜索结果", modifier = Modifier.padding(horizontal = 12.dp))
+            if (results.isEmpty()) {
+                Text(
+                    "没有找到与「$query」相关的设置，换个关键词试试。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            } else {
+                PCard(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    contentPadding = 4.dp,
+                ) {
+                    results.forEachIndexed { index, entry ->
+                        PNavRow(
+                            icon = entry.category.icon,
+                            iconColor = categoryAccent(entry.category),
+                            title = entry.title,
+                            subtitle = entry.category.title,
+                            onClick = {
+                                categoryName = entry.category.name
+                                settingsQuery = ""
+                            },
+                        )
+                        if (index < results.lastIndex) PHairline(indent = 62.dp)
+                    }
+                }
+            }
+        } else {
+            PSectionTitle("设置", modifier = Modifier.padding(horizontal = 12.dp))
+            PCard(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                contentPadding = 4.dp,
+            ) {
+                SettingsCategory.entries.forEachIndexed { index, entry ->
+                    PNavRow(
+                        icon = entry.icon,
+                        iconColor = categoryAccent(entry),
+                        title = entry.title,
+                        subtitle = categorySummary(entry),
+                        selected = wideSettings &&
+                            (category ?: SettingsCategory.MODEL) == entry,
+                        onClick = { categoryName = entry.name },
+                    )
+                    if (index < SettingsCategory.entries.lastIndex) {
+                        PHairline(indent = 62.dp)
+                    }
+                }
+            }
+        }
         // 成长
-        if (matchesSettings("成长", "徽章", "等级", "经验", "xp")) {
         SettingsSection(title = "成长", glyph = "成", motionLevel = prefs.motionLevel) {
             GrowthCard(viewModel)
             Spacer(Modifier.height(16.dp))
             BadgesSection(viewModel)
         }
         }
+    }
 
-        // 1. 模型配置（Operit 式配置预设，见 ModelConfigScreen.kt）
-        if (matchesSettings("模型", "配置", "密钥", "api", "key", "服务商", "端点")) {
-            Box(
-                modifier = Modifier.onGloballyPositioned { coordinates ->
-                    modelConfigY = coordinates.positionInParent().y.toInt()
+    @Composable
+    fun SettingsDetail(cat: SettingsCategory, showBack: Boolean) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 24.dp + bottomBarInset),
+        ) {
+            PTopBar(
+                title = cat.title,
+                subtitle = categorySummary(cat),
+                onBack = if (showBack) {
+                    { categoryName = null }
+                } else {
+                    null
                 },
-            ) {
-                ModelConfigSection(viewModel = viewModel, prefs = prefs)
-            }
+            )
+        // 1. 模型配置（Operit 式配置预设，见 ModelConfigScreen.kt）
+        if (cat == SettingsCategory.MODEL) {
+            ModelConfigSection(viewModel = viewModel, prefs = prefs)
         }
 
         // 1.5 DeepSeek 全局项（当前配置为 DeepSeek 时显示；余额查询在
         // 上方模型配置的 DeepSeek 卡片里）
-        if (activeIsDeepSeek && activeProfile != null &&
-            matchesSettings("deepseek", "深度求索", "思考", "用量", "余额", "智能路由")
-        ) {
+        if (cat == SettingsCategory.MODEL && activeIsDeepSeek && activeProfile != null) {
             SettingsSection(
                 title = "深度求索 DeepSeek",
                 glyph = "深",
                 collapsible = true,
-                initiallyExpanded = settingsQuery.isNotBlank(),
+                initiallyExpanded = true,
                 motionLevel = prefs.motionLevel,
             ) {
                 Text(
@@ -466,7 +620,7 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
         }
 
         // 2. 外观
-        if (matchesSettings("外观", "主题", "颜色", "风格", "背景", "字体", "气泡", "动效", "动画", "头像")) {
+        if (cat == SettingsCategory.APPEARANCE) {
         SettingsSection(title = "外观", glyph = "观", motionLevel = prefs.motionLevel) {
             Text("动效强度", style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(8.dp))
@@ -492,7 +646,7 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
             Spacer(Modifier.height(8.dp))
             OptionChips(
                 options = listOf(
-                    "telegram" to "电报风",
+                    "telegram" to "墨与极光",
                     "classic" to "经典",
                     "custom" to "自定义",
                 ),
@@ -575,7 +729,7 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
             }
             SwitchRow(
                 label = "悬浮底栏",
-                description = "手机竖屏时底部导航变成悬浮胶囊（电报新版样式）；" +
+                description = "手机竖屏时底部导航变成悬浮胶囊；" +
                     "关闭则用经典扁平底栏",
                 checked = prefs.floatingBottomBar,
                 onCheckedChange = { checked ->
@@ -734,12 +888,12 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
 
         }
         // 3. 导师人格
-        if (matchesSettings("导师", "人格", "提示词", "回复", "语言", "长度")) {
+        if (cat == SettingsCategory.LEARN) {
         SettingsSection(
             title = "导师人格",
             glyph = "师",
             collapsible = true,
-            initiallyExpanded = settingsQuery.isNotBlank(),
+            initiallyExpanded = true,
             motionLevel = prefs.motionLevel,
         ) {
             SystemPrompt.PERSONAS.forEach { persona ->
@@ -830,12 +984,12 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
 
         // 5. 快捷指令
         }
-        if (matchesSettings("快捷指令", "快捷", "指令")) {
+        if (cat == SettingsCategory.LEARN) {
         SettingsSection(
             title = "快捷指令",
             glyph = "捷",
             collapsible = true,
-            initiallyExpanded = settingsQuery.isNotBlank(),
+            initiallyExpanded = true,
             motionLevel = prefs.motionLevel,
         ) {
             Text(
@@ -945,7 +1099,7 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
 
         }
         // 6. 功能开关
-        if (matchesSettings("功能", "开关", "流式", "记忆", "朗读", "触感", "震动", "常亮", "组件")) {
+        if (cat == SettingsCategory.LEARN) {
         SettingsSection(title = "功能开关", glyph = "开", motionLevel = prefs.motionLevel) {
             SwitchRow(
                 label = "流式输出",
@@ -999,12 +1153,12 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
 
         }
         // 7. 多导师圆桌
-        if (matchesSettings("圆桌", "导师", "多导师", "讨论")) {
+        if (cat == SettingsCategory.LEARN) {
         SettingsSection(
             title = "多导师圆桌",
             glyph = "桌",
             collapsible = true,
-            initiallyExpanded = settingsQuery.isNotBlank(),
+            initiallyExpanded = true,
             motionLevel = prefs.motionLevel,
         ) {
             Text(
@@ -1134,12 +1288,12 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
 
         }
         // 9. 联网搜索
-        if (matchesSettings("联网", "搜索", "tavily")) {
+        if (cat == SettingsCategory.MODEL) {
         SettingsSection(
             title = "联网搜索",
             glyph = "网",
             collapsible = true,
-            initiallyExpanded = settingsQuery.isNotBlank(),
+            initiallyExpanded = true,
             motionLevel = prefs.motionLevel,
         ) {
             SwitchRow(
@@ -1221,15 +1375,12 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
 
         }
         // 9.5 Agent 工具（模型满血包）
-        if (matchesSettings(
-                "agent", "工具", "复核", "抓取", "js", "执行", "轮次",
-            )
-        ) {
+        if (cat == SettingsCategory.MODEL) {
         SettingsSection(
             title = "Agent 工具",
             glyph = "具",
             collapsible = true,
-            initiallyExpanded = settingsQuery.isNotBlank(),
+            initiallyExpanded = true,
             motionLevel = prefs.motionLevel,
         ) {
             Text(
@@ -1322,12 +1473,12 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
 
         }
         // 10. 新手引导
-        if (matchesSettings("新手", "引导", "教程")) {
+        if (cat == SettingsCategory.ABOUT) {
         SettingsSection(
             title = "新手引导",
             glyph = "引",
             collapsible = true,
-            initiallyExpanded = settingsQuery.isNotBlank(),
+            initiallyExpanded = true,
             motionLevel = prefs.motionLevel,
         ) {
             Text(
@@ -1345,13 +1496,28 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
         }
 
         }
+        if (cat == SettingsCategory.DATA) {
+            PSectionTitle("资料库", modifier = Modifier.padding(horizontal = 12.dp))
+            PCard(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                contentPadding = 4.dp,
+            ) {
+                PNavRow(
+                    icon = PIconKind.Sources,
+                    iconColor = MaterialTheme.colorScheme.primary,
+                    title = "打开资料库",
+                    subtitle = "导入文本资料，学习时引用原文",
+                    onClick = onOpenSources,
+                )
+            }
+        }
         // 11. 数据
-        if (matchesSettings("数据", "导出", "导入", "备份", "清空")) {
+        if (cat == SettingsCategory.DATA) {
         SettingsSection(
             title = "数据",
             glyph = "数",
             collapsible = true,
-            initiallyExpanded = settingsQuery.isNotBlank(),
+            initiallyExpanded = true,
             motionLevel = prefs.motionLevel,
         ) {
             OutlinedButton(
@@ -1381,12 +1547,12 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
 
         }
         // 12. 关于
-        if (matchesSettings("关于", "版本")) {
+        if (cat == SettingsCategory.ABOUT) {
         SettingsSection(
             title = "关于",
             glyph = "关",
             collapsible = true,
-            initiallyExpanded = settingsQuery.isNotBlank(),
+            initiallyExpanded = true,
             motionLevel = prefs.motionLevel,
         ) {
             Text("PLENARA", style = MaterialTheme.typography.titleLarge)
@@ -1396,7 +1562,7 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                 modifier = Modifier.padding(top = 4.dp),
             )
             Text(
-                "版本 0.6.0",
+                "版本 0.9.0",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 8.dp),
             )
@@ -1414,25 +1580,57 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
             )
         }
         }
-        if (settingsQuery.isNotBlank() &&
-            !matchesSettings(
-                "成长", "徽章", "等级", "模型", "配置", "密钥", "api", "key",
-                "服务商", "deepseek", "深度求索", "思考", "用量", "外观",
-                "主题", "颜色", "风格", "背景", "字体", "气泡", "动效",
-                "导师", "人格", "提示词", "快捷指令", "功能", "开关",
-                "流式", "记忆", "朗读", "触感", "圆桌", "联网", "搜索",
-                "新手", "引导", "数据", "导出", "导入", "关于", "版本",
-            )
-        ) {
-            Text(
-                "没有找到与「${settingsQuery.trim()}」相关的设置，换个关键词试试。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-            )
         }
-
     }
+
+    if (wideSettings) {
+        // Wide: category list + detail side by side.
+        Row(modifier = modifier.fillMaxSize()) {
+            Box(modifier = Modifier.width(348.dp).fillMaxHeight()) {
+                SettingsHome()
+            }
+            Box(
+                modifier = Modifier
+                    .width(0.7.dp)
+                    .fillMaxHeight()
+                    .background(
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    ),
+            )
+            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                AdaptiveCenter(maxWidth = 720.dp) {
+                    SettingsDetail(
+                        cat = category ?: SettingsCategory.MODEL,
+                        showBack = false,
+                    )
+                }
+            }
+        }
+    } else {
+        // Compact: category home pushes the detail page (slide + fade).
+        AdaptiveCenter(maxWidth = 680.dp, modifier = modifier) {
+            AnimatedContent(
+                targetState = category,
+                transitionSpec = {
+                    if (prefs.motionLevel == "off") {
+                        fadeIn() togetherWith fadeOut()
+                    } else if (targetState != null) {
+                        (slideInHorizontally { it / 3 } + fadeIn()) togetherWith
+                            (slideOutHorizontally { -it / 4 } + fadeOut())
+                    } else {
+                        (slideInHorizontally { -it / 3 } + fadeIn()) togetherWith
+                            (slideOutHorizontally { it / 4 } + fadeOut())
+                    }
+                },
+                label = "settingsCategory",
+            ) { cat ->
+                if (cat == null) {
+                    SettingsHome()
+                } else {
+                    SettingsDetail(cat = cat, showBack = true)
+                }
+            }
+        }
     }
     if (showSetupWizard) {
         SetupWizardSheet(
@@ -1656,21 +1854,21 @@ internal fun SettingsSection(
                         Modifier
                     },
                 )
-                .padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 6.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconChip(glyph = glyph, color = avatarColorFor(title), size = 26.dp)
-            Spacer(Modifier.width(8.dp))
+            IconChip(glyph = glyph, color = avatarColorFor(title), size = 28.dp)
+            Spacer(Modifier.width(10.dp))
             Text(
                 text = title,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f),
             )
             if (collapsible) {
                 Text(
-                    text = if (expanded) "收起 ▾" else "展开 ▸",
+                    text = if (expanded) "收起" else "展开",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1694,13 +1892,11 @@ internal fun SettingsSection(
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp)
                     .clip(RoundedCornerShape(20.dp))
-                    .background(
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    )
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
                     .border(
-                        width = 0.6.dp,
+                        width = 0.7.dp,
                         color = MaterialTheme.colorScheme.outlineVariant
-                            .copy(alpha = 0.45f),
+                            .copy(alpha = 0.75f),
                         shape = RoundedCornerShape(20.dp),
                     )
                     .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -1741,31 +1937,14 @@ internal fun SwitchRow(
     enabled: Boolean = true,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconChip(
-                glyph = label.trim().firstOrNull()?.toString() ?: "开",
-                color = avatarColorFor(label),
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(label, style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            Switch(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                enabled = enabled,
-            )
-        }
-        HairlineDivider(indent = 42.dp)
+        PSwitchRow(
+            label = label,
+            description = description,
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+        )
+        PHairline()
     }
 }
 
@@ -1776,16 +1955,20 @@ internal fun OptionChips(
     selected: String,
     onSelect: (String) -> Unit,
 ) {
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        options.forEach { (value, label) ->
-            FilterChip(
-                selected = selected == value,
-                onClick = { onSelect(value) },
-                label = { Text(label) },
-            )
+    if (options.size in 2..4) {
+        PSegmented(options = options, selected = selected, onSelect = onSelect)
+    } else {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            options.forEach { (value, label) ->
+                FilterChip(
+                    selected = selected == value,
+                    onClick = { onSelect(value) },
+                    label = { Text(label) },
+                )
+            }
         }
     }
 }

@@ -448,10 +448,10 @@ fun ReviewScreen(
                                             ) {
                                                 rowGrades.forEach { (grade, label) ->
                                                     val gradeColor = when (grade) {
-                                                        0 -> Color(0xFFD94F70)
-                                                        1 -> Color(0xFFE07B39)
-                                                        2 -> Color(0xFF2AABEE)
-                                                        else -> Color(0xFF3FA46A)
+                                                        0 -> Color(0xFFE05252)
+                                                        1 -> Color(0xFFF5B84C)
+                                                        2 -> Color(0xFF5EA8FF)
+                                                        else -> Color(0xFF2FA37C)
                                                     }
                                                     val intervalLabel = remember(
                                                         current.id, grade,
@@ -812,11 +812,11 @@ private fun ReviewFlatCard(
     content: @Composable () -> Unit,
 ) {
     val colors = CardDefaults.cardColors(
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     )
     val border = BorderStroke(
-        0.6.dp,
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+        0.7.dp,
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
     )
     val elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     if (onClick != null) {
@@ -844,9 +844,9 @@ private fun ReviewFlatCard(
 private fun ReviewSectionTitle(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
-        style = MaterialTheme.typography.labelLarge,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.primary,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier,
     )
 }

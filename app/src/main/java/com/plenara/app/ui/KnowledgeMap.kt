@@ -60,9 +60,9 @@ import kotlin.math.min
 import kotlin.math.sin
 import org.json.JSONArray
 
-private val MapMasteryLow = Color(0xFFC62828)
-private val MapMasteryMid = Color(0xFFF9A825)
-private val MapMasteryHigh = Color(0xFF2E7D32)
+private val MapMasteryLow = Color(0xFFE05252)
+private val MapMasteryMid = Color(0xFFF5B84C)
+private val MapMasteryHigh = Color(0xFF2FA37C)
 
 private const val MAP_LABEL_WIDTH_DP = 88
 
@@ -164,7 +164,7 @@ private fun ConceptGraph(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         border = BorderStroke(
@@ -319,7 +319,7 @@ private fun ConceptDetailCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         border = BorderStroke(

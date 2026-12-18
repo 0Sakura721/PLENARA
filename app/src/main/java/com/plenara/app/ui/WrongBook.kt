@@ -52,8 +52,8 @@ import java.util.Date
 import java.util.Locale
 import org.json.JSONArray
 
-private val WrongBookCorrectGreen = Color(0xFF2E7D32)
-private val WrongBookWrongRed = Color(0xFFC62828)
+private val WrongBookCorrectGreen = Color(0xFF2FA37C)
+private val WrongBookWrongRed = Color(0xFFE05252)
 
 private enum class WrongFilter(val label: String) {
     ALL("全部"),
@@ -263,7 +263,7 @@ private fun WrongAnswerCard(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         border = BorderStroke(

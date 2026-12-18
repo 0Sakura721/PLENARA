@@ -2,6 +2,7 @@ package com.plenara.app.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -144,9 +145,13 @@ fun HomeScreen(
             item {
                 PlenaraEntrance(index = 0, motionLevel = prefs.motionLevel) {
                     val accent = Color(prefs.accentColor)
-                    val heroBrush = remember(accent) {
+                    val scheme = MaterialTheme.colorScheme
+                    val heroBrush = remember(accent, scheme.surfaceContainerHigh, scheme.background) {
                         Brush.linearGradient(
-                            listOf(accent, accent.copy(alpha = 0.62f)),
+                            listOf(
+                                blendColor(accent, scheme.surfaceContainerHigh, 0.70f),
+                                blendColor(accent.shiftHue(-28f), scheme.background, 0.84f),
+                            ),
                         )
                     }
                     val level = Growth.levelForXp(growth.xp).coerceAtLeast(1)
@@ -163,8 +168,13 @@ fun HomeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = if (adaptive.shortHeight) 8.dp else 16.dp)
-                            .clip(RoundedCornerShape(24.dp))
+                            .clip(RoundedCornerShape(26.dp))
                             .background(heroBrush)
+                            .border(
+                                0.7.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                                RoundedCornerShape(26.dp),
+                            )
                             .padding(horizontal = 18.dp, vertical = 16.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -177,12 +187,12 @@ fun HomeScreen(
                                         MaterialTheme.typography.headlineMedium
                                     },
                                     fontWeight = FontWeight.Bold,
-                                    color = Color.White,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
                                     dateLine,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = Color.White.copy(alpha = 0.88f),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(top = 2.dp),
                                 )
                                 Row(
@@ -199,13 +209,13 @@ fun HomeScreen(
                                         "连续学习 $streak 天",
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = Color.White,
+                                        color = MaterialTheme.colorScheme.onSurface,
                                     )
                                     if (growth.freezeCount > 0) {
                                         Text(
                                             "· 补签卡 ${growth.freezeCount}",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = Color.White.copy(alpha = 0.85f),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
                                 }
@@ -217,14 +227,14 @@ fun HomeScreen(
                             ) {
                                 Canvas(modifier = Modifier.size(76.dp)) {
                                     drawArc(
-                                        color = Color.White.copy(alpha = 0.3f),
+                                        color = MaterialTheme.colorScheme.outlineVariant,
                                         startAngle = -90f,
                                         sweepAngle = 360f,
                                         useCenter = false,
                                         style = Stroke(width = 7.dp.toPx()),
                                     )
                                     drawArc(
-                                        color = Color.White,
+                                        color = MaterialTheme.colorScheme.onSurface,
                                         startAngle = -90f,
                                         sweepAngle = 360f * levelProgress,
                                         useCenter = false,
@@ -236,12 +246,12 @@ fun HomeScreen(
                                         "Lv.$level",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color.White,
+                                        color = MaterialTheme.colorScheme.onSurface,
                                     )
                                     Text(
                                         "${growth.xp} XP",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White.copy(alpha = 0.88f),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                             }
@@ -254,7 +264,7 @@ fun HomeScreen(
                                 "今日目标：已完成 $tasksDone / ${todayTasks.size}"
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.92f),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 12.dp),
                         )
                         LinearProgressIndicator(
@@ -265,8 +275,8 @@ fun HomeScreen(
                                     tasksDone.toFloat() / todayTasks.size
                                 }
                             },
-                            color = Color.White,
-                            trackColor = Color.White.copy(alpha = 0.3f),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                         )
                     }
@@ -1128,11 +1138,11 @@ private fun HomeFlatCard(
     content: @Composable () -> Unit,
 ) {
     val colors = CardDefaults.cardColors(
-        containerColor = containerColor ?: MaterialTheme.colorScheme.surface,
+        containerColor = containerColor ?: MaterialTheme.colorScheme.surfaceContainerLow,
     )
     val border = BorderStroke(
-        0.6.dp,
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+        0.7.dp,
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
     )
     val elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     if (onClick != null) {
@@ -1160,9 +1170,9 @@ private fun HomeFlatCard(
 private fun HomeSectionTitle(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
-        style = MaterialTheme.typography.labelLarge,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.primary,
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier,
     )
 }

@@ -6,6 +6,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -17,150 +18,221 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.plenara.app.data.AppPreferences
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-// ---- Telegram-inspired palette (original values in that spirit) ----
-private val TelegramLight = lightColorScheme(
-    primary = Color(0xFF2AABEE),
+// ===========================================================================
+// PLENARA design language v0.9.0 — "墨与极光" (Ink & Aurora).
+//
+// Principles (original implementation, principles borrowed from Linear/Arc
+// restraint, Telegram information density, Material You tonal systems):
+//  - Ink first: near-black blue-grey surfaces in 5 tonal steps; light theme
+//    is porcelain, not warm paper. Depth comes from tone + hairline borders,
+//    never from heavy shadows or saturated fills.
+//  - One luminous accent (user DIY) drives primary/secondary/tertiary via
+//    HSL derivation with saturation/lightness clamping, so ANY accent the
+//    user picks stays legible and harmonious in both themes.
+//  - Type does the hierarchy work: tight display sizes, semibold titles,
+//    tabular numerals for stats. Generous radius (20dp cards), hairlines.
+// ===========================================================================
+
+private val InkDark = darkColorScheme(
+    primary = Color(0xFF5EA8FF),
+    onPrimary = Color(0xFF04101F),
+    primaryContainer = Color(0xFF16324F),
+    onPrimaryContainer = Color(0xFFD6E9FF),
+    secondary = Color(0xFF9DB4D0),
+    onSecondary = Color(0xFF0B1420),
+    secondaryContainer = Color(0xFF1E2A3A),
+    onSecondaryContainer = Color(0xFFD9E4F2),
+    tertiary = Color(0xFF6FD3B5),
+    onTertiary = Color(0xFF05241A),
+    tertiaryContainer = Color(0xFF14382C),
+    onTertiaryContainer = Color(0xFFCFF2E4),
+    background = Color(0xFF0A0C11),
+    onBackground = Color(0xFFF2F4F8),
+    surface = Color(0xFF11141B),
+    onSurface = Color(0xFFF2F4F8),
+    surfaceVariant = Color(0xFF1C212C),
+    onSurfaceVariant = Color(0xFF9AA3B5),
+    surfaceDim = Color(0xFF07090D),
+    surfaceBright = Color(0xFF2A3142),
+    surfaceContainerLowest = Color(0xFF06080B),
+    surfaceContainerLow = Color(0xFF0E1118),
+    surfaceContainer = Color(0xFF151922),
+    surfaceContainerHigh = Color(0xFF1D232F),
+    surfaceContainerHighest = Color(0xFF262E3D),
+    inverseSurface = Color(0xFFE9EDF4),
+    inverseOnSurface = Color(0xFF141922),
+    inversePrimary = Color(0xFF0B5FA5),
+    outline = Color(0xFF39435A),
+    outlineVariant = Color(0xFF232A38),
+    error = Color(0xFFFF6B6B),
+    onError = Color(0xFF2A0505),
+    errorContainer = Color(0xFF4A1618),
+    onErrorContainer = Color(0xFFFFD9D9),
+    scrim = Color(0xFF000000),
+)
+
+private val PorcelainLight = lightColorScheme(
+    primary = Color(0xFF0B6BCB),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFEFFDDE),
-    onPrimaryContainer = Color(0xFF1A2E12),
-    secondary = Color(0xFF5B7C99),
+    primaryContainer = Color(0xFFDCEBFB),
+    onPrimaryContainer = Color(0xFF0A2E52),
+    secondary = Color(0xFF4E6379),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE8EEF3),
-    onSecondaryContainer = Color(0xFF24313D),
-    tertiary = Color(0xFF3FA46A),
+    secondaryContainer = Color(0xFFE3EAF2),
+    onSecondaryContainer = Color(0xFF1E2E3E),
+    tertiary = Color(0xFF0E7A5F),
     onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFDFF3E4),
-    onTertiaryContainer = Color(0xFF12351F),
-    // v0.7.0 light warmth: warm paper backdrop, white cards float above it.
-    background = Color(0xFFFAF5EC),
-    onBackground = Color(0xFF1B1A17),
+    tertiaryContainer = Color(0xFFD2F0E4),
+    onTertiaryContainer = Color(0xFF07392A),
+    background = Color(0xFFF5F6F8),
+    onBackground = Color(0xFF14181F),
     surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF1B1A17),
-    surfaceVariant = Color(0xFFF1EADF),
-    onSurfaceVariant = Color(0xFF6E6A5E),
-    surfaceDim = Color(0xFFEDE4D3),
+    onSurface = Color(0xFF14181F),
+    surfaceVariant = Color(0xFFEBEEF3),
+    onSurfaceVariant = Color(0xFF5B6577),
+    surfaceDim = Color(0xFFDFE3EA),
     surfaceBright = Color(0xFFFFFFFF),
     surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFFCF8F1),
-    surfaceContainer = Color(0xFFF6EFE2),
-    surfaceContainerHigh = Color(0xFFF0E7D5),
-    surfaceContainerHighest = Color(0xFFE9DEC9),
-    inverseSurface = Color(0xFF2B2A26),
-    inverseOnSurface = Color(0xFFFAF5EC),
-    inversePrimary = Color(0xFF8FD3F7),
-    outline = Color(0xFFC9BFA9),
-    outlineVariant = Color(0xFFE6DCC8),
-    error = Color(0xFFDF3F40),
+    surfaceContainerLow = Color(0xFFFAFBFC),
+    surfaceContainer = Color(0xFFF0F2F6),
+    surfaceContainerHigh = Color(0xFFE7EBF1),
+    surfaceContainerHighest = Color(0xFFDDE3EC),
+    inverseSurface = Color(0xFF1B212C),
+    inverseOnSurface = Color(0xFFF2F4F8),
+    inversePrimary = Color(0xFF8FC2F5),
+    outline = Color(0xFFB9C2D1),
+    outlineVariant = Color(0xFFE1E6EE),
+    error = Color(0xFFC62F3B),
+    onError = Color.White,
+    errorContainer = Color(0xFFF9DEDF),
+    onErrorContainer = Color(0xFF5A1016),
+    scrim = Color(0xFF000000),
 )
 
-private val TelegramDark = darkColorScheme(
-    primary = Color(0xFF2AABEE),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFF2B5278),
-    onPrimaryContainer = Color(0xFFFFFFFF),
-    secondary = Color(0xFF7F91A4),
-    onSecondary = Color(0xFF0E1621),
-    secondaryContainer = Color(0xFF242F3D),
-    onSecondaryContainer = Color(0xFFD7E1EA),
-    tertiary = Color(0xFF5DC08A),
-    onTertiary = Color(0xFF0B2417),
-    tertiaryContainer = Color(0xFF1E4630),
-    onTertiaryContainer = Color(0xFFCDEED9),
-    // v0.7.0 dark depth: background stays #0E1621 (matches the cold-start
-    // window background in themes.xml); surfaces step up tonally instead
-    // of one flat black/blue plane.
-    background = Color(0xFF0E1621),
-    onBackground = Color(0xFFFFFFFF),
-    surface = Color(0xFF16202B),
-    onSurface = Color(0xFFFFFFFF),
-    surfaceVariant = Color(0xFF243447),
-    onSurfaceVariant = Color(0xFF8FA3B8),
-    surfaceDim = Color(0xFF0B121B),
-    surfaceBright = Color(0xFF2A3B4D),
-    surfaceContainerLowest = Color(0xFF0A1119),
-    surfaceContainerLow = Color(0xFF121C27),
-    surfaceContainer = Color(0xFF1A2634),
-    surfaceContainerHigh = Color(0xFF223140),
-    surfaceContainerHighest = Color(0xFF2A3B4D),
-    inverseSurface = Color(0xFFE8EEF3),
-    inverseOnSurface = Color(0xFF16202B),
-    inversePrimary = Color(0xFF0B6FA4),
-    outline = Color(0xFF3A4A5C),
-    outlineVariant = Color(0xFF2B3A4A),
-    error = Color(0xFFFF595A),
+// Classic preset: the v0.2 teal identity, re-toned onto the same ink /
+// porcelain surface system so it no longer looks like a different app.
+private val ClassicDark = InkDark.copy(
+    primary = Color(0xFF6FD3C0),
+    onPrimary = Color(0xFF04241E),
+    primaryContainer = Color(0xFF123A34),
+    onPrimaryContainer = Color(0xFFCFF2E9),
+    secondary = Color(0xFFF2C063),
+    onSecondary = Color(0xFF2A1A02),
+    secondaryContainer = Color(0xFF453208),
+    onSecondaryContainer = Color(0xFFF7E3BC),
+    tertiary = Color(0xFFC9A7E8),
+    onTertiary = Color(0xFF2A173E),
+    tertiaryContainer = Color(0xFF37244E),
+    onTertiaryContainer = Color(0xFFEBDFF7),
+    surfaceTint = Color(0xFF6FD3C0),
 )
 
-// ---- Classic PLENARA palette (v0.2/v0.3 look, kept as a preset) ----
-private val PlenaraLight = lightColorScheme(
+private val ClassicLight = PorcelainLight.copy(
     primary = Color(0xFF0E5A63),
     onPrimary = Color.White,
     primaryContainer = Color(0xFFCDE8EA),
     onPrimaryContainer = Color(0xFF06333A),
-    secondary = Color(0xFF9A6A12),
+    secondary = Color(0xFF8A5E0E),
+    onSecondary = Color.White,
     secondaryContainer = Color(0xFFF6E3B8),
     onSecondaryContainer = Color(0xFF3D2A02),
-    tertiary = Color(0xFF7A4E8C),
+    tertiary = Color(0xFF6E4390),
     onTertiary = Color.White,
     tertiaryContainer = Color(0xFFEBDFF2),
     onTertiaryContainer = Color(0xFF2E1738),
-    background = Color(0xFFF7F1E3),
-    surface = Color(0xFFFFFCF4),
-    surfaceVariant = Color(0xFFE9E1CC),
-    onSurfaceVariant = Color(0xFF4A4638),
-    surfaceDim = Color(0xFFE7DCC2),
-    surfaceBright = Color(0xFFFFFCF4),
-    surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFFBF6E9),
-    surfaceContainer = Color(0xFFF3EBD6),
-    surfaceContainerHigh = Color(0xFFECE0C4),
-    surfaceContainerHighest = Color(0xFFE2D3B0),
-    outline = Color(0xFFB7AB8C),
-    outlineVariant = Color(0xFFDDD2B4),
-)
-
-private val PlenaraDark = darkColorScheme(
-    primary = Color(0xFF7FD1C0),
-    onPrimary = Color(0xFF06333A),
-    primaryContainer = Color(0xFF0E4A52),
-    onPrimaryContainer = Color(0xFFCDE8EA),
-    secondary = Color(0xFFF2B33D),
-    secondaryContainer = Color(0xFF5A4208),
-    onSecondaryContainer = Color(0xFFF6E3B8),
-    tertiary = Color(0xFFC9A7E0),
-    onTertiary = Color(0xFF2E1738),
-    tertiaryContainer = Color(0xFF452A5C),
-    onTertiaryContainer = Color(0xFFEBDFF2),
-    background = Color(0xFF0C171A),
-    surface = Color(0xFF142327),
-    surfaceVariant = Color(0xFF22363A),
-    onSurfaceVariant = Color(0xFFC4D2CE),
-    surfaceDim = Color(0xFF081214),
-    surfaceBright = Color(0xFF2A444A),
-    surfaceContainerLowest = Color(0xFF070F11),
-    surfaceContainerLow = Color(0xFF101E21),
-    surfaceContainer = Color(0xFF182B2F),
-    surfaceContainerHigh = Color(0xFF20383D),
-    surfaceContainerHighest = Color(0xFF2A444A),
-    outline = Color(0xFF3E5A60),
-    outlineVariant = Color(0xFF2A3F44),
+    surfaceTint = Color(0xFF0E5A63),
 )
 
 private val PlenaraShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(18.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(28.dp),
+    extraSmall = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(20.dp),
+    large = RoundedCornerShape(26.dp),
+    extraLarge = RoundedCornerShape(32.dp),
 )
 
+/**
+ * Type scale: hierarchy from weight/size/tracking on the system font.
+ * Label styles carry tabular numerals so stats, timers and token counts
+ * align instead of jittering while streaming.
+ */
+private val PlenaraTypography = Typography(
+    displayLarge = TextStyle(
+        fontWeight = FontWeight.Bold, fontSize = 36.sp,
+        lineHeight = 42.sp, letterSpacing = (-0.8).sp,
+    ),
+    displayMedium = TextStyle(
+        fontWeight = FontWeight.Bold, fontSize = 30.sp,
+        lineHeight = 36.sp, letterSpacing = (-0.6).sp,
+    ),
+    displaySmall = TextStyle(
+        fontWeight = FontWeight.Bold, fontSize = 26.sp,
+        lineHeight = 32.sp, letterSpacing = (-0.4).sp,
+    ),
+    headlineLarge = TextStyle(
+        fontWeight = FontWeight.Bold, fontSize = 26.sp,
+        lineHeight = 32.sp, letterSpacing = (-0.4).sp,
+    ),
+    headlineMedium = TextStyle(
+        fontWeight = FontWeight.Bold, fontSize = 23.sp,
+        lineHeight = 29.sp, letterSpacing = (-0.3).sp,
+    ),
+    headlineSmall = TextStyle(
+        fontWeight = FontWeight.SemiBold, fontSize = 20.sp,
+        lineHeight = 26.sp, letterSpacing = (-0.2).sp,
+    ),
+    titleLarge = TextStyle(
+        fontWeight = FontWeight.SemiBold, fontSize = 19.sp,
+        lineHeight = 25.sp, letterSpacing = (-0.2).sp,
+    ),
+    titleMedium = TextStyle(
+        fontWeight = FontWeight.SemiBold, fontSize = 16.sp,
+        lineHeight = 22.sp, letterSpacing = (-0.1).sp,
+    ),
+    titleSmall = TextStyle(
+        fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+        lineHeight = 19.sp,
+    ),
+    bodyLarge = TextStyle(
+        fontWeight = FontWeight.Normal, fontSize = 16.sp, lineHeight = 25.sp,
+    ),
+    bodyMedium = TextStyle(
+        fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 21.sp,
+    ),
+    bodySmall = TextStyle(
+        fontWeight = FontWeight.Normal, fontSize = 12.5.sp, lineHeight = 17.sp,
+    ),
+    labelLarge = TextStyle(
+        fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+        lineHeight = 18.sp, fontFeatureSettings = "tnum",
+    ),
+    labelMedium = TextStyle(
+        fontWeight = FontWeight.SemiBold, fontSize = 12.sp,
+        lineHeight = 16.sp, letterSpacing = 0.3.sp,
+        fontFeatureSettings = "tnum",
+    ),
+    labelSmall = TextStyle(
+        fontWeight = FontWeight.Medium, fontSize = 11.sp,
+        lineHeight = 14.sp, letterSpacing = 0.4.sp,
+        fontFeatureSettings = "tnum",
+    ),
+)
+
+// ---------------------------------------------------------------------------
+// Color math (manual; Color.VectorConverter is unavailable in this BOM).
+// ---------------------------------------------------------------------------
+
 /** Mixes [color] toward [other]; [fraction] 0 keeps [color], 1 yields [other]. */
-private fun blend(color: Color, other: Color, fraction: Float): Color {
+internal fun blendColor(color: Color, other: Color, fraction: Float): Color {
     val f = fraction.coerceIn(0f, 1f)
     return Color(
         red = color.red + (other.red - color.red) * f,
@@ -170,45 +242,96 @@ private fun blend(color: Color, other: Color, fraction: Float): Color {
     )
 }
 
-/** Derives the primary family from the user's accent color. */
+private data class Hsl(val h: Float, val s: Float, val l: Float)
+
+private fun Color.toHsl(): Hsl {
+    val maxC = max(red, max(green, blue))
+    val minC = min(red, min(green, blue))
+    val lightness = (maxC + minC) / 2f
+    val delta = maxC - minC
+    if (delta < 0.0001f) return Hsl(0f, 0f, lightness)
+    val saturation = if (lightness > 0.5f) {
+        delta / (2f - maxC - minC)
+    } else {
+        delta / (maxC + minC)
+    }
+    var hue = when (maxC) {
+        red -> 60f * (((green - blue) / delta) % 6f)
+        green -> 60f * ((blue - red) / delta + 2f)
+        else -> 60f * ((red - green) / delta + 4f)
+    }
+    if (hue < 0f) hue += 360f
+    return Hsl(hue, saturation.coerceIn(0f, 1f), lightness)
+}
+
+private fun hslToColor(hsl: Hsl, alpha: Float = 1f): Color {
+    val hue = ((hsl.h % 360f) + 360f) % 360f
+    val s = hsl.s.coerceIn(0f, 1f)
+    val l = hsl.l.coerceIn(0f, 1f)
+    val chroma = (1f - abs(2f * l - 1f)) * s
+    val x = chroma * (1f - abs((hue / 60f) % 2f - 1f))
+    val m = l - chroma / 2f
+    val (r, g, b) = when {
+        hue < 60f -> Triple(chroma, x, 0f)
+        hue < 120f -> Triple(x, chroma, 0f)
+        hue < 180f -> Triple(0f, chroma, x)
+        hue < 240f -> Triple(0f, x, chroma)
+        hue < 300f -> Triple(x, 0f, chroma)
+        else -> Triple(chroma, 0f, x)
+    }
+    return Color(
+        red = (r + m).coerceIn(0f, 1f),
+        green = (g + m).coerceIn(0f, 1f),
+        blue = (b + m).coerceIn(0f, 1f),
+        alpha = alpha,
+    )
+}
+
+/** Rotates this color's hue by [degrees] (HSL space, alpha preserved). */
+fun Color.shiftHue(degrees: Float): Color {
+    val hsl = toHsl()
+    if (hsl.s < 0.001f) return this
+    return hslToColor(hsl.copy(h = hsl.h + degrees), alpha)
+}
+
+/**
+ * Tames a raw user accent into a usable primary: saturation is pulled into
+ * a vivid-but-not-neon band and lightness is clamped per theme, so a pale
+ * yellow or near-black pick still reads as a deliberate accent.
+ */
+internal fun Color.tamedAccent(dark: Boolean): Color {
+    val hsl = toHsl()
+    val s = when {
+        hsl.s < 0.08f -> 0.10f // greys stay near-neutral on purpose
+        else -> hsl.s.coerceIn(0.42f, 0.88f)
+    }
+    val l = if (dark) hsl.l.coerceIn(0.60f, 0.76f) else hsl.l.coerceIn(0.34f, 0.48f)
+    return hslToColor(Hsl(hsl.h, s, l))
+}
+
+private fun onColorOf(color: Color): Color =
+    if (color.luminance() > 0.42f) Color(0xFF0B0E14) else Color.White
+
+/** Derives the full accent family from the user's accent color. */
 private fun ColorScheme.withAccent(accent: Color, dark: Boolean): ColorScheme {
-    val primary = if (dark) blend(accent, Color.White, 0.18f) else accent
-    val onPrimary = if (primary.luminance() > 0.55f) Color.Black else Color.White
-    val primaryContainer = if (dark) {
-        blend(accent, background, 0.55f)
-    } else {
-        blend(accent, Color(0xFFEFFDDE), 0.72f)
-    }
-    val onPrimaryContainer = if (dark) {
-        blend(accent, Color.White, 0.82f)
-    } else {
-        blend(accent, Color.Black, 0.62f)
-    }
-    // Secondary / tertiary accents rotate around the accent hue, so any
-    // DIY accent produces a coherent gradient trio (see accentGradient).
-    val secondary = accent.shiftHue(42f).let {
-        if (dark) blend(it, Color.White, 0.12f) else it
-    }
-    val tertiary = accent.shiftHue(-38f).let {
-        if (dark) blend(it, Color.White, 0.12f) else it
-    }
+    val primary = accent.tamedAccent(dark)
+    val secondary = accent.shiftHue(38f).tamedAccent(dark)
+    val tertiary = accent.shiftHue(-34f).tamedAccent(dark)
     fun containerOf(color: Color): Color = if (dark) {
-        blend(color, background, 0.58f)
+        blendColor(color, background, 0.72f)
     } else {
-        blend(color, Color(0xFFFAF5EC), 0.78f)
+        blendColor(color, Color.White, 0.86f)
     }
     fun onContainerOf(color: Color): Color = if (dark) {
-        blend(color, Color.White, 0.82f)
+        blendColor(color, Color.White, 0.78f)
     } else {
-        blend(color, Color.Black, 0.62f)
+        blendColor(color, Color.Black, 0.58f)
     }
-    fun onColorOf(color: Color): Color =
-        if (color.luminance() > 0.55f) Color.Black else Color.White
     return copy(
         primary = primary,
-        onPrimary = onPrimary,
-        primaryContainer = primaryContainer,
-        onPrimaryContainer = onPrimaryContainer,
+        onPrimary = onColorOf(primary),
+        primaryContainer = containerOf(primary),
+        onPrimaryContainer = onContainerOf(primary),
         secondary = secondary,
         onSecondary = onColorOf(secondary),
         secondaryContainer = containerOf(secondary),
@@ -221,56 +344,8 @@ private fun ColorScheme.withAccent(accent: Color, dark: Boolean): ColorScheme {
     )
 }
 
-/**
- * Rotates this color's hue by [degrees] (HSL space, alpha preserved).
- * Used to derive harmonious secondary/tertiary accents from the user's
- * DIY accent color.
- */
-fun Color.shiftHue(degrees: Float): Color {
-    val r = red
-    val g = green
-    val b = blue
-    val maxC = max(r, max(g, b))
-    val minC = min(r, min(g, b))
-    val lightness = (maxC + minC) / 2f
-    val delta = maxC - minC
-    if (delta < 0.0001f) return this
-    val saturation = if (lightness > 0.5f) {
-        delta / (2f - maxC - minC)
-    } else {
-        delta / (maxC + minC)
-    }
-    var hue = when (maxC) {
-        r -> 60f * (((g - b) / delta) % 6f)
-        g -> 60f * ((b - r) / delta + 2f)
-        else -> 60f * ((r - g) / delta + 4f)
-    }
-    if (hue < 0f) hue += 360f
-    hue = ((hue + degrees) % 360f + 360f) % 360f
-    val chroma = (1f - abs(2f * lightness - 1f)) * saturation
-    val x = chroma * (1f - abs((hue / 60f) % 2f - 1f))
-    val m = lightness - chroma / 2f
-    val (rr, gg, bb) = when {
-        hue < 60f -> Triple(chroma, x, 0f)
-        hue < 120f -> Triple(x, chroma, 0f)
-        hue < 180f -> Triple(0f, chroma, x)
-        hue < 240f -> Triple(0f, x, chroma)
-        hue < 300f -> Triple(x, 0f, chroma)
-        else -> Triple(chroma, 0f, x)
-    }
-    return Color(
-        red = (rr + m).coerceIn(0f, 1f),
-        green = (gg + m).coerceIn(0f, 1f),
-        blue = (bb + m).coerceIn(0f, 1f),
-        alpha = alpha,
-    )
-}
-
 // ---------------------------------------------------------------------------
-// v0.7.0 reusable gradient / section-accent helpers for screens.
-// Brushes are cheap value objects; the remember* variants cache them keyed
-// by the scheme colors so recompositions reuse one instance. No blur, no
-// per-frame allocation beyond the cached brush.
+// Gradient / section-accent helpers (API kept from v0.7.0).
 // ---------------------------------------------------------------------------
 
 /** Accent trio (primary -> tertiary -> secondary) for gradient fills. */
@@ -294,9 +369,8 @@ fun rememberAccentGradient(): Brush {
 }
 
 /**
- * Vertical tonal-depth brush: background at the top easing into the low
- * container tone. Gives dark screens layered depth (and light screens a
- * warm falloff) without any blur or image asset.
+ * Vertical tonal-depth brush: background easing through the low container
+ * tone and back. Layered depth without blur or image assets.
  */
 fun ColorScheme.surfaceGradient(): Brush = Brush.verticalGradient(
     colors = listOf(background, surfaceContainerLow, background),
@@ -313,19 +387,13 @@ fun rememberSurfaceGradient(): Brush {
 
 /**
  * [count] harmonious section accent colors derived from [base] by even hue
- * rotation, lightened on dark backgrounds / deepened on light ones so
- * chips, icons and progress rings stay legible in both themes.
+ * rotation, tamed per theme so chips and rings stay legible.
  */
 fun sectionAccentColors(base: Color, dark: Boolean, count: Int = 6): List<Color> {
     if (count <= 0) return emptyList()
     val step = 360f / count
     return List(count) { index ->
-        val rotated = base.shiftHue(step * index)
-        if (dark) {
-            blend(rotated, Color.White, 0.16f)
-        } else {
-            blend(rotated, Color.Black, 0.08f)
-        }
+        base.shiftHue(step * index).tamedAccent(dark)
     }
 }
 
@@ -339,6 +407,11 @@ fun rememberSectionAccents(count: Int = 6): List<Color> {
     }
 }
 
+/** True when the current scheme is a dark one (for tonal decisions). */
+@Composable
+fun rememberIsDarkScheme(): Boolean =
+    MaterialTheme.colorScheme.background.luminance() < 0.5f
+
 @Composable
 fun PlenaraTheme(prefs: AppPreferences, content: @Composable () -> Unit) {
     val dark = when (prefs.themeMode) {
@@ -347,11 +420,7 @@ fun PlenaraTheme(prefs: AppPreferences, content: @Composable () -> Unit) {
         else -> isSystemInDarkTheme()
     }
     val context = LocalContext.current
-    // v0.7.0 PERF: memoize the derived ColorScheme so recompositions keep a
-    // stable instance (MaterialTheme consumers can skip) instead of
-    // re-blending accent colors on every frame. All surfaces in the
-    // palettes above are fully opaque, so no alpha compositing cost.
-    // NOTE: the chat doodle backdrop lives in ui/Adaptive.kt (not Theme.kt).
+    // Memoized so recompositions keep a stable ColorScheme instance.
     val colors = remember(
         dark,
         prefs.useDynamicColor,
@@ -360,7 +429,12 @@ fun PlenaraTheme(prefs: AppPreferences, content: @Composable () -> Unit) {
     ) {
         computeColors(prefs, dark, context)
     }
-    MaterialTheme(colorScheme = colors, shapes = PlenaraShapes, content = content)
+    MaterialTheme(
+        colorScheme = colors,
+        shapes = PlenaraShapes,
+        typography = PlenaraTypography,
+        content = content,
+    )
 }
 
 private fun computeColors(
@@ -369,21 +443,25 @@ private fun computeColors(
     context: android.content.Context,
 ): ColorScheme =
     if (prefs.useDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        // Dynamic color keeps the wallpaper hue but sits on our ink /
+        // porcelain surfaces, so the app identity survives the wallpaper.
+        val dynamic =
+            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        val base = if (dark) InkDark else PorcelainLight
+        base.withAccent(dynamic.primary, dark)
     } else {
         val rawAccent = Color(prefs.accentColor)
         val accent = if (rawAccent.alpha == 0f) rawAccent.copy(alpha = 1f) else rawAccent
         val base = when (prefs.stylePreset) {
-            "classic" -> if (dark) PlenaraDark else PlenaraLight
-            // "telegram" and "custom" share the flat blue-grey surfaces;
-            // custom simply leans harder on the user's accent below.
-            else -> if (dark) TelegramDark else TelegramLight
+            "classic" -> if (dark) ClassicDark else ClassicLight
+            // "telegram" is the historical name of the default preset; in
+            // v0.9.0 it renders the Ink & Aurora design. "custom" leans on
+            // the user's accent through the same derivation.
+            else -> if (dark) InkDark else PorcelainLight
         }
-        // The preset's own primary stands unless the user picked another accent.
-        val presetPrimary = base.primary
         val accentIsPreset = accent == Color(0xFF2AABEE) || accent == Color(0xFF0E5A63)
         if (accentIsPreset && prefs.stylePreset != "custom") {
-            base.copy(surfaceTint = presetPrimary)
+            base.copy(surfaceTint = base.primary)
         } else {
             base.withAccent(accent, dark)
         }

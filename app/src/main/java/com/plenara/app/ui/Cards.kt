@@ -45,8 +45,8 @@ import com.plenara.app.agent.PlanData
 import com.plenara.app.agent.QuizData
 import com.plenara.app.data.QuizAttemptEntity
 
-private val CorrectGreen = Color(0xFF2E7D32)
-private val WrongRed = Color(0xFFC62828)
+private val CorrectGreen = Color(0xFF2FA37C)
+private val WrongRed = Color(0xFFE05252)
 
 /** Small gradient glyph chip used as a card header icon. */
 @Composable

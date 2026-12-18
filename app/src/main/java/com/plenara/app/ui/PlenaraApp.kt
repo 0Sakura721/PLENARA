@@ -267,7 +267,7 @@ private fun PlenaraAppContent(viewModel: PlenaraViewModel) {
                 WindowWidthClass.Medium -> {
                     // Foldable / small tablet / landscape phone: icon rail.
                     NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surface,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         modifier = Modifier.fillMaxHeight(),
                         header = {
                             ChatAvatar(
@@ -360,7 +360,10 @@ private fun PlenaraAppContent(viewModel: PlenaraViewModel) {
                                         viewModel = viewModel,
                                         onOpenSession = { goTo(Tab.SESSION) },
                                     )
-                                    Tab.SETTINGS -> SettingsScreen(viewModel = viewModel)
+                                    Tab.SETTINGS -> SettingsScreen(
+                                        viewModel = viewModel,
+                                        onOpenSources = { openSources() },
+                                    )
                                 }
                             }
                         }
@@ -376,22 +379,11 @@ private fun PlenaraAppContent(viewModel: PlenaraViewModel) {
                             animateEnter = hasNavigated,
                         ) {
                             Column(modifier = Modifier.fillMaxSize()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    TextButton(onClick = { closeSources() }) {
-                                        Text("返回")
-                                    }
-                                    Text(
-                                        "资料库",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(start = 4.dp),
-                                    )
-                                }
+                                PTopBar(
+                                    title = "资料库",
+                                    subtitle = "导入的资料，学习时可引用原文",
+                                    onBack = { closeSources() },
+                                )
                                 SourcesScreen(
                                     viewModel = viewModel,
                                     modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -534,7 +526,7 @@ private fun VerticalHairline() {
     Box(
         modifier = Modifier
             .fillMaxHeight()
-            .width(0.6.dp)
+            .width(0.7.dp)
             .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
     )
 }
@@ -589,7 +581,7 @@ private fun SidePanel(
         modifier = Modifier
             .width(272.dp)
             .fillMaxHeight()
-            .background(scheme.surface)
+            .background(scheme.surfaceContainerLow)
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 14.dp, vertical = 14.dp),
@@ -833,19 +825,19 @@ private fun FloatingBottomBar(
             .navigationBarsPadding()
             .padding(horizontal = 16.dp)
             .padding(bottom = 10.dp)
-            .shadow(elevation = 7.dp, shape = shape, clip = false)
+            .shadow(elevation = 10.dp, shape = shape, clip = false)
             .clip(shape)
             .background(
                 Brush.verticalGradient(
                     listOf(
-                        scheme.surface.copy(alpha = 0.98f),
-                        scheme.surfaceVariant.copy(alpha = 0.92f),
+                        scheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                        scheme.surfaceContainer.copy(alpha = 0.84f),
                     ),
                 ),
             )
             .border(
-                width = 0.6.dp,
-                color = scheme.outlineVariant.copy(alpha = 0.55f),
+                width = 0.7.dp,
+                color = scheme.outlineVariant.copy(alpha = 0.85f),
                 shape = shape,
             )
             .padding(horizontal = 6.dp, vertical = 6.dp),

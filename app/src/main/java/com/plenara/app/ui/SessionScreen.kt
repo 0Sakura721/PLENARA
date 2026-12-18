@@ -2218,9 +2218,9 @@ private fun MessageRow(
                 "card" -> Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(cornerRadius.coerceIn(6f, 28f).dp))
-                    .background(MaterialTheme.colorScheme.surface)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
                     .border(
-                        width = 0.6.dp,
+                        width = 0.7.dp,
                         color = MaterialTheme.colorScheme.outlineVariant
                             .copy(alpha = 0.7f),
                         shape = RoundedCornerShape(
@@ -2247,7 +2247,7 @@ private fun MessageRow(
                                 Modifier.background(userBrush)
                             } else {
                                 Modifier.background(
-                                    MaterialTheme.colorScheme.surface,
+                                    MaterialTheme.colorScheme.surfaceContainerLow,
                                 )
                             },
                         )
@@ -2255,13 +2255,13 @@ private fun MessageRow(
                         base
                     } else {
                         base.border(
-                            width = 0.6.dp,
+                            width = 0.7.dp,
                             color = MaterialTheme.colorScheme.outlineVariant
-                                .copy(alpha = 0.7f),
+                                .copy(alpha = 0.75f),
                             shape = shape,
                         )
                     }
-                    bordered.padding(horizontal = 12.dp, vertical = 10.dp)
+                    bordered.padding(horizontal = 14.dp, vertical = 11.dp)
                 }
             }
             Column(modifier = bubbleModifier) {

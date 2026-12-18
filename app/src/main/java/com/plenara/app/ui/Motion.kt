@@ -270,9 +270,8 @@ fun rememberHeroBrush(): Brush {
     return remember(scheme) {
         Brush.linearGradient(
             listOf(
-                scheme.primaryContainer.copy(alpha = 0.85f),
-                scheme.secondaryContainer.copy(alpha = 0.55f),
-                scheme.surfaceVariant.copy(alpha = 0.65f),
+                blendColor(scheme.primary, scheme.surfaceContainerHigh, 0.78f),
+                blendColor(scheme.tertiary, scheme.background, 0.86f),
             ),
         )
     }
@@ -320,7 +319,7 @@ private data class ConfettiParticle(
 )
 
 private val ConfettiColors = listOf(
-    Color(0xFF2AABEE), Color(0xFFF2B705), Color(0xFF3FA46A),
+    Color(0xFF5EA8FF), Color(0xFFF5B84C), Color(0xFF2FA37C),
     Color(0xFFD94F70), Color(0xFF7C6BD9), Color(0xFFE07B39),
 )
 
