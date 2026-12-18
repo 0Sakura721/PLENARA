@@ -9,6 +9,7 @@ import com.plenara.app.agent.DeepSeek
 import com.plenara.app.agent.Fsrs
 import com.plenara.app.agent.Growth
 import com.plenara.app.agent.GrowthStats
+import com.plenara.app.agent.LearningTools
 import com.plenara.app.agent.MemoryParser
 import com.plenara.app.agent.QuizData
 import com.plenara.app.agent.SourceRetrieval
@@ -33,6 +34,11 @@ import com.plenara.app.data.TutorProfile
 import com.plenara.app.data.UsageRow
 import com.plenara.app.data.WrongAnswerEntity
 import com.plenara.app.data.appPreferencesFromJson
+import com.plenara.app.data.matchThinkingRule
+import com.plenara.app.data.modelList
+import com.plenara.app.data.normalizeBaseUrl
+import com.plenara.app.data.providerProfileFromConfigJson
+import com.plenara.app.data.toConfigJson
 import com.plenara.app.data.toJson
 import com.plenara.app.net.BalanceInfo
 import com.plenara.app.net.ChatClient
@@ -40,8 +46,12 @@ import com.plenara.app.net.ChatException
 import com.plenara.app.net.ChatTurn
 import com.plenara.app.net.CompletionResult
 import com.plenara.app.net.ModelParams
+import com.plenara.app.net.RequestOptions
+import com.plenara.app.net.ToolCallData
+import com.plenara.app.net.UsageInfo
 import com.plenara.app.net.SearchClient
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -56,6 +66,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.ceil
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -87,10 +98,15 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         } else {
             ProviderSettings(
                 baseUrl = profile.baseUrl,
-                model = profile.model,
-                apiKey = profile.encryptedKey
-                    .takeIf { it.isNotBlank() }
-                    ?.let { KeystoreCrypto.decrypt(it) } ?: "",
+                model = profile.modelList().firstOrNull() ?: profile.model,
+                apiKey = decryptKey(profile.encryptedKey).ifBlank {
+                    if (profile.advanced.keyPoolEnabled) {
+                        profile.keyPool.firstOrNull()
+                            ?.let { decryptKey(it.encryptedKey) } ?: ""
+                    } else {
+                        ""
+                    }
+                },
             )
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, ProviderSettings(apiKey = ""))
@@ -205,6 +221,44 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     private val _balanceState = MutableStateFlow<BalanceState?>(null)
     val balanceState: StateFlow<BalanceState?> = _balanceState.asStateFlow()
 
+    /** v0.6: requests waiting in the client queue (queueEnabled configs). */
+    val queueWaiting: StateFlow<Int> = chatClient.queueWaiting
+
+    /** v0.6: labels of tool calls made by the in-flight reply. */
+    private val _streamingToolNames = MutableStateFlow<List<String>>(emptyList())
+    val streamingToolNames: StateFlow<List<String>> =
+        _streamingToolNames.asStateFlow()
+
+    /** v0.6: a conversation summary is being generated. */
+    private val _summarizing = MutableStateFlow(false)
+    val summarizing: StateFlow<Boolean> = _summarizing.asStateFlow()
+
+    /**
+     * v0.6: config chosen for the next/current session;
+     * null = 跟随默认 (the active profile).
+     */
+    private val _selectedConfigId = MutableStateFlow<String?>(null)
+    val selectedConfigId: StateFlow<String?> = _selectedConfigId.asStateFlow()
+
+    fun setSelectedConfigId(id: String?) {
+        _selectedConfigId.value = id
+    }
+
+    /** Binds the current session (and future new ones) to a config. */
+    fun setSessionConfig(configId: String?) {
+        _selectedConfigId.value = configId
+        _currentSessionId.value?.let { id ->
+            viewModelScope.launch { dao.setSessionConfig(id, configId) }
+        }
+    }
+
+    /** Rotate-mode start offsets, advanced once per generation round. */
+    private var rotateCounter = 0
+    private var keyRotateCounter = 0
+
+    /** Configs whose provider rejected native tools this process run. */
+    private val toolFallbackConfigs = mutableSetOf<String>()
+
     private var generationJob: Job? = null
     @Volatile private var stopRequested = false
 
@@ -229,6 +283,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             _selectedRoundtable.value = session.roundtable
             _webSearchOn.value = session.webSearch
             _selectedSourceIds.value = parseIdSet(session.sourceIdsJson)
+            _selectedConfigId.value = session.configId
         }
     }
 
@@ -308,22 +363,41 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
 
     // ---------- Generation (solo + roundtable) ----------
 
-    fun send(text: String, imagePath: String? = null) {
+    fun send(
+        text: String,
+        imagePath: String? = null,
+        attachmentPath: String? = null,
+        attachmentKind: String? = null,
+    ) {
         val trimmed = text.trim()
-        if ((trimmed.isEmpty() && imagePath == null) || _isStreaming.value) return
+        if ((trimmed.isEmpty() && imagePath == null && attachmentPath == null) ||
+            _isStreaming.value
+        ) {
+            return
+        }
         generationJob = viewModelScope.launch {
             val currentPrefs = settingsStore.currentPrefs()
-            val active = settings.value
-            if (!active.isConfigured) {
-                _error.value = "还没有配置模型。去「我的」里添加服务商档案并填入 API Key。"
+            val existingSession = _currentSessionId.value
+                ?.let { dao.sessionById(it) }
+            // Bound config for an existing session; the selector choice
+            // (or the default) for a brand-new one.
+            val config = if (existingSession != null) {
+                resolveConfig(currentPrefs, existingSession)
+            } else {
+                _selectedConfigId.value?.let { id ->
+                    currentPrefs.profiles.firstOrNull { it.id == id }
+                } ?: currentPrefs.activeProfile()
+            }
+            if (!configIsConfigured(config) || config == null) {
+                _error.value = "还没有配置模型。去「我的」里添加模型配置并填入 API Key。"
                 return@launch
             }
             _error.value = null
             val now = System.currentTimeMillis()
-            val sessionId = _currentSessionId.value ?: dao.insertSession(
+            val sessionId = existingSession?.id ?: dao.insertSession(
                 SessionEntity(
                     title = trimmed.lineSequence().firstOrNull()?.take(24)
-                        ?.ifBlank { "图片学习" } ?: "图片学习",
+                        ?.ifBlank { "附件学习" } ?: "附件学习",
                     createdAt = now,
                     updatedAt = now,
                     mode = _selectedMode.value,
@@ -331,6 +405,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                     roundtable = _selectedRoundtable.value,
                     sourceIdsJson = JSONArray(_selectedSourceIds.value.sorted()).toString(),
                     webSearch = _webSearchOn.value,
+                    configId = _selectedConfigId.value,
                 ),
             ).also { _currentSessionId.value = it }
 
@@ -341,12 +416,14 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                     content = trimmed,
                     createdAt = now,
                     imagePath = imagePath,
+                    attachmentPath = attachmentPath,
+                    attachmentKind = attachmentKind,
                 ),
             )
             dao.touchSession(sessionId, now)
             awardXp(2)
 
-            runGeneration(sessionId, active, currentPrefs, trimmed, imagePath)
+            runGeneration(sessionId, config, currentPrefs, trimmed, imagePath)
         }
     }
 
@@ -371,9 +448,11 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         if (_isStreaming.value) return
         val sessionId = _currentSessionId.value ?: return
         generationJob = viewModelScope.launch {
-            val active = settings.value
-            if (!active.isConfigured) {
-                _error.value = "还没有配置模型。去「我的」里添加服务商档案并填入 API Key。"
+            val currentPrefs = settingsStore.currentPrefs()
+            val session = dao.sessionById(sessionId)
+            val config = resolveConfig(currentPrefs, session)
+            if (!configIsConfigured(config) || config == null) {
+                _error.value = "还没有配置模型。去「我的」里添加模型配置并填入 API Key。"
                 return@launch
             }
             _error.value = null
@@ -391,9 +470,8 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 dao.deleteMessagesFrom(sessionId, lastAssistant.id)
                 onlySpeakerId = lastAssistant.speakerId
             }
-            val currentPrefs = settingsStore.currentPrefs()
             runGeneration(
-                sessionId, active, currentPrefs,
+                sessionId, config, currentPrefs,
                 lastUser?.content.orEmpty(), lastUser?.imagePath,
                 onlySpeakerId = onlySpeakerId,
                 forcePro = forcePro,
@@ -406,17 +484,287 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             dao.deleteMessagesFrom(message.sessionId, message.id)
             _currentSessionId.value = message.sessionId
-            send(newText, message.imagePath)
+            send(
+                newText, message.imagePath,
+                message.attachmentPath, message.attachmentKind,
+            )
+        }
+    }
+
+    // ---------- Model-config resolution (v0.6) ----------
+
+    /**
+     * Effective config for a session: the session-bound config if it
+     * still exists, else the active (default) profile.
+     */
+    private fun resolveConfig(
+        currentPrefs: AppPreferences,
+        session: SessionEntity?,
+    ): ProviderProfile? {
+        val boundId = session?.configId?.takeIf { it.isNotBlank() }
+        return boundId?.let { id ->
+            currentPrefs.profiles.firstOrNull { it.id == id }
+        } ?: currentPrefs.activeProfile()
+    }
+
+    private fun decryptKey(encrypted: String): String =
+        encrypted.takeIf { it.isNotBlank() }
+            ?.let { KeystoreCrypto.decrypt(it) } ?: ""
+
+    /** True when the config has a usable key (main key or key pool). */
+    private fun configHasKey(config: ProviderProfile): Boolean =
+        config.encryptedKey.isNotBlank() ||
+            (config.advanced.keyPoolEnabled &&
+                config.keyPool.any { it.encryptedKey.isNotBlank() })
+
+    private fun configIsConfigured(config: ProviderProfile?): Boolean =
+        config != null && config.baseUrl.isNotBlank() &&
+            config.modelList().isNotEmpty() && configHasKey(config)
+
+    /** One usable API key; [entryId] is set for key-pool entries. */
+    private data class KeyChoice(val plain: String, val entryId: String?)
+
+    /**
+     * Keys to try for one generation round, in order. With the key pool
+     * enabled this is the pool (round-robin rotates the start each
+     * round; failover starts from the first); otherwise just the main
+     * key. Pool entries that fail to decrypt are skipped, and an empty
+     * pool falls back to the main key.
+     */
+    private fun keyChoices(config: ProviderProfile): List<KeyChoice> {
+        if (config.advanced.keyPoolEnabled && config.keyPool.isNotEmpty()) {
+            val pool = config.keyPool.mapNotNull { entry ->
+                decryptKey(entry.encryptedKey).takeIf { it.isNotBlank() }
+                    ?.let { KeyChoice(it, entry.id) }
+            }
+            if (pool.isNotEmpty()) {
+                return if (config.advanced.keyRotation == "roundRobin" &&
+                    pool.size > 1
+                ) {
+                    val start = (keyRotateCounter++ % pool.size + pool.size) %
+                        pool.size
+                    pool.drop(start) + pool.take(start)
+                } else {
+                    pool
+                }
+            }
+        }
+        val main = decryptKey(config.encryptedKey)
+        return if (main.isBlank()) emptyList() else listOf(KeyChoice(main, null))
+    }
+
+    /** Best-effort key-pool stats; never blocks the reply. */
+    private fun recordKeyStats(configId: String, entryId: String?, status: String) {
+        if (entryId == null) return
+        viewModelScope.launch {
+            runCatching {
+                settingsStore.updateProfile(configId) { profile ->
+                    profile.copy(
+                        keyPool = profile.keyPool.map { entry ->
+                            if (entry.id == entryId) {
+                                entry.copy(
+                                    requestCount = entry.requestCount + 1,
+                                    lastStatus = status,
+                                )
+                            } else {
+                                entry
+                            }
+                        },
+                    )
+                }
+            }
         }
     }
 
     /**
-     * One generation round: solo reply, or a roundtable sequence of tutor
-     * replies. Grounding (sources / web search) is resolved once per round.
+     * Models to try for one round, in order. DeepSeek smart routing
+     * (and Pro re-answers) collapse to a single Flash/Pro; rotate mode
+     * advances the start each round; fallback tries the list in order.
+     */
+    private fun orderedModels(
+        config: ProviderProfile,
+        currentPrefs: AppPreferences,
+        forcePro: Boolean,
+    ): List<String> {
+        if (DeepSeek.isDeepSeek(config.baseUrl) &&
+            (forcePro || currentPrefs.smartRouting)
+        ) {
+            val escalate = forcePro ||
+                _selectedMode.value in DeepSeek.ESCALATE_MODES
+            return listOf(
+                if (escalate) DeepSeek.MODEL_PRO else DeepSeek.MODEL_FLASH,
+            )
+        }
+        val models = config.modelList()
+            .ifEmpty { listOf(config.model.trim()).filter { it.isNotBlank() } }
+        if (config.multiModelMode == "rotate" && models.size > 1) {
+            val start = (rotateCounter++ % models.size + models.size) %
+                models.size
+            return models.drop(start) + models.take(start)
+        }
+        return models
+    }
+
+    /** First model for one-shot calls (search / summary), routing-aware. */
+    private fun primaryModel(
+        config: ProviderProfile,
+        currentPrefs: AppPreferences,
+        forcePro: Boolean,
+    ): String {
+        if (DeepSeek.isDeepSeek(config.baseUrl) &&
+            (forcePro || currentPrefs.smartRouting)
+        ) {
+            val escalate = forcePro ||
+                _selectedMode.value in DeepSeek.ESCALATE_MODES
+            return if (escalate) DeepSeek.MODEL_PRO else DeepSeek.MODEL_FLASH
+        }
+        return config.modelList().firstOrNull() ?: config.model.trim()
+    }
+
+    /** Native tool calling on, and not fallen back for this config. */
+    private fun effectiveToolMode(config: ProviderProfile): Boolean =
+        config.toolCallEnabled && !config.toolCallFallback &&
+            config.id !in toolFallbackConfigs
+
+    private fun requestOptions(config: ProviderProfile): RequestOptions =
+        RequestOptions(
+            headers = config.customHeaders
+                .filter { it.name.isNotBlank() }
+                .map { it.name.trim() to it.value },
+            extraBodyJson = config.advanced.extraBodyJson,
+            connectTimeoutSec = config.advanced.connectTimeoutSec,
+            readTimeoutSec = config.advanced.readTimeoutSec,
+            retryCount = config.advanced.retryCount,
+            queueEnabled = config.advanced.queueEnabled,
+            maxConcurrency = config.advanced.maxConcurrency,
+            minIntervalMs = config.advanced.minIntervalMs,
+        )
+
+    /** Thinking level for one round; Pro re-answers think at max. */
+    private fun routedThinkingLevel(
+        currentPrefs: AppPreferences,
+        forcePro: Boolean,
+    ): String = if (forcePro) {
+        DeepSeek.THINKING_MAX
+    } else if (currentPrefs.smartRouting &&
+        _selectedMode.value in DeepSeek.ESCALATE_MODES &&
+        DeepSeek.thinkingEnabled(currentPrefs.deepSeekThinking)
+    ) {
+        DeepSeek.THINKING_MAX
+    } else {
+        currentPrefs.deepSeekThinking
+    }
+
+    /**
+     * Request params from the config: enabled-flagged sampling values
+     * (disabled ones fall back to the global preferences, since the
+     * wire format cannot omit temperature/top_p individually),
+     * thinking-rule level, and native tools when [toolsJson] is set.
+     */
+    private fun buildParams(
+        config: ProviderProfile,
+        currentPrefs: AppPreferences,
+        model: String,
+        forcePro: Boolean,
+        toolsJson: String?,
+        thinkingOff: Boolean = false,
+        streaming: Boolean = currentPrefs.streaming,
+    ): ModelParams {
+        val isDeepSeek = DeepSeek.isDeepSeek(config.baseUrl)
+        val rule = matchThinkingRule(config.thinkingRules, model)
+        val rawLevel = when {
+            thinkingOff -> DeepSeek.THINKING_OFF
+            rule != null -> rule.level
+            isDeepSeek -> routedThinkingLevel(currentPrefs, forcePro)
+            currentPrefs.reasoningEnabled ->
+                if (currentPrefs.reasoningEffort == "medium") {
+                    "high"
+                } else {
+                    currentPrefs.reasoningEffort
+                }
+            else -> DeepSeek.THINKING_OFF
+        }
+        val level = when (rawLevel.trim().lowercase()) {
+            "none", "off", "" -> DeepSeek.THINKING_OFF
+            "medium" -> DeepSeek.THINKING_HIGH
+            "low" -> DeepSeek.THINKING_LOW
+            "max" -> DeepSeek.THINKING_MAX
+            else -> DeepSeek.THINKING_HIGH
+        }
+        val thinkingOn = DeepSeek.thinkingEnabled(level)
+        val params = config.params
+        var maxTokens = if (params.maxTokensEnabled) {
+            params.maxTokens
+        } else {
+            currentPrefs.maxTokens
+        }
+        if (maxTokens > 0 && thinkingOn) {
+            // Reasoning tokens count against the cap; floors keep the
+            // actual answer from being truncated. 0 stays unlimited.
+            if (isDeepSeek) {
+                maxTokens = DeepSeek.effectiveMaxTokens(maxTokens, level)
+            }
+            rule?.let { maxTokens = maxOf(maxTokens, it.maxTokensFloor) }
+        }
+        val deepSeekThinking = isDeepSeek && thinkingOn
+        return ModelParams(
+            temperature = if (params.temperatureEnabled) {
+                params.temperature.toDouble()
+            } else {
+                currentPrefs.temperature.toDouble()
+            },
+            topP = if (params.topPEnabled) {
+                params.topP.toDouble()
+            } else {
+                currentPrefs.topP.toDouble()
+            },
+            maxTokens = maxTokens,
+            streaming = streaming,
+            reasoningEffort = when {
+                !thinkingOn -> null
+                isDeepSeek -> level
+                level == DeepSeek.THINKING_MAX -> "high"
+                else -> level
+            },
+            thinkingEnabled = if (isDeepSeek) thinkingOn else null,
+            // Sampling params have no effect in DeepSeek thinking mode;
+            // with both disabled in the config they are omitted entirely.
+            sendSamplingParams = !deepSeekThinking &&
+                (params.temperatureEnabled || params.topPEnabled),
+            includeUsage = true,
+            presencePenalty = if (params.presencePenaltyEnabled &&
+                !deepSeekThinking
+            ) {
+                params.presencePenalty.toDouble()
+            } else {
+                null
+            },
+            frequencyPenalty = if (params.frequencyPenaltyEnabled &&
+                !deepSeekThinking
+            ) {
+                params.frequencyPenalty.toDouble()
+            } else {
+                null
+            },
+            seed = if (params.seedEnabled) params.seed else null,
+            stopSequences = if (params.stopEnabled) {
+                params.stopSequences
+            } else {
+                emptyList()
+            },
+            toolsJson = toolsJson,
+        )
+    }
+
+    /**
+     * One generation round: solo reply, or a roundtable sequence of
+     * tutor replies. Grounding (sources / web search) is resolved once
+     * per round; the bound model config drives params, context,
+     * summary, tools and capability gates.
      */
     private suspend fun runGeneration(
         sessionId: Long,
-        active: ProviderSettings,
+        config: ProviderProfile,
         currentPrefs: AppPreferences,
         userText: String,
         imagePath: String?,
@@ -428,23 +776,61 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         _streamingText.value = ""
         _streamingReasoning.value = ""
         _streamingSpeakerName.value = null
+        _streamingToolNames.value = emptyList()
         var currentSpeaker: TutorProfile? = null
         try {
-            val sourcesContext = buildSourcesContext(currentPrefs, userText)
-            val webContext = buildWebContext(sessionId, currentPrefs, userText)
-
-            if (!_selectedRoundtable.value) {
-                val history = dao.messagesOnce(sessionId)
-                val turns = buildSoloTurns(
-                    currentPrefs, history, sourcesContext, webContext,
-                    DeepSeek.isDeepSeek(active.baseUrl),
+            var session = dao.sessionById(sessionId)
+            if (session != null && config.summary.enabled) {
+                maybeSummarize(
+                    session, config, currentPrefs,
+                    force = false, fromScratch = false, notify = false,
                 )
-                val reply = streamOne(active, currentPrefs, turns, null, forcePro)
+                session = dao.sessionById(sessionId)
+            }
+            val roundtable = _selectedRoundtable.value
+            val deepSeekSearch = config.deepSeekSearchEnabled &&
+                DeepSeek.isDeepSeek(config.baseUrl)
+            if (deepSeekSearch && roundtable) {
+                insertSystemNotice(
+                    sessionId,
+                    "DeepSeek 网络搜索暂不支持圆桌模式，本轮按普通方式生成。",
+                )
+            }
+            val sourcesContext = if (config.context.sendSources) {
+                buildSourcesContext(currentPrefs, userText)
+            } else {
+                ""
+            }
+            if (deepSeekSearch && !roundtable) {
+                val handled = tryDeepSeekSearch(
+                    sessionId, session, config, currentPrefs,
+                    userText, sourcesContext, forcePro,
+                )
+                if (handled) return
+            }
+            val webContext = buildWebContext(sessionId, currentPrefs, userText)
+            var gated = false
+            if (!roundtable) {
+                val history = dao.messagesOnce(sessionId)
+                gateNotices(sessionId, config, history)
+                val reply = streamOne(
+                    config, currentPrefs,
+                    turnsFor = { toolMode ->
+                        buildSoloTurns(
+                            config, currentPrefs, session, history,
+                            sourcesContext, webContext, toolMode,
+                        )
+                    },
+                    forcePro = forcePro,
+                    sessionId = sessionId,
+                )
                 persistAssistantReply(sessionId, reply, currentPrefs, null)
             } else {
                 val roster = currentPrefs.tutors.filter { it.enabled }
                     .ifEmpty { currentPrefs.tutors.take(2) }
-                val sequence = speakerSequence(roster, userText, currentPrefs, onlySpeakerId)
+                val sequence = speakerSequence(
+                    roster, userText, currentPrefs, onlySpeakerId,
+                )
                 for (tutor in sequence) {
                     if (stopRequested) break
                     currentSpeaker = tutor
@@ -452,29 +838,49 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                     _streamingSpeakerColor.value = tutor.colorArgb
                     _streamingText.value = ""
                     val history = dao.messagesOnce(sessionId)
-                    val turns = buildTutorTurns(
-                        currentPrefs, history, tutor, roster,
-                        sourcesContext, webContext, imagePath,
-                        DeepSeek.isDeepSeek(active.baseUrl),
+                    if (!gated) {
+                        gateNotices(sessionId, config, history)
+                        gated = true
+                    }
+                    val reply = streamOne(
+                        config, currentPrefs,
+                        turnsFor = { toolMode ->
+                            buildTutorTurns(
+                                config, currentPrefs, session, history,
+                                tutor, roster, sourcesContext, webContext,
+                                imagePath, toolMode,
+                            )
+                        },
+                        forcePro = forcePro,
+                        sessionId = sessionId,
                     )
-                    val reply = streamOne(active, currentPrefs, turns, tutor, forcePro)
                     persistAssistantReply(sessionId, reply, currentPrefs, tutor)
                 }
             }
         } catch (e: CancellationException) {
             val partial = partialResult()
-            if (partial.text.isNotBlank() || partial.reasoning.isNotBlank()) {
+            if ((partial.text.isNotBlank() &&
+                    partial.text != SEARCH_PLACEHOLDER) ||
+                partial.reasoning.isNotBlank()
+            ) {
                 withContext(NonCancellable) {
-                    persistAssistantReply(sessionId, partial, currentPrefs, currentSpeaker)
+                    persistAssistantReply(
+                        sessionId, partial, currentPrefs, currentSpeaker,
+                    )
                 }
             }
             if (stopRequested) _notice.value = "已停止生成"
             throw e
         } catch (e: ChatException) {
             val partial = partialResult()
-            if (partial.text.isNotBlank() || partial.reasoning.isNotBlank()) {
+            if ((partial.text.isNotBlank() &&
+                    partial.text != SEARCH_PLACEHOLDER) ||
+                partial.reasoning.isNotBlank()
+            ) {
                 withContext(NonCancellable) {
-                    persistAssistantReply(sessionId, partial, currentPrefs, currentSpeaker)
+                    persistAssistantReply(
+                        sessionId, partial, currentPrefs, currentSpeaker,
+                    )
                 }
             }
             if (stopRequested) {
@@ -493,6 +899,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             _streamingSpeakerName.value = null
             _streamingSpeakerColor.value = 0
             _streamingModelName.value = null
+            _streamingToolNames.value = emptyList()
         }
     }
 
@@ -504,38 +911,48 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     )
 
     /**
-     * Effective provider settings for one round. DeepSeek smart routing:
-     * Flash for normal turns, Pro when [forcePro] or the learning mode is
-     * 深度讲解/刷题训练/考试冲刺. Non-DeepSeek profiles are untouched.
+     * Capability backstop notices for the last user message: image /
+     * audio / video the bound config cannot parse, or oversize media.
+     * The turn builders drop the payload; this explains why.
      */
-    private fun routedSettings(
-        active: ProviderSettings,
-        currentPrefs: AppPreferences,
-        forcePro: Boolean,
-    ): ProviderSettings {
-        if (!DeepSeek.isDeepSeek(active.baseUrl)) return active
-        val escalate = forcePro ||
-            (currentPrefs.smartRouting && _selectedMode.value in DeepSeek.ESCALATE_MODES)
-        return when {
-            escalate -> active.copy(model = DeepSeek.MODEL_PRO)
-            currentPrefs.smartRouting -> active.copy(model = DeepSeek.MODEL_FLASH)
-            else -> active
-        }
-    }
-
-    /** Thinking level for one round; Pro re-answers think at max. */
-    private fun routedThinkingLevel(
-        currentPrefs: AppPreferences,
-        forcePro: Boolean,
-    ): String = if (forcePro) {
-        DeepSeek.THINKING_MAX
-    } else if (currentPrefs.smartRouting &&
-        _selectedMode.value in DeepSeek.ESCALATE_MODES &&
-        DeepSeek.thinkingEnabled(currentPrefs.deepSeekThinking)
+    private suspend fun gateNotices(
+        sessionId: Long,
+        config: ProviderProfile,
+        history: List<MessageEntity>,
     ) {
-        DeepSeek.THINKING_MAX
-    } else {
-        currentPrefs.deepSeekThinking
+        val lastUser = history.lastOrNull { it.role == "user" } ?: return
+        if (!lastUser.imagePath.isNullOrBlank() && !config.visionEnabled) {
+            insertSystemNotice(
+                sessionId,
+                "当前配置未启用识图，本轮图片未发送给模型。" +
+                    "可在「我的 → 模型配置」中开启识图。",
+            )
+        }
+        val attPath = lastUser.attachmentPath
+        val attKind = lastUser.attachmentKind
+        if (attPath.isNullOrBlank() || attKind.isNullOrBlank()) return
+        val enabled = if (attKind == "audio") {
+            config.audioEnabled
+        } else {
+            config.videoEnabled
+        }
+        val label = if (attKind == "audio") "音频解析" else "视频解析"
+        val file = File(attPath)
+        when {
+            !enabled -> insertSystemNotice(
+                sessionId,
+                "当前配置未启用$label，本轮只把附件文件名发给模型。" +
+                    "可在「我的 → 模型配置」中开启。",
+            )
+            !file.exists() -> insertSystemNotice(
+                sessionId,
+                "附件文件找不到了，本轮只发送文件名说明。",
+            )
+            file.length() > MAX_MEDIA_BYTES -> insertSystemNotice(
+                sessionId,
+                "附件超过 10MB，无法发送给模型，本轮只发送文件名说明。",
+            )
+        }
     }
 
     /** Tutor speaking order; @名字 in the user text leads the round. */
@@ -616,7 +1033,8 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     /**
      * History messages sent as context. DeepSeek's ~1M-token context
      * gets a much higher floor so long sessions stay coherent; the
-     * settings UI explains this.
+     * settings UI explains this. Only applies when the config follows
+     * the global limit (maxMessages = 0).
      */
     private fun effectiveContextLimit(
         currentPrefs: AppPreferences,
@@ -626,54 +1044,188 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         return if (isDeepSeek) maxOf(configured, 120) else configured
     }
 
-    private fun buildSoloTurns(
+    /** Rough token estimate: ceil(chars * 0.6) + 4 per message. */
+    private fun estimateTokens(text: String): Int =
+        ceil(text.length * 0.6).toInt() + 4
+
+    /** Messages not yet folded into the session summary. */
+    private fun historyAfterSummary(
+        session: SessionEntity?,
+        history: List<MessageEntity>,
+    ): List<MessageEntity> =
+        if (!session?.summary.isNullOrBlank()) {
+            history.filter { it.id > session.summaryUpToMessageId }
+        } else {
+            history
+        }
+
+    /**
+     * Applies the config's context limits: message-count cap, then the
+     * token budget (drop oldest first, always keep the last message).
+     * Strategy "token" with a zero budget behaves like "recent";
+     * "summary" relies on the summary engine + injection.
+     */
+    private fun truncateHistory(
+        history: List<MessageEntity>,
+        config: ProviderProfile,
         currentPrefs: AppPreferences,
+    ): List<MessageEntity> {
+        val ctx = config.context
+        val limit = if (ctx.maxMessages > 0) {
+            ctx.maxMessages
+        } else {
+            effectiveContextLimit(
+                currentPrefs, DeepSeek.isDeepSeek(config.baseUrl),
+            )
+        }
+        var result = history.takeLast(limit.coerceAtLeast(1))
+        if (ctx.tokenBudget > 0) {
+            var total = result.sumOf { estimateTokens(it.content) }
+            while (result.size > 1 && total > ctx.tokenBudget) {
+                total -= estimateTokens(result.first().content)
+                result = result.drop(1)
+            }
+        }
+        return result
+    }
+
+    private fun attachmentNote(message: MessageEntity): String {
+        val kind = message.attachmentKind ?: return ""
+        val path = message.attachmentPath ?: return ""
+        val label = if (kind == "audio") "音频" else "视频"
+        return "[${label}附件：${File(path).name}]"
+    }
+
+    private fun buildSoloTurns(
+        config: ProviderProfile,
+        currentPrefs: AppPreferences,
+        session: SessionEntity?,
         history: List<MessageEntity>,
         sourcesContext: String,
         webContext: String,
-        isDeepSeek: Boolean,
+        toolCallMode: Boolean,
     ): List<ChatTurn> {
-        val conceptList = if (currentPrefs.memoryEnabled) concepts.value else emptyList()
-        val system = SystemPrompt.build(
-            prefs = currentPrefs,
-            modeId = _selectedMode.value,
-            depth = _selectedDepth.value,
-            concepts = conceptList,
-            sourcesContext = sourcesContext,
-            webContext = webContext,
-        )
+        val ctx = config.context
+        val turns = mutableListOf<ChatTurn>()
+        if (ctx.sendSystemPrompt) {
+            val conceptList = if (currentPrefs.memoryEnabled && ctx.sendMemory) {
+                concepts.value
+            } else {
+                emptyList()
+            }
+            turns += ChatTurn(
+                "system",
+                SystemPrompt.build(
+                    prefs = currentPrefs,
+                    modeId = _selectedMode.value,
+                    depth = _selectedDepth.value,
+                    concepts = conceptList,
+                    sourcesContext = if (ctx.sendSources) sourcesContext else "",
+                    webContext = webContext,
+                    toolCallMode = toolCallMode,
+                ),
+            )
+        }
+        session?.summary?.takeIf { it.isNotBlank() }?.let { summary ->
+            turns += ChatTurn("system", "## 此前对话总结\n$summary")
+        }
         // Reasoning is display-only: history sent to the API carries
         // content only (DeepSeek ignores reasoning_content in plain
         // chat; stripping keeps requests lean and cache-friendly).
-        val historyTurns = history
-            .takeLast(effectiveContextLimit(currentPrefs, isDeepSeek))
-            .map { msg -> ChatTurn(msg.role, msg.content, imageBase64(msg.imagePath)) }
-        return listOf(ChatTurn("system", system)) + historyTurns
+        // Audio/video payloads ride only on the last user message;
+        // older attachments degrade to a filename note.
+        val visible = truncateHistory(
+            historyAfterSummary(session, history), config, currentPrefs,
+        )
+        val lastUserId = visible.lastOrNull { it.role == "user" }?.id
+        for (msg in visible) {
+            var content = msg.content
+            var audioBase64: String? = null
+            var audioFormat = "mp3"
+            var videoBase64: String? = null
+            var videoMime = "video/mp4"
+            val attPath = msg.attachmentPath
+            val attKind = msg.attachmentKind
+            if (!attPath.isNullOrBlank() && !attKind.isNullOrBlank()) {
+                val enabled = if (attKind == "audio") {
+                    config.audioEnabled
+                } else {
+                    config.videoEnabled
+                }
+                val encoded = if (msg.id == lastUserId && enabled) {
+                    fileBase64(attPath, MAX_MEDIA_BYTES)
+                } else {
+                    null
+                }
+                when {
+                    encoded != null && attKind == "audio" -> {
+                        audioBase64 = encoded
+                        audioFormat = audioFormatOf(attPath)
+                    }
+                    encoded != null -> {
+                        videoBase64 = encoded
+                        videoMime = videoMimeOf(attPath)
+                    }
+                    else -> content =
+                        (content + "\n" + attachmentNote(msg)).trim()
+                }
+            }
+            turns += ChatTurn(
+                role = msg.role,
+                content = content,
+                imageBase64 = if (config.visionEnabled) {
+                    imageBase64(msg.imagePath)
+                } else {
+                    null
+                },
+                audioBase64 = audioBase64,
+                audioFormat = audioFormat,
+                videoBase64 = videoBase64,
+                videoMime = videoMime,
+            )
+        }
+        return turns
     }
 
     private fun buildTutorTurns(
+        config: ProviderProfile,
         currentPrefs: AppPreferences,
+        session: SessionEntity?,
         history: List<MessageEntity>,
         tutor: TutorProfile,
         roster: List<TutorProfile>,
         sourcesContext: String,
         webContext: String,
         imagePath: String?,
-        isDeepSeek: Boolean,
+        toolCallMode: Boolean,
     ): List<ChatTurn> {
-        val conceptList = if (currentPrefs.memoryEnabled) concepts.value else emptyList()
-        val system = SystemPrompt.buildTutor(
-            prefs = currentPrefs,
-            modeId = _selectedMode.value,
-            depth = _selectedDepth.value,
-            concepts = conceptList,
-            tutor = tutor,
-            roster = roster,
-            sourcesContext = sourcesContext,
-            webContext = webContext,
+        val ctx = config.context
+        val turns = mutableListOf<ChatTurn>()
+        if (ctx.sendSystemPrompt) {
+            val conceptList = if (currentPrefs.memoryEnabled && ctx.sendMemory) {
+                concepts.value
+            } else {
+                emptyList()
+            }
+            turns += ChatTurn(
+                "system",
+                SystemPrompt.buildTutor(
+                    prefs = currentPrefs,
+                    modeId = _selectedMode.value,
+                    depth = _selectedDepth.value,
+                    concepts = conceptList,
+                    tutor = tutor,
+                    roster = roster,
+                    sourcesContext = if (ctx.sendSources) sourcesContext else "",
+                    webContext = webContext,
+                    toolCallMode = toolCallMode,
+                ),
+            )
+        }
+        val visible = truncateHistory(
+            historyAfterSummary(session, history), config, currentPrefs,
         )
-        val recent = history.takeLast(effectiveContextLimit(currentPrefs, isDeepSeek))
-        val transcript = recent.joinToString("\n\n") { msg ->
+        val transcript = visible.joinToString("\n\n") { msg ->
             val label = when {
                 msg.role == "user" -> "学习者"
                 msg.speakerName != null -> {
@@ -682,79 +1234,608 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 }
                 else -> "导师"
             }
-            "$label：${MemoryParser.stripForDisplay(msg.content)}"
+            val note = attachmentNote(msg)
+            val body = MemoryParser.stripForDisplay(msg.content) +
+                if (note.isNotEmpty()) "\n$note" else ""
+            "$label：$body"
         }
-        val prompt = "以下是圆桌对话记录：\n\n$transcript\n\n" +
+        val summarySection = session?.summary?.takeIf { it.isNotBlank() }
+            ?.let { "## 此前对话总结\n$it\n\n" } ?: ""
+        val prompt = summarySection + "以下是圆桌对话记录：\n\n$transcript\n\n" +
             "现在轮到你（${tutor.name}，${tutor.role}）发言。直接说你的内容，不要写名字前缀。"
-        return listOf(
-            ChatTurn("system", system),
-            ChatTurn("user", prompt, imageBase64(imagePath)),
+        // Media payloads ride on the tutor prompt turn, gated like solo.
+        val lastUser = visible.lastOrNull { it.role == "user" }
+        var audioBase64: String? = null
+        var audioFormat = "mp3"
+        var videoBase64: String? = null
+        var videoMime = "video/mp4"
+        val attPath = lastUser?.attachmentPath
+        val attKind = lastUser?.attachmentKind
+        if (!attPath.isNullOrBlank() && !attKind.isNullOrBlank()) {
+            val enabled = if (attKind == "audio") {
+                config.audioEnabled
+            } else {
+                config.videoEnabled
+            }
+            val encoded = if (enabled) fileBase64(attPath, MAX_MEDIA_BYTES) else null
+            if (encoded != null && attKind == "audio") {
+                audioBase64 = encoded
+                audioFormat = audioFormatOf(attPath)
+            } else if (encoded != null) {
+                videoBase64 = encoded
+                videoMime = videoMimeOf(attPath)
+            }
+        }
+        turns += ChatTurn(
+            role = "user",
+            content = prompt,
+            imageBase64 = if (config.visionEnabled) {
+                imageBase64(imagePath)
+            } else {
+                null
+            },
+            audioBase64 = audioBase64,
+            audioFormat = audioFormat,
+            videoBase64 = videoBase64,
+            videoMime = videoMime,
         )
+        return turns
     }
 
-    private fun imageBase64(imagePath: String?): String? {
-        if (imagePath.isNullOrBlank()) return null
-        return runCatching {
-            val file = File(imagePath)
-            if (!file.exists() || file.length() > 8 * 1024 * 1024) return null
+    private fun imageBase64(imagePath: String?): String? =
+        imagePath?.takeIf { it.isNotBlank() }
+            ?.let { fileBase64(it, 8 * 1024 * 1024) }
+
+    private fun fileBase64(path: String, maxBytes: Long): String? =
+        runCatching {
+            val file = File(path)
+            if (!file.exists() || file.length() > maxBytes) return null
             Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
         }.getOrNull()
+
+    private fun audioFormatOf(path: String): String =
+        when (File(path).extension.lowercase()) {
+            "wav" -> "wav"
+            "m4a" -> "m4a"
+            "ogg" -> "ogg"
+            "flac" -> "flac"
+            else -> "mp3"
+        }
+
+    private fun videoMimeOf(path: String): String =
+        when (File(path).extension.lowercase()) {
+            "mov" -> "video/quicktime"
+            "webm" -> "video/webm"
+            "mkv" -> "video/x-matroska"
+            "avi" -> "video/x-msvideo"
+            else -> "video/mp4"
+        }
+
+    /** Tracks whether an attempt already streamed anything to the UI. */
+    private class AttemptState {
+        var textReceived = false
+        var anyReceived = false
     }
 
+    /**
+     * Streams one reply, walking the model list and key pool on
+     * failure: key failover on 401/402/429, next model on other
+     * errors — but only while nothing has streamed yet, so a partial
+     * reply is never duplicated. A 400 with native tools on falls
+     * back to block parsing once and persists that choice.
+     */
     private suspend fun streamOne(
-        active: ProviderSettings,
+        config: ProviderProfile,
         currentPrefs: AppPreferences,
-        turns: List<ChatTurn>,
-        speaker: TutorProfile?,
-        forcePro: Boolean = false,
+        turnsFor: (Boolean) -> List<ChatTurn>,
+        forcePro: Boolean,
+        sessionId: Long,
     ): CompletionResult {
         _streamingText.value = ""
         _streamingReasoning.value = ""
+        _streamingToolNames.value = emptyList()
         _streamingStartedAt.value = System.currentTimeMillis()
-        val routed = routedSettings(active, currentPrefs, forcePro)
-        _streamingModelName.value = routed.model
-        val isDeepSeek = DeepSeek.isDeepSeek(routed.baseUrl)
-        val params = if (isDeepSeek) {
-            val level = routedThinkingLevel(currentPrefs, forcePro)
-            val thinkingOn = DeepSeek.thinkingEnabled(level)
-            ModelParams(
-                temperature = currentPrefs.temperature.toDouble(),
-                topP = currentPrefs.topP.toDouble(),
-                maxTokens = DeepSeek.effectiveMaxTokens(
-                    currentPrefs.maxTokens, level,
-                ),
-                streaming = currentPrefs.streaming,
-                // Off: thinking disabled, no effort field. On: enabled
-                // plus effort low/high/max.
-                reasoningEffort = if (thinkingOn) level else null,
-                thinkingEnabled = thinkingOn,
-                // Sampling params have no effect in thinking mode.
-                sendSamplingParams = !thinkingOn,
-                includeUsage = true,
+        val models = orderedModels(config, currentPrefs, forcePro)
+        val keys = keyChoices(config)
+        if (models.isEmpty() || keys.isEmpty()) {
+            throw ChatException(
+                "还没有配置模型。去「我的」里添加模型配置并填入 API Key。",
             )
-        } else {
-            ModelParams(
-                temperature = currentPrefs.temperature.toDouble(),
-                topP = currentPrefs.topP.toDouble(),
-                maxTokens = currentPrefs.maxTokens,
-                streaming = currentPrefs.streaming,
-                reasoningEffort = if (currentPrefs.reasoningEnabled) {
-                    currentPrefs.reasoningEffort
+        }
+        var toolMode = effectiveToolMode(config)
+        var turns = turnsFor(toolMode)
+        var lastError: ChatException? = null
+        for (model in models) {
+            _streamingModelName.value = model
+            var keyIndex = 0
+            while (keyIndex < keys.size) {
+                val key = keys[keyIndex]
+                val state = AttemptState()
+                try {
+                    val result = attemptCompletion(
+                        config, currentPrefs, turns, model, key,
+                        forcePro, toolMode, state,
+                    )
+                    recordKeyStats(config.id, key.entryId, "成功")
+                    return result
+                } catch (e: ChatException) {
+                    recordKeyStats(
+                        config.id, key.entryId,
+                        if (e.httpCode > 0) "HTTP ${e.httpCode}" else "失败",
+                    )
+                    if (toolMode && e.httpCode == 400 && !state.textReceived) {
+                        toolMode = false
+                        toolFallbackConfigs += config.id
+                        viewModelScope.launch {
+                            runCatching {
+                                settingsStore.updateProfile(config.id) {
+                                    it.copy(toolCallFallback = true)
+                                }
+                            }
+                        }
+                        insertSystemNotice(
+                            sessionId,
+                            "该服务商拒绝了原生工具调用，已自动回退到内置块解析机制。",
+                        )
+                        _streamingToolNames.value = emptyList()
+                        _streamingText.value = ""
+                        _streamingReasoning.value = ""
+                        turns = turnsFor(false)
+                        val retryState = AttemptState()
+                        try {
+                            val result = attemptCompletion(
+                                config, currentPrefs, turns, model, key,
+                                forcePro, false, retryState,
+                            )
+                            recordKeyStats(config.id, key.entryId, "成功")
+                            return result
+                        } catch (e2: ChatException) {
+                            recordKeyStats(
+                                config.id, key.entryId,
+                                if (e2.httpCode > 0) {
+                                    "HTTP ${e2.httpCode}"
+                                } else {
+                                    "失败"
+                                },
+                            )
+                            if (retryState.anyReceived) throw e2
+                            lastError = e2
+                            if (e2.httpCode in KEY_FAILOVER_CODES &&
+                                keyIndex < keys.lastIndex
+                            ) {
+                                keyIndex++
+                                continue
+                            }
+                            break
+                        }
+                    }
+                    if (state.anyReceived) throw e
+                    lastError = e
+                    if (e.httpCode in KEY_FAILOVER_CODES &&
+                        keyIndex < keys.lastIndex
+                    ) {
+                        keyIndex++
+                        continue
+                    }
+                    break
+                }
+            }
+        }
+        throw lastError ?: ChatException("生成失败，请稍后重试。")
+    }
+
+    /**
+     * One model+key attempt. With tools on, loops up to 3 rounds:
+     * stream, collect tool calls, feed results back, and append the
+     * synthesized plenara blocks to the final text so persistence
+     * (cards / tasks / memory) works exactly like block mode.
+     */
+    private suspend fun attemptCompletion(
+        config: ProviderProfile,
+        currentPrefs: AppPreferences,
+        turns: List<ChatTurn>,
+        model: String,
+        key: KeyChoice,
+        forcePro: Boolean,
+        toolsEnabled: Boolean,
+        state: AttemptState,
+    ): CompletionResult {
+        val settings = ProviderSettings(
+            baseUrl = normalizeBaseUrl(config.baseUrl),
+            model = model,
+            apiKey = key.plain,
+        )
+        val options = requestOptions(config)
+        var currentTurns = turns
+        val allCalls = mutableListOf<ToolCallData>()
+        val blocks = mutableListOf<String>()
+        val textAll = StringBuilder()
+        val reasoningAll = StringBuilder()
+        var usage = UsageInfo()
+        var resultModel = model
+        var finishReason = ""
+        val maxRounds = if (toolsEnabled) 3 else 1
+        for (round in 0 until maxRounds) {
+            val params = buildParams(
+                config, currentPrefs, model, forcePro,
+                toolsJson = if (toolsEnabled) {
+                    LearningTools.toolsJson()
                 } else {
                     null
                 },
             )
+            val result = chatClient.streamCompletion(
+                settings = settings,
+                turns = currentTurns,
+                params = params,
+                options = options,
+                onReasoning = { delta ->
+                    if (delta.isNotEmpty()) {
+                        state.anyReceived = true
+                        _streamingReasoning.value += delta
+                    }
+                },
+            ) { delta ->
+                if (delta.isNotEmpty()) {
+                    state.textReceived = true
+                    state.anyReceived = true
+                    _streamingText.value += delta
+                }
+            }
+            textAll.append(result.text)
+            reasoningAll.append(result.reasoning)
+            usage = sumUsage(usage, result.usage)
+            if (result.model.isNotBlank()) resultModel = result.model
+            if (result.finishReason.isNotBlank()) {
+                finishReason = result.finishReason
+            }
+            if (result.toolCalls.isEmpty()) break
+            state.anyReceived = true
+            allCalls += result.toolCalls
+            _streamingToolNames.value =
+                allCalls.map { LearningTools.label(it.name) }
+            val roundBlocks = result.toolCalls.map { LearningTools.blockFor(it) }
+            blocks += roundBlocks.filterNotNull()
+            if (round == maxRounds - 1) break
+            currentTurns = currentTurns + ChatTurn(
+                role = "assistant",
+                content = result.text,
+                toolCallsJson = rawToolCallsJson(result.toolCalls),
+                reasoningContent = result.reasoning,
+            ) + result.toolCalls.mapIndexed { index, call ->
+                ChatTurn(
+                    role = "tool",
+                    content = LearningTools.resultText(
+                        call, roundBlocks[index] != null,
+                    ),
+                    toolCallId = call.id,
+                )
+            }
         }
-        val result = chatClient.streamCompletion(
-            settings = routed,
-            turns = turns,
-            params = params,
-            onReasoning = { delta -> _streamingReasoning.value += delta },
-        ) { delta -> _streamingText.value += delta }
-        return if (result.model.isBlank()) {
-            result.copy(model = routed.model)
+        val finalText = buildString {
+            append(textAll)
+            blocks.forEach { block ->
+                append("\n\n")
+                append(block)
+            }
+        }.trim()
+        return CompletionResult(
+            text = finalText,
+            reasoning = reasoningAll.toString(),
+            usage = usage,
+            model = resultModel,
+            toolCalls = allCalls,
+            finishReason = finishReason,
+        )
+    }
+
+    /** OpenAI wire form of tool calls, for the follow-up request. */
+    private fun rawToolCallsJson(calls: List<ToolCallData>): String =
+        JSONArray().apply {
+            calls.forEach { call ->
+                put(
+                    JSONObject().apply {
+                        put("id", call.id)
+                        put("type", "function")
+                        put(
+                            "function",
+                            JSONObject().apply {
+                                put("name", call.name)
+                                put("arguments", call.argumentsJson)
+                            },
+                        )
+                    },
+                )
+            }
+        }.toString()
+
+    private fun sumUsage(a: UsageInfo, b: UsageInfo): UsageInfo = UsageInfo(
+        promptTokens = a.promptTokens + b.promptTokens,
+        completionTokens = a.completionTokens + b.completionTokens,
+        reasoningTokens = a.reasoningTokens + b.reasoningTokens,
+        cacheHitTokens = a.cacheHitTokens + b.cacheHitTokens,
+        cacheMissTokens = a.cacheMissTokens + b.cacheMissTokens,
+    )
+
+    /**
+     * DeepSeek native web search (solo only). Returns true when the
+     * reply was produced and persisted; on failure it leaves a notice
+     * and returns false so normal generation takes over.
+     */
+    private suspend fun tryDeepSeekSearch(
+        sessionId: Long,
+        session: SessionEntity?,
+        config: ProviderProfile,
+        currentPrefs: AppPreferences,
+        userText: String,
+        sourcesContext: String,
+        forcePro: Boolean,
+    ): Boolean {
+        val model = primaryModel(config, currentPrefs, forcePro)
+        val key = keyChoices(config).firstOrNull() ?: return false
+        _streamingModelName.value = model
+        _streamingStartedAt.value = System.currentTimeMillis()
+        _streamingText.value = SEARCH_PLACEHOLDER
+        val history = dao.messagesOnce(sessionId)
+        val input = buildSearchInput(
+            config, currentPrefs, session, history, userText, sourcesContext,
+        )
+        return try {
+            val result = chatClient.responsesSearch(
+                ProviderSettings(
+                    baseUrl = normalizeBaseUrl(config.baseUrl),
+                    model = model,
+                    apiKey = key.plain,
+                ),
+                input,
+                requestOptions(config),
+            )
+            recordKeyStats(config.id, key.entryId, "成功")
+            val text = buildString {
+                append(result.text.trim())
+                if (result.citations.isNotEmpty()) {
+                    append("\n\n**来源**\n")
+                    result.citations.forEach { citation ->
+                        append("- ").append(citation).append("\n")
+                    }
+                }
+            }.trim()
+            _streamingText.value = text
+            persistAssistantReply(
+                sessionId,
+                CompletionResult(
+                    text = text,
+                    usage = result.usage,
+                    model = result.model.ifBlank { model },
+                ),
+                currentPrefs,
+                null,
+            )
+            true
+        } catch (e: ChatException) {
+            recordKeyStats(
+                config.id, key.entryId,
+                if (e.httpCode > 0) "HTTP ${e.httpCode}" else "失败",
+            )
+            _streamingText.value = ""
+            insertSystemNotice(
+                sessionId,
+                "DeepSeek 网络搜索失败（${e.message}），本轮已降级为普通生成。",
+            )
+            false
+        }
+    }
+
+    /** Flattened system + recent history + question for responsesSearch. */
+    private fun buildSearchInput(
+        config: ProviderProfile,
+        currentPrefs: AppPreferences,
+        session: SessionEntity?,
+        history: List<MessageEntity>,
+        userText: String,
+        sourcesContext: String,
+    ): String {
+        val ctx = config.context
+        val parts = mutableListOf<String>()
+        if (ctx.sendSystemPrompt) {
+            val conceptList = if (currentPrefs.memoryEnabled && ctx.sendMemory) {
+                concepts.value
+            } else {
+                emptyList()
+            }
+            parts += SystemPrompt.build(
+                prefs = currentPrefs,
+                modeId = _selectedMode.value,
+                depth = _selectedDepth.value,
+                concepts = conceptList,
+                sourcesContext = if (ctx.sendSources) sourcesContext else "",
+                toolCallMode = false,
+            )
+        }
+        session?.summary?.takeIf { it.isNotBlank() }?.let { summary ->
+            parts += "## 此前对话总结\n$summary"
+        }
+        val visible = historyAfterSummary(session, history)
+            .filter { it.speakerName != "系统" }
+            .takeLast(20)
+        // The last user message is the question itself; don't repeat it.
+        val contextMessages = if (visible.lastOrNull()?.role == "user") {
+            visible.dropLast(1)
         } else {
-            result
+            visible
+        }
+        if (contextMessages.isNotEmpty()) {
+            val transcript = contextMessages.joinToString("\n\n") { msg ->
+                val who = if (msg.role == "user") "学习者" else "导师"
+                "$who：${MemoryParser.stripForDisplay(msg.content)}"
+            }
+            parts += "## 对话记录\n" + transcript.takeLast(8000)
+        }
+        parts += "## 我的问题\n$userText\n\n请联网搜索后回答，并标注信息来源。"
+        return parts.joinToString("\n\n").take(16000)
+    }
+
+    // ---------- Conversation summary engine (v0.6) ----------
+
+    /** Summarize the current session now, ignoring thresholds. */
+    fun summarizeNow() = summarizeInternal(fromScratch = false)
+
+    /** Re-summarize from scratch, ignoring the stored summary. */
+    fun regenerateSummary() = summarizeInternal(fromScratch = true)
+
+    private fun summarizeInternal(fromScratch: Boolean) {
+        val sessionId = _currentSessionId.value
+        if (sessionId == null) {
+            _notice.value = "先打开一个会话再总结"
+            return
+        }
+        if (_isStreaming.value || _summarizing.value) return
+        viewModelScope.launch {
+            val currentPrefs = settingsStore.currentPrefs()
+            val session = dao.sessionById(sessionId) ?: return@launch
+            val config = resolveConfig(currentPrefs, session)
+            if (!configIsConfigured(config) || config == null) {
+                _error.value = "还没有配置模型。去「我的」里添加模型配置并填入 API Key。"
+                return@launch
+            }
+            maybeSummarize(
+                session, config, currentPrefs,
+                force = true, fromScratch = fromScratch, notify = true,
+            )
+        }
+    }
+
+    /** Saves a hand-edited summary, keeping its coverage marker. */
+    fun saveSummary(text: String) {
+        val sessionId = _currentSessionId.value ?: return
+        viewModelScope.launch {
+            val session = dao.sessionById(sessionId) ?: return@launch
+            dao.updateSessionSummary(
+                sessionId, text.trim(), session.summaryUpToMessageId,
+            )
+            _notice.value = "总结已保存"
+        }
+    }
+
+    /**
+     * Folds older messages into the session summary when thresholds
+     * are hit (or [force]d). The most recent keepRecent messages stay
+     * verbatim. Failure leaves a notice and generation continues with
+     * the full context. Returns true when a summary was stored.
+     */
+    private suspend fun maybeSummarize(
+        session: SessionEntity,
+        config: ProviderProfile,
+        currentPrefs: AppPreferences,
+        force: Boolean,
+        fromScratch: Boolean,
+        notify: Boolean,
+    ): Boolean {
+        val messages = dao.messagesOnce(session.id)
+        val upTo = if (fromScratch) 0L else session.summaryUpToMessageId
+        val unsummarized = messages.filter { it.id > upTo }
+        if (!force) {
+            val settings = config.summary
+            val triggered = unsummarized.size > settings.thresholdMessages ||
+                (settings.thresholdTokens > 0 &&
+                    unsummarized.sumOf { estimateTokens(it.content) } >
+                    settings.thresholdTokens)
+            if (!triggered) return false
+        }
+        val chunk = unsummarized.dropLast(
+            config.summary.keepRecent.coerceAtLeast(0),
+        )
+        if (chunk.isEmpty()) {
+            if (notify) {
+                _notice.value = "没有可总结的旧对话（最近 " +
+                    "${config.summary.keepRecent} 条会保留原文）。"
+            }
+            return false
+        }
+        val summaryConfig = config.summary.summaryConfigId
+            .takeIf { it.isNotBlank() }
+            ?.let { id -> currentPrefs.profiles.firstOrNull { it.id == id } }
+            ?: config
+        if (!configIsConfigured(summaryConfig)) {
+            insertSystemNotice(
+                session.id,
+                "自动总结跳过：总结用的模型配置还没有填 API Key。",
+            )
+            return false
+        }
+        val model = summaryConfig.modelList().firstOrNull()
+            ?: summaryConfig.model.trim()
+        val key = keyChoices(summaryConfig).firstOrNull() ?: return false
+        val existing = if (fromScratch) "" else session.summary.orEmpty()
+        val transcript = chunk
+            .filter { it.speakerName != "系统" }
+            .joinToString("\n\n") { msg ->
+                val who = when {
+                    msg.role == "user" -> "学习者"
+                    msg.speakerName != null -> msg.speakerName
+                    else -> "导师"
+                }
+                "$who：${MemoryParser.stripForDisplay(msg.content)}"
+            }
+        val cappedTranscript = if (transcript.length > 24000) {
+            transcript.take(12000) + "\n\n……（中间部分省略）……\n\n" +
+                transcript.takeLast(12000)
+        } else {
+            transcript
+        }
+        val instruction = config.summary.summaryPrompt.trim()
+            .ifBlank { DEFAULT_SUMMARY_PROMPT }
+        val prompt = buildString {
+            append(instruction)
+            if (existing.isNotBlank()) {
+                append("\n\n## 已有总结（合并更新，不要丢失重要信息）\n")
+                append(existing)
+            }
+            append("\n\n## 对话记录\n")
+            append(cappedTranscript)
+        }
+        _summarizing.value = true
+        try {
+            val params = buildParams(
+                summaryConfig, currentPrefs, model,
+                forcePro = false, toolsJson = null,
+                thinkingOff = true, streaming = false,
+            )
+            val result = chatClient.streamCompletion(
+                settings = ProviderSettings(
+                    baseUrl = normalizeBaseUrl(summaryConfig.baseUrl),
+                    model = model,
+                    apiKey = key.plain,
+                ),
+                turns = listOf(ChatTurn("user", prompt)),
+                params = params,
+                options = requestOptions(summaryConfig),
+                onReasoning = {},
+            ) { }
+            recordKeyStats(summaryConfig.id, key.entryId, "成功")
+            val summary = result.text.trim()
+            if (summary.isBlank()) {
+                insertSystemNotice(
+                    session.id,
+                    "总结生成了空内容，本轮继续使用完整上下文。",
+                )
+                return false
+            }
+            dao.updateSessionSummary(session.id, summary, chunk.last().id)
+            if (notify) _notice.value = "对话总结已更新"
+            return true
+        } catch (e: ChatException) {
+            recordKeyStats(
+                summaryConfig.id, key.entryId,
+                if (e.httpCode > 0) "HTTP ${e.httpCode}" else "失败",
+            )
+            insertSystemNotice(
+                session.id,
+                "自动总结失败（${e.message}），本轮继续使用完整上下文。",
+            )
+            return false
+        } finally {
+            _summarizing.value = false
         }
     }
 
@@ -784,6 +1865,23 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 reasoningTokens = result.usage.reasoningTokens,
                 cacheHitTokens = result.usage.cacheHitTokens,
                 cacheMissTokens = result.usage.cacheMissTokens,
+                toolCallsJson = result.toolCalls
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { calls ->
+                        JSONArray().apply {
+                            calls.forEach { call ->
+                                put(
+                                    JSONObject().apply {
+                                        put("name", call.name)
+                                        put(
+                                            "label",
+                                            LearningTools.label(call.name),
+                                        )
+                                    },
+                                )
+                            }
+                        }.toString()
+                    },
             ),
         )
         dao.touchSession(sessionId, now)
@@ -1290,9 +2388,23 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /** Saves a full model config incl. key pool (blank/null keys kept). */
+    fun saveConfig(
+        profile: ProviderProfile,
+        apiKey: String,
+        poolPlainKeys: List<String?>,
+    ) {
+        viewModelScope.launch {
+            settingsStore.saveConfig(profile, apiKey, poolPlainKeys)
+            _connectionState.value = null
+            _notice.value = "配置已保存"
+        }
+    }
+
     fun deleteProfile(id: String) {
         viewModelScope.launch {
             settingsStore.deleteProfile(id)
+            if (_selectedConfigId.value == id) _selectedConfigId.value = null
             _notice.value = "档案已删除"
         }
     }
@@ -1301,21 +2413,156 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { settingsStore.setActiveProfile(id) }
     }
 
-    private fun profileSettings(profile: ProviderProfile, apiKey: String): ProviderSettings =
-        ProviderSettings(
-            baseUrl = profile.baseUrl,
-            model = profile.model,
-            apiKey = apiKey.ifBlank {
-                profile.encryptedKey.takeIf { it.isNotBlank() }
-                    ?.let { KeystoreCrypto.decrypt(it) } ?: ""
-            },
+    /** Copies a config under a fresh id; encrypted keys copy as-is. */
+    fun duplicateProfile(id: String) {
+        viewModelScope.launch {
+            val current = settingsStore.currentPrefs()
+            val source = current.profiles.firstOrNull { it.id == id }
+                ?: return@launch
+            val copy = source.copy(
+                id = "cfg_" + UUID.randomUUID().toString(),
+                name = source.name + " 副本",
+            )
+            settingsStore.update { prefs ->
+                prefs.copy(profiles = prefs.profiles + copy)
+            }
+            _notice.value = "已复制配置「${copy.name}」"
+        }
+    }
+
+    /**
+     * Exports configs as {"plenaraConfigsVersion":1,"configs":[...]}.
+     * Keys are included (decrypted) only when [includeKeys] is true.
+     */
+    fun exportConfigs(
+        includeKeys: Boolean,
+        singleId: String?,
+        onResult: (String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val current = settingsStore.currentPrefs()
+            val selected = if (singleId != null) {
+                current.profiles.filter { it.id == singleId }
+            } else {
+                current.profiles
+            }
+            val root = JSONObject().apply {
+                put("plenaraConfigsVersion", 1)
+                put(
+                    "configs",
+                    JSONArray().apply {
+                        selected.forEach { profile ->
+                            put(
+                                profile.toConfigJson(includeKeys) { encrypted ->
+                                    decryptKey(encrypted)
+                                },
+                            )
+                        }
+                    },
+                )
+            }
+            onResult(root.toString(2))
+        }
+    }
+
+    /**
+     * Imports configs tolerantly: a {"configs":[...]} wrapper, a bare
+     * array, or a single config object. Id collisions get fresh ids;
+     * plaintext keys are encrypted before storage.
+     */
+    fun importConfigs(json: String, onResult: (String) -> Unit) {
+        viewModelScope.launch {
+            val objects = runCatching {
+                val trimmed = json.trim()
+                when {
+                    trimmed.startsWith("[") -> {
+                        val array = JSONArray(trimmed)
+                        (0 until array.length())
+                            .mapNotNull { array.optJSONObject(it) }
+                    }
+                    else -> {
+                        val root = JSONObject(trimmed)
+                        val array = root.optJSONArray("configs")
+                        if (array != null) {
+                            (0 until array.length())
+                                .mapNotNull { array.optJSONObject(it) }
+                        } else {
+                            listOf(root)
+                        }
+                    }
+                }
+            }.getOrNull()
+            if (objects.isNullOrEmpty()) {
+                onResult("导入失败：没有找到可导入的模型配置。")
+                return@launch
+            }
+            val parsed = objects.mapNotNull { obj ->
+                providerProfileFromConfigJson(obj) { plain ->
+                    KeystoreCrypto.encrypt(plain)
+                }
+            }
+            if (parsed.isEmpty()) {
+                onResult("导入失败：配置内容无法解析。")
+                return@launch
+            }
+            var imported = 0
+            settingsStore.update { current ->
+                val takenIds = current.profiles.map { it.id }.toMutableSet()
+                val additions = parsed.map { profile ->
+                    val fresh = if (profile.id.isBlank() ||
+                        profile.id in takenIds
+                    ) {
+                        profile.copy(id = "cfg_" + UUID.randomUUID().toString())
+                    } else {
+                        profile
+                    }
+                    takenIds += fresh.id
+                    fresh
+                }
+                imported = additions.size
+                current.copy(
+                    profiles = current.profiles + additions,
+                    activeProfileId = current.activeProfileId.ifBlank {
+                        additions.firstOrNull()?.id ?: ""
+                    },
+                )
+            }
+            val message = "已导入 $imported 个模型配置"
+            _notice.value = message
+            onResult(message)
+        }
+    }
+
+    /** Draft profile as connection settings (first model, key resolved). */
+    private fun profileSettings(
+        profile: ProviderProfile,
+        apiKey: String,
+    ): ProviderSettings {
+        val key = apiKey.trim().ifBlank { decryptKey(profile.encryptedKey) }
+            .ifBlank {
+                if (profile.advanced.keyPoolEnabled) {
+                    profile.keyPool.firstOrNull()
+                        ?.let { decryptKey(it.encryptedKey) } ?: ""
+                } else {
+                    ""
+                }
+            }
+        return ProviderSettings(
+            baseUrl = normalizeBaseUrl(profile.baseUrl),
+            model = profile.modelList().firstOrNull() ?: profile.model.trim(),
+            apiKey = key,
         )
+    }
 
     fun testConnection(profile: ProviderProfile, apiKey: String) {
         viewModelScope.launch {
             _connectionState.value = "正在测试连接…"
             _connectionState.value = try {
-                chatClient.testConnection(profileSettings(profile, apiKey))
+                val result = chatClient.testConnection(
+                    profileSettings(profile, apiKey),
+                    requestOptions(profile),
+                )
+                "${result.message}（延迟 ${result.latencyMs}ms）"
             } catch (e: ChatException) {
                 "连接失败：${e.message}"
             } catch (e: Exception) {
@@ -1328,13 +2575,58 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _connectionState.value = "正在拉取模型列表…"
             try {
-                val models = chatClient.fetchModels(profileSettings(profile, apiKey))
+                val models = chatClient.fetchModels(
+                    profileSettings(profile, apiKey),
+                    requestOptions(profile),
+                )
                 _modelList.value = models
                 _connectionState.value = "拉取成功，共 ${models.size} 个模型，点选一个填入"
             } catch (e: ChatException) {
                 _connectionState.value = "拉取失败：${e.message}"
             } catch (e: Exception) {
                 _connectionState.value = "拉取失败：${e.message ?: e.javaClass.simpleName}"
+            }
+        }
+    }
+
+    /**
+     * Tests every key-pool entry in order. [poolPlainKeys] holds draft
+     * plaintext keys; null/blank entries fall back to the stored
+     * encrypted key at the same index.
+     */
+    fun testKeyPool(profile: ProviderProfile, poolPlainKeys: List<String?>) {
+        viewModelScope.launch {
+            val count = maxOf(poolPlainKeys.size, profile.keyPool.size)
+            if (count == 0) {
+                _connectionState.value = "密钥池是空的，先添加密钥再测试。"
+                return@launch
+            }
+            _connectionState.value = "正在逐个测试密钥…"
+            val lines = mutableListOf<String>()
+            for (index in 0 until count) {
+                val plain = poolPlainKeys.getOrNull(index)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: profile.keyPool.getOrNull(index)
+                        ?.let { decryptKey(it.encryptedKey) }
+                        .orEmpty()
+                val line = if (plain.isBlank()) {
+                    "密钥${index + 1}：未填写"
+                } else {
+                    try {
+                        val result = chatClient.testConnection(
+                            profileSettings(profile, plain),
+                            requestOptions(profile),
+                        )
+                        "密钥${index + 1}：成功 ${result.latencyMs}ms"
+                    } catch (e: ChatException) {
+                        "密钥${index + 1}：失败：${e.message}"
+                    } catch (e: Exception) {
+                        "密钥${index + 1}：失败：" +
+                            (e.message ?: e.javaClass.simpleName)
+                    }
+                }
+                lines += line
+                _connectionState.value = lines.joinToString("\n")
             }
         }
     }
@@ -1354,11 +2646,20 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             )
             return
         }
+        val profile = prefs.value.activeProfile()
+        if (profile == null) {
+            _balanceState.value = BalanceState(
+                error = "还没有模型配置，先添加一个 DeepSeek 配置。",
+            )
+            return
+        }
         _balanceState.value = BalanceState(loading = true)
         viewModelScope.launch {
             _balanceState.value = try {
                 BalanceState(
-                    info = chatClient.fetchBalance(active),
+                    info = chatClient.fetchBalance(
+                        active, requestOptions(profile),
+                    ),
                     queriedAt = System.currentTimeMillis(),
                 )
             } catch (e: ChatException) {
@@ -1371,14 +2672,23 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /** One-tap switch from a retired DeepSeek model to its replacement. */
+    /** One-tap switch from retired DeepSeek models to replacements. */
     fun switchRetiredModel(profileId: String) {
         viewModelScope.launch {
             val profile = prefs.value.profiles.firstOrNull { it.id == profileId }
                 ?: return@launch
-            val replacement = DeepSeek.replacementFor(profile.model) ?: return@launch
-            settingsStore.saveProfile(profile.copy(model = replacement), "")
-            _notice.value = "已切换到 ${DeepSeek.displayName(replacement)}（$replacement）"
+            val models = profile.modelList()
+            if (models.none { DeepSeek.isRetiredModel(it) }) return@launch
+            val replaced = models.map { model ->
+                DeepSeek.replacementFor(model) ?: model
+            }.distinct()
+            settingsStore.saveProfile(
+                profile.copy(model = replaced.joinToString(",")),
+                "",
+            )
+            _notice.value = "已切换到 " + replaced.joinToString("、") { model ->
+                "${DeepSeek.displayName(model)}（$model）"
+            }
         }
     }
 
@@ -1407,7 +2717,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val root = JSONObject().apply {
                 put("app", "PLENARA")
-                put("version", 4)
+                put("version", 5)
                 put("exportedAt", System.currentTimeMillis())
                 put("sessions", JSONArray().apply {
                     dao.allSessionsOnce().forEach { s ->
@@ -1418,6 +2728,9 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                             put("roundtable", s.roundtable)
                             put("sourceIdsJson", s.sourceIdsJson)
                             put("webSearch", s.webSearch)
+                            put("summary", s.summary ?: JSONObject.NULL)
+                            put("summaryUpToMessageId", s.summaryUpToMessageId)
+                            put("configId", s.configId ?: JSONObject.NULL)
                         })
                     }
                 })
@@ -1437,6 +2750,15 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                             put("reasoningTokens", m.reasoningTokens)
                             put("cacheHitTokens", m.cacheHitTokens)
                             put("cacheMissTokens", m.cacheMissTokens)
+                            put("toolCallsJson", m.toolCallsJson ?: JSONObject.NULL)
+                            put(
+                                "attachmentPath",
+                                m.attachmentPath ?: JSONObject.NULL,
+                            )
+                            put(
+                                "attachmentKind",
+                                m.attachmentKind ?: JSONObject.NULL,
+                            )
                         })
                     }
                 })
@@ -1522,7 +2844,18 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 }
                 // Preferences without any API keys.
                 val safePrefs = prefs.value.copy(
-                    profiles = prefs.value.profiles.map { it.copy(encryptedKey = "") },
+                    profiles = prefs.value.profiles.map { profile ->
+                        profile.copy(
+                            encryptedKey = "",
+                            keyPool = profile.keyPool.map { entry ->
+                                entry.copy(encryptedKey = "")
+                            },
+                            // Header values can carry credentials.
+                            customHeaders = profile.customHeaders.map { header ->
+                                header.copy(value = "")
+                            },
+                        )
+                    },
                     searchEncryptedKey = "",
                 )
                 put("prefs", JSONObject(safePrefs.toJson()))
@@ -1561,6 +2894,12 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                                 roundtable = o.optBoolean("roundtable"),
                                 sourceIdsJson = o.optString("sourceIdsJson", "[]"),
                                 webSearch = o.optBoolean("webSearch"),
+                                summary = o.optString("summary")
+                                    .takeIf { it.isNotBlank() && it != "null" },
+                                summaryUpToMessageId =
+                                    o.optLong("summaryUpToMessageId"),
+                                configId = o.optString("configId")
+                                    .takeIf { it.isNotBlank() && it != "null" },
                             ),
                         )
                     }
@@ -1589,6 +2928,12 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                                 reasoningTokens = o.optInt("reasoningTokens"),
                                 cacheHitTokens = o.optInt("cacheHitTokens"),
                                 cacheMissTokens = o.optInt("cacheMissTokens"),
+                                toolCallsJson = o.optString("toolCallsJson")
+                                    .takeIf { it.isNotBlank() && it != "null" },
+                                attachmentPath = o.optString("attachmentPath")
+                                    .takeIf { it.isNotBlank() && it != "null" },
+                                attachmentKind = o.optString("attachmentKind")
+                                    .takeIf { it.isNotBlank() && it != "null" },
                             ),
                         )
                     }
@@ -1755,5 +3100,20 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
 
     companion object {
         private const val DAY_MS = 24L * 60 * 60 * 1000
+
+        /** Audio/video attachment cap for model payloads (10MB). */
+        private const val MAX_MEDIA_BYTES = 10L * 1024 * 1024
+
+        /** Streaming placeholder while DeepSeek web search runs. */
+        private const val SEARCH_PLACEHOLDER = "正在联网搜索…"
+
+        /** HTTP codes that trigger key-pool failover. */
+        private val KEY_FAILOVER_CODES = setOf(401, 402, 429)
+
+        private const val DEFAULT_SUMMARY_PROMPT =
+            "请把以下学习对话总结成一份简洁但信息完整的中文摘要：" +
+                "保留学习目标、已讲清的概念与结论、学习者的误解与薄弱点、" +
+                "已做的题与结果、未解决的问题和下一步计划。" +
+                "不要编造对话中没有的内容，也不要输出摘要以外的话。"
     }
 }
