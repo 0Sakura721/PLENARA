@@ -1111,6 +1111,7 @@ fun SettingsScreen(
         }
 
           }
+          }
           item(key = "detail-section-4") {
         // 5. 快捷指令
         if (cat == SettingsCategory.LEARN) {
