@@ -73,7 +73,7 @@ class MainActivity : ComponentActivity() {
     /**
      * Translates an incoming intent into a [PlenaraLaunchRequest], or
      * null for a plain launcher / widget-root open. Handles ACTION_SEND
-     * (text/plain and image/*), ACTION_PROCESS_TEXT, and the widget /
+     * (text and image), ACTION_PROCESS_TEXT, and the widget /
      * notification extras quick_ask / open_tab.
      */
     private fun parseLaunchRequest(intent: Intent?): PlenaraLaunchRequest? {
