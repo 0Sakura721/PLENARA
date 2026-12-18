@@ -5,6 +5,7 @@ import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.plenara.app.agent.BlockParser
+import com.plenara.app.agent.DeepSeek
 import com.plenara.app.agent.Fsrs
 import com.plenara.app.agent.Growth
 import com.plenara.app.agent.GrowthStats
@@ -29,12 +30,15 @@ import com.plenara.app.data.SessionEntity
 import com.plenara.app.data.SettingsStore
 import com.plenara.app.data.SourceEntity
 import com.plenara.app.data.TutorProfile
+import com.plenara.app.data.UsageRow
 import com.plenara.app.data.WrongAnswerEntity
 import com.plenara.app.data.appPreferencesFromJson
 import com.plenara.app.data.toJson
+import com.plenara.app.net.BalanceInfo
 import com.plenara.app.net.ChatClient
 import com.plenara.app.net.ChatException
 import com.plenara.app.net.ChatTurn
+import com.plenara.app.net.CompletionResult
 import com.plenara.app.net.ModelParams
 import com.plenara.app.net.SearchClient
 import java.io.File
@@ -54,6 +58,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+
+/** DeepSeek balance query state shown in 我的. */
+data class BalanceState(
+    val loading: Boolean = false,
+    val info: BalanceInfo? = null,
+    val error: String? = null,
+    val queriedAt: Long = 0,
+)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlenaraViewModel(application: Application) : AndroidViewModel(application) {
@@ -111,6 +123,11 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         .map { it ?: GrowthEntity() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, GrowthEntity())
 
+    /** v5: per-reply token usage for 今日 / 我的 stats. */
+    val usageRows: StateFlow<List<UsageRow>> = dao.observeUsageRows().stateIn(
+        viewModelScope, SharingStarted.Eagerly, emptyList(),
+    )
+
     private val _currentSessionId = MutableStateFlow<Long?>(null)
     val currentSessionId: StateFlow<Long?> = _currentSessionId.asStateFlow()
 
@@ -135,6 +152,18 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
 
     private val _streamingText = MutableStateFlow("")
     val streamingText: StateFlow<String> = _streamingText.asStateFlow()
+
+    /** v5: live chain-of-thought of the in-flight reply (DeepSeek). */
+    private val _streamingReasoning = MutableStateFlow("")
+    val streamingReasoning: StateFlow<String> = _streamingReasoning.asStateFlow()
+
+    /** v5: model actually answering the in-flight round (routing label). */
+    private val _streamingModelName = MutableStateFlow<String?>(null)
+    val streamingModelName: StateFlow<String?> = _streamingModelName.asStateFlow()
+
+    /** v5: when the in-flight reply started (reasoning elapsed timer). */
+    private val _streamingStartedAt = MutableStateFlow(0L)
+    val streamingStartedAt: StateFlow<Long> = _streamingStartedAt.asStateFlow()
 
     private val _isStreaming = MutableStateFlow(false)
     val isStreaming: StateFlow<Boolean> = _isStreaming.asStateFlow()
@@ -171,6 +200,10 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
 
     private val _connectionState = MutableStateFlow<String?>(null)
     val connectionState: StateFlow<String?> = _connectionState.asStateFlow()
+
+    /** v5: DeepSeek balance query state for 我的. */
+    private val _balanceState = MutableStateFlow<BalanceState?>(null)
+    val balanceState: StateFlow<BalanceState?> = _balanceState.asStateFlow()
 
     private var generationJob: Job? = null
     @Volatile private var stopRequested = false
@@ -323,7 +356,18 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         generationJob?.cancel()
     }
 
-    fun regenerate() {
+    fun regenerate() = regenerateInternal(forcePro = false)
+
+    /** v5: re-answer the last turn with DeepSeek Pro + max thinking. */
+    fun regenerateWithPro() = regenerateInternal(forcePro = true)
+
+    /**
+     * Retry after an error (429/503/balance...). Works whether the failed
+     * round left a partial assistant message or none at all.
+     */
+    fun retryLast() = regenerateInternal(forcePro = false)
+
+    private fun regenerateInternal(forcePro: Boolean) {
         if (_isStreaming.value) return
         val sessionId = _currentSessionId.value ?: return
         generationJob = viewModelScope.launch {
@@ -332,15 +376,27 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 _error.value = "还没有配置模型。去「我的」里添加服务商档案并填入 API Key。"
                 return@launch
             }
+            _error.value = null
             val history = dao.messagesOnce(sessionId)
-            val lastAssistant = history.lastOrNull { it.role == "assistant" } ?: return@launch
-            dao.deleteMessagesFrom(sessionId, lastAssistant.id)
+            val lastAssistant = history.lastOrNull { it.role == "assistant" }
             val lastUser = history.lastOrNull { it.role == "user" }
+            if (lastUser == null && lastAssistant == null) return@launch
+            // Drop the previous answer (or partial) when it came after the
+            // last user turn; a lone system notice is kept.
+            var onlySpeakerId: String? = null
+            if (lastAssistant != null &&
+                (lastUser == null || lastAssistant.id > lastUser.id) &&
+                lastAssistant.speakerName != "系统"
+            ) {
+                dao.deleteMessagesFrom(sessionId, lastAssistant.id)
+                onlySpeakerId = lastAssistant.speakerId
+            }
             val currentPrefs = settingsStore.currentPrefs()
             runGeneration(
                 sessionId, active, currentPrefs,
                 lastUser?.content.orEmpty(), lastUser?.imagePath,
-                onlySpeakerId = lastAssistant.speakerId,
+                onlySpeakerId = onlySpeakerId,
+                forcePro = forcePro,
             )
         }
     }
@@ -365,10 +421,12 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         userText: String,
         imagePath: String?,
         onlySpeakerId: String? = null,
+        forcePro: Boolean = false,
     ) {
         stopRequested = false
         _isStreaming.value = true
         _streamingText.value = ""
+        _streamingReasoning.value = ""
         _streamingSpeakerName.value = null
         var currentSpeaker: TutorProfile? = null
         try {
@@ -377,8 +435,11 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
 
             if (!_selectedRoundtable.value) {
                 val history = dao.messagesOnce(sessionId)
-                val turns = buildSoloTurns(currentPrefs, history, sourcesContext, webContext)
-                val reply = streamOne(active, currentPrefs, turns, null)
+                val turns = buildSoloTurns(
+                    currentPrefs, history, sourcesContext, webContext,
+                    DeepSeek.isDeepSeek(active.baseUrl),
+                )
+                val reply = streamOne(active, currentPrefs, turns, null, forcePro)
                 persistAssistantReply(sessionId, reply, currentPrefs, null)
             } else {
                 val roster = currentPrefs.tutors.filter { it.enabled }
@@ -394,14 +455,15 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                     val turns = buildTutorTurns(
                         currentPrefs, history, tutor, roster,
                         sourcesContext, webContext, imagePath,
+                        DeepSeek.isDeepSeek(active.baseUrl),
                     )
-                    val reply = streamOne(active, currentPrefs, turns, tutor)
+                    val reply = streamOne(active, currentPrefs, turns, tutor, forcePro)
                     persistAssistantReply(sessionId, reply, currentPrefs, tutor)
                 }
             }
         } catch (e: CancellationException) {
-            val partial = _streamingText.value
-            if (partial.isNotBlank()) {
+            val partial = partialResult()
+            if (partial.text.isNotBlank() || partial.reasoning.isNotBlank()) {
                 withContext(NonCancellable) {
                     persistAssistantReply(sessionId, partial, currentPrefs, currentSpeaker)
                 }
@@ -409,8 +471,8 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             if (stopRequested) _notice.value = "已停止生成"
             throw e
         } catch (e: ChatException) {
-            val partial = _streamingText.value
-            if (partial.isNotBlank()) {
+            val partial = partialResult()
+            if (partial.text.isNotBlank() || partial.reasoning.isNotBlank()) {
                 withContext(NonCancellable) {
                     persistAssistantReply(sessionId, partial, currentPrefs, currentSpeaker)
                 }
@@ -427,9 +489,53 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         } finally {
             _isStreaming.value = false
             _streamingText.value = ""
+            _streamingReasoning.value = ""
             _streamingSpeakerName.value = null
             _streamingSpeakerColor.value = 0
+            _streamingModelName.value = null
         }
+    }
+
+    /** Snapshot of the in-flight reply for partial persistence. */
+    private fun partialResult(): CompletionResult = CompletionResult(
+        text = _streamingText.value,
+        reasoning = _streamingReasoning.value,
+        model = _streamingModelName.value.orEmpty(),
+    )
+
+    /**
+     * Effective provider settings for one round. DeepSeek smart routing:
+     * Flash for normal turns, Pro when [forcePro] or the learning mode is
+     * 深度讲解/刷题训练/考试冲刺. Non-DeepSeek profiles are untouched.
+     */
+    private fun routedSettings(
+        active: ProviderSettings,
+        currentPrefs: AppPreferences,
+        forcePro: Boolean,
+    ): ProviderSettings {
+        if (!DeepSeek.isDeepSeek(active.baseUrl)) return active
+        val escalate = forcePro ||
+            (currentPrefs.smartRouting && _selectedMode.value in DeepSeek.ESCALATE_MODES)
+        return when {
+            escalate -> active.copy(model = DeepSeek.MODEL_PRO)
+            currentPrefs.smartRouting -> active.copy(model = DeepSeek.MODEL_FLASH)
+            else -> active
+        }
+    }
+
+    /** Thinking level for one round; Pro re-answers think at max. */
+    private fun routedThinkingLevel(
+        currentPrefs: AppPreferences,
+        forcePro: Boolean,
+    ): String = if (forcePro) {
+        DeepSeek.THINKING_MAX
+    } else if (currentPrefs.smartRouting &&
+        _selectedMode.value in DeepSeek.ESCALATE_MODES &&
+        DeepSeek.thinkingEnabled(currentPrefs.deepSeekThinking)
+    ) {
+        DeepSeek.THINKING_MAX
+    } else {
+        currentPrefs.deepSeekThinking
     }
 
     /** Tutor speaking order; @名字 in the user text leads the round. */
@@ -507,11 +613,25 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
+    /**
+     * History messages sent as context. DeepSeek's ~1M-token context
+     * gets a much higher floor so long sessions stay coherent; the
+     * settings UI explains this.
+     */
+    private fun effectiveContextLimit(
+        currentPrefs: AppPreferences,
+        isDeepSeek: Boolean,
+    ): Int {
+        val configured = currentPrefs.contextLimit.coerceAtLeast(1)
+        return if (isDeepSeek) maxOf(configured, 120) else configured
+    }
+
     private fun buildSoloTurns(
         currentPrefs: AppPreferences,
         history: List<MessageEntity>,
         sourcesContext: String,
         webContext: String,
+        isDeepSeek: Boolean,
     ): List<ChatTurn> {
         val conceptList = if (currentPrefs.memoryEnabled) concepts.value else emptyList()
         val system = SystemPrompt.build(
@@ -522,7 +642,11 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             sourcesContext = sourcesContext,
             webContext = webContext,
         )
-        val historyTurns = history.takeLast(currentPrefs.contextLimit.coerceAtLeast(1))
+        // Reasoning is display-only: history sent to the API carries
+        // content only (DeepSeek ignores reasoning_content in plain
+        // chat; stripping keeps requests lean and cache-friendly).
+        val historyTurns = history
+            .takeLast(effectiveContextLimit(currentPrefs, isDeepSeek))
             .map { msg -> ChatTurn(msg.role, msg.content, imageBase64(msg.imagePath)) }
         return listOf(ChatTurn("system", system)) + historyTurns
     }
@@ -535,6 +659,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         sourcesContext: String,
         webContext: String,
         imagePath: String?,
+        isDeepSeek: Boolean,
     ): List<ChatTurn> {
         val conceptList = if (currentPrefs.memoryEnabled) concepts.value else emptyList()
         val system = SystemPrompt.buildTutor(
@@ -547,7 +672,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             sourcesContext = sourcesContext,
             webContext = webContext,
         )
-        val recent = history.takeLast(currentPrefs.contextLimit.coerceAtLeast(1))
+        val recent = history.takeLast(effectiveContextLimit(currentPrefs, isDeepSeek))
         val transcript = recent.joinToString("\n\n") { msg ->
             val label = when {
                 msg.role == "user" -> "学习者"
@@ -581,12 +706,34 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         currentPrefs: AppPreferences,
         turns: List<ChatTurn>,
         speaker: TutorProfile?,
-    ): String {
+        forcePro: Boolean = false,
+    ): CompletionResult {
         _streamingText.value = ""
-        return chatClient.streamCompletion(
-            settings = active,
-            turns = turns,
-            params = ModelParams(
+        _streamingReasoning.value = ""
+        _streamingStartedAt.value = System.currentTimeMillis()
+        val routed = routedSettings(active, currentPrefs, forcePro)
+        _streamingModelName.value = routed.model
+        val isDeepSeek = DeepSeek.isDeepSeek(routed.baseUrl)
+        val params = if (isDeepSeek) {
+            val level = routedThinkingLevel(currentPrefs, forcePro)
+            val thinkingOn = DeepSeek.thinkingEnabled(level)
+            ModelParams(
+                temperature = currentPrefs.temperature.toDouble(),
+                topP = currentPrefs.topP.toDouble(),
+                maxTokens = DeepSeek.effectiveMaxTokens(
+                    currentPrefs.maxTokens, level,
+                ),
+                streaming = currentPrefs.streaming,
+                // Off: thinking disabled, no effort field. On: enabled
+                // plus effort low/high/max.
+                reasoningEffort = if (thinkingOn) level else null,
+                thinkingEnabled = thinkingOn,
+                // Sampling params have no effect in thinking mode.
+                sendSamplingParams = !thinkingOn,
+                includeUsage = true,
+            )
+        } else {
+            ModelParams(
                 temperature = currentPrefs.temperature.toDouble(),
                 topP = currentPrefs.topP.toDouble(),
                 maxTokens = currentPrefs.maxTokens,
@@ -596,16 +743,30 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 } else {
                     null
                 },
-            ),
+            )
+        }
+        val result = chatClient.streamCompletion(
+            settings = routed,
+            turns = turns,
+            params = params,
+            onReasoning = { delta -> _streamingReasoning.value += delta },
         ) { delta -> _streamingText.value += delta }
+        return if (result.model.isBlank()) {
+            result.copy(model = routed.model)
+        } else {
+            result
+        }
     }
 
     private suspend fun persistAssistantReply(
         sessionId: Long,
-        reply: String,
+        result: CompletionResult,
         currentPrefs: AppPreferences,
         speaker: TutorProfile?,
     ) {
+        val reply = result.text.ifBlank {
+            "（模型这一轮只思考了、没有给出正文，可以点「重新生成」再试一次。）"
+        }
         val now = System.currentTimeMillis()
         dao.insertMessage(
             MessageEntity(
@@ -616,6 +777,13 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 speakerId = speaker?.id,
                 speakerName = speaker?.name,
                 speakerColor = speaker?.colorArgb ?: 0,
+                reasoning = result.reasoning.takeIf { it.isNotBlank() },
+                modelName = result.model.takeIf { it.isNotBlank() },
+                promptTokens = result.usage.promptTokens,
+                completionTokens = result.usage.completionTokens,
+                reasoningTokens = result.usage.reasoningTokens,
+                cacheHitTokens = result.usage.cacheHitTokens,
+                cacheMissTokens = result.usage.cacheMissTokens,
             ),
         )
         dao.touchSession(sessionId, now)
@@ -1171,6 +1339,49 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /** Queries DeepSeek balance for the active profile （我的 → DeepSeek). */
+    fun refreshBalance() {
+        val active = settings.value
+        if (!DeepSeek.isDeepSeek(active.baseUrl)) {
+            _balanceState.value = BalanceState(
+                error = "当前档案不是 DeepSeek，余额查询只支持 DeepSeek 官方接口。",
+            )
+            return
+        }
+        if (active.apiKey.isBlank()) {
+            _balanceState.value = BalanceState(
+                error = "还没有填 API Key，先在档案里保存密钥再查余额。",
+            )
+            return
+        }
+        _balanceState.value = BalanceState(loading = true)
+        viewModelScope.launch {
+            _balanceState.value = try {
+                BalanceState(
+                    info = chatClient.fetchBalance(active),
+                    queriedAt = System.currentTimeMillis(),
+                )
+            } catch (e: ChatException) {
+                BalanceState(error = e.message)
+            } catch (e: Exception) {
+                BalanceState(
+                    error = "查询余额失败：${e.message ?: e.javaClass.simpleName}",
+                )
+            }
+        }
+    }
+
+    /** One-tap switch from a retired DeepSeek model to its replacement. */
+    fun switchRetiredModel(profileId: String) {
+        viewModelScope.launch {
+            val profile = prefs.value.profiles.firstOrNull { it.id == profileId }
+                ?: return@launch
+            val replacement = DeepSeek.replacementFor(profile.model) ?: return@launch
+            settingsStore.saveProfile(profile.copy(model = replacement), "")
+            _notice.value = "已切换到 ${DeepSeek.displayName(replacement)}（$replacement）"
+        }
+    }
+
     fun currentSessionMarkdown(): String? {
         val sessionId = _currentSessionId.value ?: return null
         val session = sessions.value.firstOrNull { it.id == sessionId }
@@ -1196,7 +1407,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val root = JSONObject().apply {
                 put("app", "PLENARA")
-                put("version", 3)
+                put("version", 4)
                 put("exportedAt", System.currentTimeMillis())
                 put("sessions", JSONArray().apply {
                     dao.allSessionsOnce().forEach { s ->
@@ -1219,6 +1430,13 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                             put("speakerId", m.speakerId ?: JSONObject.NULL)
                             put("speakerName", m.speakerName ?: JSONObject.NULL)
                             put("speakerColor", m.speakerColor)
+                            put("reasoning", m.reasoning ?: JSONObject.NULL)
+                            put("modelName", m.modelName ?: JSONObject.NULL)
+                            put("promptTokens", m.promptTokens)
+                            put("completionTokens", m.completionTokens)
+                            put("reasoningTokens", m.reasoningTokens)
+                            put("cacheHitTokens", m.cacheHitTokens)
+                            put("cacheMissTokens", m.cacheMissTokens)
                         })
                     }
                 })
@@ -1362,6 +1580,15 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                                 speakerName = o.optString("speakerName")
                                     .takeIf { it.isNotBlank() && it != "null" },
                                 speakerColor = o.optLong("speakerColor"),
+                                reasoning = o.optString("reasoning")
+                                    .takeIf { it.isNotBlank() && it != "null" },
+                                modelName = o.optString("modelName")
+                                    .takeIf { it.isNotBlank() && it != "null" },
+                                promptTokens = o.optInt("promptTokens"),
+                                completionTokens = o.optInt("completionTokens"),
+                                reasoningTokens = o.optInt("reasoningTokens"),
+                                cacheHitTokens = o.optInt("cacheHitTokens"),
+                                cacheMissTokens = o.optInt("cacheMissTokens"),
                             ),
                         )
                     }
