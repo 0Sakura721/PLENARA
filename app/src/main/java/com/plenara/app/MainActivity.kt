@@ -1,5 +1,8 @@
 package com.plenara.app
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -10,17 +13,28 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.plenara.app.ui.PlenaraApp
+import com.plenara.app.ui.PlenaraLaunchRequest
 import com.plenara.app.ui.PlenaraTheme
+import java.util.concurrent.atomic.AtomicLong
 
 class MainActivity : ComponentActivity() {
+
+    // Latest external entry (share sheet / process-text / widget /
+    // notification), handed to PlenaraApp once and then cleared so a
+    // configuration change never replays it.
+    private var launchRequest by mutableStateOf<PlenaraLaunchRequest?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        launchRequest = parseLaunchRequest(intent)
         enableEdgeToEdge()
         setContent {
             val viewModel: PlenaraViewModel = viewModel()
@@ -39,10 +53,83 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxSize(),
                         color = MaterialTheme.colorScheme.background,
                     ) {
-                        PlenaraApp(viewModel)
+                        PlenaraApp(
+                            viewModel = viewModel,
+                            launchRequest = launchRequest,
+                            onLaunchRequestConsumed = { launchRequest = null },
+                        )
                     }
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        parseLaunchRequest(intent)?.let { launchRequest = it }
+    }
+
+    /**
+     * Translates an incoming intent into a [PlenaraLaunchRequest], or
+     * null for a plain launcher / widget-root open. Handles ACTION_SEND
+     * (text/plain and image/*), ACTION_PROCESS_TEXT, and the widget /
+     * notification extras quick_ask / open_tab.
+     */
+    private fun parseLaunchRequest(intent: Intent?): PlenaraLaunchRequest? {
+        intent ?: return null
+        var sharedText: String? = null
+        var sharedImageUri: String? = null
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val type = intent.type.orEmpty()
+                if (type.startsWith("image/")) {
+                    sharedImageUri = streamUri(intent)?.toString()
+                }
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+                val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim()
+                sharedText = when {
+                    text.isNullOrEmpty() -> subject
+                    !subject.isNullOrEmpty() && !text.contains(subject) ->
+                        "$subject\n$text"
+                    else -> text
+                }?.takeIf { it.isNotEmpty() }?.take(MAX_SHARED_TEXT)
+                if (sharedImageUri == null && sharedText == null) return null
+            }
+            Intent.ACTION_PROCESS_TEXT -> {
+                sharedText = intent.getStringExtra(Intent.EXTRA_PROCESS_TEXT)
+                    ?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_SHARED_TEXT)
+                    ?: return null
+            }
+        }
+        val quickAsk = intent.getBooleanExtra("quick_ask", false)
+        val openTab = intent.getStringExtra("open_tab")
+        if (sharedText == null && sharedImageUri == null && !quickAsk && openTab == null) {
+            return null
+        }
+        return PlenaraLaunchRequest(
+            id = nextRequestId.incrementAndGet(),
+            initialSharedText = sharedText,
+            initialSharedImageUri = sharedImageUri,
+            quickAsk = quickAsk,
+            openTab = openTab,
+        )
+    }
+
+    private fun streamUri(intent: Intent): Uri? {
+        val fromExtra = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+        }
+        // Some senders only put the image in ClipData.
+        return fromExtra ?: intent.clipData?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)?.uri
+    }
+
+    private companion object {
+        const val MAX_SHARED_TEXT = 20_000
+        val nextRequestId = AtomicLong(0)
     }
 }

@@ -14,14 +14,21 @@ import com.plenara.app.agent.LearningTools
 import com.plenara.app.agent.MemoryParser
 import com.plenara.app.agent.QuizData
 import com.plenara.app.agent.SourceRetrieval
+import com.plenara.app.agent.CustomTools
+import com.plenara.app.agent.FileIngest
+import com.plenara.app.agent.ReminderScheduler
 import com.plenara.app.agent.SystemPrompt
 import com.plenara.app.data.AppPreferences
 import com.plenara.app.data.ConceptEntity
+import com.plenara.app.data.ConceptEvidenceEntity
 import com.plenara.app.data.FlashcardEntity
 import com.plenara.app.data.GoalEntity
 import com.plenara.app.data.GoalTaskEntity
 import com.plenara.app.data.GrowthEntity
 import com.plenara.app.data.KeystoreCrypto
+import com.plenara.app.data.LongMemoryEntity
+import com.plenara.app.data.ReminderEntity
+import com.plenara.app.data.SourceEmbeddingEntity
 import com.plenara.app.data.MessageEntity
 import com.plenara.app.data.PlanStateEntity
 import com.plenara.app.data.PlenaraDatabase
@@ -45,6 +52,9 @@ import com.plenara.app.net.BalanceInfo
 import com.plenara.app.net.ChatClient
 import com.plenara.app.net.ChatException
 import com.plenara.app.net.ChatTurn
+import com.plenara.app.net.EmbeddingClient
+import com.plenara.app.net.VectorMath
+import com.plenara.app.widget.WidgetData
 import com.plenara.app.net.CompletionResult
 import com.plenara.app.net.ModelParams
 import com.plenara.app.net.RequestOptions
@@ -55,6 +65,8 @@ import com.plenara.app.net.SearchClient
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -95,6 +107,16 @@ data class ToolTimelineItem(
     val ok: Boolean = true,
     val durationMs: Long = 0,
 )
+
+/** v0.10.0: structured question from ask_user tool awaiting UI answer. */
+data class AskRequest(
+    val question: String,
+    val options: List<String>,
+    val deferred: CompletableDeferred<String>,
+)
+
+/** v0.10.0: one step of the model's own task plan (update_plan). */
+data class AgentPlanStep(val title: String, val status: String)
 
 /** Last request composition snapshot for the context inspector. */
 data class ContextSnapshot(
@@ -272,6 +294,63 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     /** v0.8.0: answer verification pass in progress. */
     private val _reviewing = MutableStateFlow(false)
     val reviewing: StateFlow<Boolean> = _reviewing.asStateFlow()
+
+    /** v0.10.0: pending ask_user question card. */
+    private val _askRequest = MutableStateFlow<AskRequest?>(null)
+    val askRequest: StateFlow<AskRequest?> = _askRequest.asStateFlow()
+
+    /** v0.10.0: model's own task plan progress (update_plan). */
+    private val _agentPlan = MutableStateFlow<List<AgentPlanStep>>(emptyList())
+    val agentPlan: StateFlow<List<AgentPlanStep>> = _agentPlan.asStateFlow()
+
+    /** v0.10.0: file import progress text, null when idle. */
+    private val _importProgress = MutableStateFlow<String?>(null)
+    val importProgress: StateFlow<String?> = _importProgress.asStateFlow()
+
+    /** v0.10.0: cross-session long-term memory entries. */
+    val longMemory: StateFlow<List<LongMemoryEntity>> =
+        dao.observeLongMemory().stateIn(
+            viewModelScope, SharingStarted.Eagerly, emptyList(),
+        )
+
+    val reminders: StateFlow<List<ReminderEntity>> =
+        dao.observeReminders().stateIn(
+            viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList(),
+        )
+
+    init {
+        // Re-arm one-time reminders (boot / process death recovery).
+        viewModelScope.launch {
+            runCatching {
+                dao.futureReminders(System.currentTimeMillis())
+                    .forEach { reminder ->
+                        ReminderScheduler.schedule(
+                            getApplication(), reminder.id,
+                            reminder.title, reminder.triggerAt,
+                        )
+                    }
+            }
+        }
+        // Keep the home-screen widget fresh (due count + streak).
+        viewModelScope.launch {
+            var lastDue = -1
+            var lastStreak = -1
+            while (true) {
+                val now = System.currentTimeMillis()
+                val due = flashcards.value.count { it.nextReviewAt <= now } +
+                    concepts.value.count { it.nextReviewAt in 1..now }
+                val streak = growth.value.streakDays
+                if (due != lastDue || streak != lastStreak) {
+                    lastDue = due
+                    lastStreak = streak
+                    runCatching {
+                        WidgetData.update(getApplication(), due, streak)
+                    }
+                }
+                delay(60_000)
+            }
+        }
+    }
 
     /**
      * v0.7.0 PERF: streaming UI batching. Token/reasoning deltas arrive on a
@@ -579,6 +658,8 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
 
     fun stopGeneration() {
         stopRequested = true
+        _askRequest.value?.deferred?.complete("（学习者停止了生成）")
+        _askRequest.value = null
         streamBatcher.flushNow()
         chatClient.cancelCurrent()
         generationJob?.cancel()
@@ -1150,9 +1231,19 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     ): String {
         val selected = sources.value.filter { it.id in _selectedSourceIds.value }
         if (selected.isEmpty()) return ""
-        // v0.7.0: chunking + retrieval scoring over full source texts off main.
+        // v0.10.0: hybrid keyword + embedding retrieval when configured.
+        val vector = queryVector(currentPrefs, userText)
+        val embeddings = if (vector != null) {
+            runCatching {
+                dao.embeddingsForSources(selected.map { it.id })
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
         return withContext(Dispatchers.Default) {
-            val excerpts = SourceRetrieval.retrieve(selected, userText)
+            val excerpts = SourceRetrieval.retrieveHybrid(
+                selected, userText, embeddings, vector,
+            )
             SourceRetrieval.contextSection(excerpts)
         }
     }
@@ -1299,6 +1390,17 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         }
         session?.summary?.takeIf { it.isNotBlank() }?.let { summary ->
             turns += ChatTurn("system", "## 此前对话总结\n$summary")
+        }
+        if (currentPrefs.memoryEnabled) {
+            val memories = longMemory.value.take(30)
+            if (memories.isNotEmpty()) {
+                turns += ChatTurn(
+                    "system",
+                    "## 长期记忆（跨会话）\n" + memories.joinToString("\n") {
+                        "- [${it.kind}] ${it.text}"
+                    },
+                )
+            }
         }
         // Reasoning is display-only: history sent to the API carries
         // content only (DeepSeek ignores reasoning_content in plain
@@ -1642,6 +1744,10 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                         includeWebSearch = searchToolAvailable(currentPrefs),
                         includeFetchUrl = currentPrefs.agentWebFetchEnabled,
                         includeRunJs = currentPrefs.agentJsEnabled,
+                        includeAskUser = currentPrefs.askUserEnabled,
+                        includeDelegate = currentPrefs.delegateEnabled,
+                        includeImageGen = currentPrefs.imageGenEnabled,
+                        customToolSchemas = customToolSchemas(currentPrefs),
                     )
                 } else if (toolsEnabled && maxRounds == 1) {
                     // Single-round budget: still offer tools once; calls
@@ -1650,6 +1756,10 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                         includeWebSearch = searchToolAvailable(currentPrefs),
                         includeFetchUrl = currentPrefs.agentWebFetchEnabled,
                         includeRunJs = currentPrefs.agentJsEnabled,
+                        includeAskUser = currentPrefs.askUserEnabled,
+                        includeDelegate = currentPrefs.delegateEnabled,
+                        includeImageGen = currentPrefs.imageGenEnabled,
+                        customToolSchemas = customToolSchemas(currentPrefs),
                     )
                 } else {
                     // Final round: tools withdrawn so the model must
@@ -1825,7 +1935,26 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 "web_search" -> toolWebSearch(call, currentPrefs)
                 "fetch_url" -> toolFetchUrl(call, currentPrefs)
                 "run_js" -> toolRunJs(call, currentPrefs)
-                else -> {
+                "save_note" -> toolSaveNote(call)
+                "create_task" -> toolCreateTask(call)
+                "update_goal" -> toolUpdateGoal(call)
+                "schedule_review" -> toolScheduleReview(call)
+                "add_wrong_answer" -> toolAddWrongAnswer(call)
+                "update_concept" -> toolUpdateConcept(call)
+                "set_reminder" -> toolSetReminder(call)
+                "ask_user" -> toolAskUser(call)
+                "delegate" -> toolDelegate(call, config, currentPrefs)
+                "create_file" -> toolCreateFile(call) { block = it }
+                "export_flashcards" -> toolExportFlashcards(call) { block = it }
+                "generate_image" -> toolGenerateImage(
+                    call, config, currentPrefs,
+                ) { block = it }
+                "update_plan" -> toolUpdatePlan(call)
+                "save_long_memory" -> toolSaveLongMemory(call)
+                "search_long_memory" -> toolSearchLongMemory(call)
+                else -> if (call.name.startsWith("custom_")) {
+                    toolCustom(call, currentPrefs)
+                } else {
                     block = LearningTools.blockFor(call)
                     ok = block != null
                     LearningTools.resultText(call, ok)
@@ -2003,8 +2132,18 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         if (all.isEmpty()) {
             return "资料库是空的，学习者还没有导入任何资料。"
         }
+        val vector = queryVector(prefs.value, query)
+        val embeddings = if (vector != null) {
+            runCatching {
+                dao.embeddingsForSources(all.map { it.id })
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
         val excerpts = withContext(Dispatchers.Default) {
-            SourceRetrieval.retrieve(all, query, limit)
+            SourceRetrieval.retrieveHybrid(
+                all, query, embeddings, vector, limit,
+            )
         }
         if (excerpts.isEmpty()) {
             return "资料库中没有与「$query」相关的内容。"
@@ -2175,7 +2314,8 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         }
         val url = toolArgs(call).optString("url").trim()
         if (url.isEmpty()) return "工具执行失败：url 不能为空。"
-        val result = WebFetcher.fetch(url)
+        val offset = toolArgs(call).optInt("offset", 0).coerceAtLeast(0)
+        val result = WebFetcher.fetch(url, offset = offset)
         if (!result.ok) {
             return "抓取失败：${result.error}"
         }
@@ -2209,6 +2349,882 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 }
         }
     }
+
+    private fun customToolSchemas(
+        currentPrefs: AppPreferences,
+    ): List<JSONObject> =
+        if (!currentPrefs.customToolsEnabled) {
+            emptyList()
+        } else {
+            CustomTools.parse(currentPrefs.customToolsJson)
+                .filter { it.enabled }
+                .distinctBy { CustomTools.toolName(it) }
+                .map { CustomTools.toToolSchema(it) }
+        }
+
+    // ---------- v0.10.0 全实力工具 ----------
+
+    private suspend fun toolSaveNote(call: ToolCallData): String {
+        val args = toolArgs(call)
+        val title = args.optString("title").trim()
+        val content = args.optString("content").trim()
+        if (title.isEmpty() || content.isEmpty()) {
+            return "工具执行失败：title/content 不能为空，请修正后重试一次。"
+        }
+        val now = System.currentTimeMillis()
+        val id = dao.insertSource(
+            SourceEntity(title = title, content = content, createdAt = now, updatedAt = now, origin = "笔记"),
+        )
+        maybeEmbedSource(id, title, content)
+        return "笔记「$title」已保存到资料库（id=$id），之后可用 search_sources 检索。"
+    }
+
+    private suspend fun toolCreateTask(call: ToolCallData): String {
+        val args = toolArgs(call)
+        val title = args.optString("title").trim()
+        if (title.isEmpty()) return "工具执行失败：title 不能为空。"
+        val dateKey = args.optString("dateKey").trim()
+            .takeIf { it.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) }
+            ?: Growth.todayKey()
+        val goalTitle = args.optString("goalTitle").trim()
+        val now = System.currentTimeMillis()
+        var goalId = goals.value.firstOrNull {
+            !it.archived && (goalTitle.isEmpty() || it.title == goalTitle)
+        }?.id
+        if (goalId == null) {
+            goalId = dao.insertGoal(
+                GoalEntity(
+                    title = goalTitle.ifEmpty { "学习任务" },
+                    createdAt = now,
+                ),
+            )
+        }
+        dao.insertGoalTask(
+            GoalTaskEntity(
+                goalId = goalId, title = title, dateKey = dateKey, createdAt = now,
+            ),
+        )
+        return "任务「$title」已创建，日期 $dateKey，已显示在今日页。"
+    }
+
+    private suspend fun toolUpdateGoal(call: ToolCallData): String {
+        val args = toolArgs(call)
+        val title = args.optString("title").trim()
+        if (title.isEmpty()) return "工具执行失败：title 不能为空。"
+        val now = System.currentTimeMillis()
+        val deadlineDays = args.optInt("deadlineDays", 0)
+        val daily = args.optInt("dailyMinutes", 0)
+        val existing = goals.value.firstOrNull { it.title == title && !it.archived }
+        if (existing != null) {
+            dao.updateGoal(
+                existing.copy(
+                    deadlineAt = if (deadlineDays > 0) {
+                        now + deadlineDays * 86_400_000L
+                    } else {
+                        existing.deadlineAt
+                    },
+                    dailyMinutes = if (daily > 0) daily else existing.dailyMinutes,
+                ),
+            )
+            return "目标「$title」已更新。"
+        }
+        dao.insertGoal(
+            GoalEntity(
+                title = title,
+                deadlineAt = if (deadlineDays > 0) now + deadlineDays * 86_400_000L else 0,
+                dailyMinutes = if (daily > 0) daily else 20,
+                createdAt = now,
+            ),
+        )
+        return "目标「$title」已创建。"
+    }
+
+    private suspend fun toolScheduleReview(call: ToolCallData): String {
+        val args = toolArgs(call)
+        val concept = args.optString("concept").trim()
+        if (concept.isEmpty()) return "工具执行失败：concept 不能为空。"
+        val inDays = args.optInt("inDays", 1).coerceIn(0, 60)
+        val now = System.currentTimeMillis()
+        val existing = dao.conceptByName(concept)
+        dao.upsertConcept(
+            (existing ?: ConceptEntity(name = concept, mastery = 0.3)).copy(
+                nextReviewAt = now + inDays * 86_400_000L,
+                updatedAt = now,
+            ),
+        )
+        return "概念「$concept」已安排在 $inDays 天后复习。"
+    }
+
+    private suspend fun toolAddWrongAnswer(call: ToolCallData): String {
+        val args = toolArgs(call)
+        val question = args.optString("question").trim()
+        val options = args.optJSONArray("options")
+        if (question.isEmpty() || options == null || options.length() < 2) {
+            return "工具执行失败：question/options 不完整，请修正后重试一次。"
+        }
+        val selected = args.optInt("selectedIndex", -1)
+        val answer = args.optInt("answerIndex", -1)
+        if (selected !in 0 until options.length() ||
+            answer !in 0 until options.length()
+        ) {
+            return "工具执行失败：下标超出选项范围。"
+        }
+        if (dao.openWrongByQuestion(question) != null) {
+            return "这道题已在错题本中，未重复添加。"
+        }
+        dao.insertWrongAnswer(
+            WrongAnswerEntity(
+                question = question,
+                optionsJson = options.toString(),
+                selectedIndex = selected,
+                answerIndex = answer,
+                explanation = args.optString("explanation").trim(),
+                concept = args.optString("concept").trim().ifEmpty { null },
+                createdAt = System.currentTimeMillis(),
+            ),
+        )
+        return "已记入错题本，复习时会出现。"
+    }
+
+    private suspend fun toolUpdateConcept(call: ToolCallData): String {
+        val args = toolArgs(call)
+        val concept = args.optString("concept").trim()
+        val evidence = args.optString("evidence").trim()
+        if (concept.isEmpty() || evidence.isEmpty() || !args.has("mastery")) {
+            return "工具执行失败：concept/mastery/evidence 必填。"
+        }
+        val mastery = args.optDouble("mastery", 0.5).coerceIn(0.0, 1.0)
+        val confidence = args.optDouble("confidence", 0.7).coerceIn(0.0, 1.0)
+        val now = System.currentTimeMillis()
+        val existing = dao.conceptByName(concept)
+        dao.upsertConcept(
+            (existing ?: ConceptEntity(name = concept, mastery = mastery)).copy(
+                mastery = mastery,
+                misconception = args.optString("misconception").trim()
+                    .ifEmpty { existing?.misconception },
+                lastReviewedAt = now,
+                updatedAt = now,
+            ),
+        )
+        dao.insertEvidence(
+            ConceptEvidenceEntity(
+                concept = concept,
+                evidence = evidence,
+                confidence = confidence,
+                masteryAfter = mastery,
+                createdAt = now,
+            ),
+        )
+        return "概念「$concept」掌握度已更新为 " +
+            "${(mastery * 100).toInt()}%，证据已记录。"
+    }
+
+    private suspend fun toolSetReminder(call: ToolCallData): String {
+        val args = toolArgs(call)
+        val title = args.optString("title").trim()
+        val minutes = args.optInt("minutesFromNow", 0)
+        if (title.isEmpty() || minutes < 1) {
+            return "工具执行失败：title/minutesFromNow 不正确。"
+        }
+        val now = System.currentTimeMillis()
+        val triggerAt = now + minutes * 60_000L
+        val id = dao.insertReminder(
+            ReminderEntity(
+                title = title, triggerAt = triggerAt, done = false, createdAt = now,
+            ),
+        )
+        runCatching {
+            ReminderScheduler.schedule(getApplication(), id, title, triggerAt)
+        }
+        return "提醒「$title」已设置，$minutes 分钟后通知（需系统通知权限）。"
+    }
+
+    /** ask_user: publish request, suspend until UI answers / timeout. */
+    private suspend fun toolAskUser(call: ToolCallData): String {
+        val args = toolArgs(call)
+        val question = args.optString("question").trim()
+        val optionsArray = args.optJSONArray("options")
+        val options = buildList {
+            if (optionsArray != null) {
+                for (i in 0 until optionsArray.length()) {
+                    val item = optionsArray.optString(i).trim()
+                    if (item.isNotEmpty()) add(item)
+                }
+            }
+        }.take(4)
+        if (question.isEmpty() || options.size < 2) {
+            return "工具执行失败：question 与至少 2 个 options 必填。"
+        }
+        val deferred = CompletableDeferred<String>()
+        _askRequest.value = AskRequest(question, options, deferred)
+        return try {
+            val answer = withTimeoutOrNull(5 * 60_000L) { deferred.await() }
+            if (answer == null) {
+                "学习者未在 5 分钟内回答。请按最合理默认继续，并说明你的假设，不要再次提问。"
+            } else {
+                "学习者回答：$answer。请据此继续。"
+            }
+        } finally {
+            if (_askRequest.value?.deferred === deferred) {
+                _askRequest.value = null
+            }
+        }
+    }
+
+    fun answerAsk(text: String) {
+        val request = _askRequest.value ?: return
+        _askRequest.value = null
+        request.deferred.complete(text.trim().ifEmpty { "（未填写）" })
+    }
+
+    fun cancelAsk() = answerAsk("跳过这个问题，你看着办")
+
+    private suspend fun toolUpdatePlan(call: ToolCallData): String {
+        val stepsArray = toolArgs(call).optJSONArray("steps")
+            ?: return "工具执行失败：steps 必填。"
+        val steps = buildList {
+            for (i in 0 until stepsArray.length()) {
+                val obj = stepsArray.optJSONObject(i) ?: continue
+                val title = obj.optString("title").trim()
+                if (title.isEmpty()) continue
+                val status = obj.optString("status").trim()
+                    .takeIf { it in setOf("todo", "doing", "done") } ?: "todo"
+                add(AgentPlanStep(title, status))
+            }
+        }.take(12)
+        if (steps.isEmpty()) return "工具执行失败：steps 为空。"
+        _agentPlan.value = steps
+        val done = steps.count { it.status == "done" }
+        return "计划已更新：$done/${steps.size} 完成。继续推进下一步，完成后再次 update_plan。"
+    }
+
+    fun clearAgentPlan() { _agentPlan.value = emptyList() }
+
+    private suspend fun toolSaveLongMemory(call: ToolCallData): String {
+        val args = toolArgs(call)
+        val text = args.optString("text").trim()
+        if (text.isEmpty()) return "工具执行失败：text 不能为空。"
+        val now = System.currentTimeMillis()
+        dao.insertLongMemory(
+            LongMemoryEntity(
+                text = text.take(500),
+                kind = args.optString("kind").trim().ifEmpty { "结论" },
+                createdAt = now,
+                updatedAt = now,
+            ),
+        )
+        return "已保存为长期记忆，跨会话有效。"
+    }
+
+    private fun toolSearchLongMemory(call: ToolCallData): String {
+        val query = toolArgs(call).optString("query").trim()
+        val all = longMemory.value
+        val hits = if (query.isEmpty()) {
+            all.take(20)
+        } else {
+            all.filter { it.text.contains(query) || it.kind.contains(query) }
+                .take(20)
+        }
+        if (hits.isEmpty()) return "长期记忆中没有相关条目。"
+        return JSONObject().apply {
+            put("memories", JSONArray().apply {
+                hits.forEach { m ->
+                    put(JSONObject().apply {
+                        put("kind", m.kind)
+                        put("text", m.text)
+                    })
+                }
+            })
+        }.toString()
+    }
+
+    private fun generatedDir(): File =
+        File(getApplication<Application>().filesDir, "generated")
+            .apply { mkdirs() }
+
+    /** Returns result text; block via [blockOut]. */
+    private suspend fun toolCreateFile(
+        call: ToolCallData,
+        blockOut: (String) -> Unit,
+    ): String {
+        val args = toolArgs(call)
+        val rawName = args.optString("name").trim()
+        val content = args.optString("content")
+        if (rawName.isEmpty() || content.isEmpty()) {
+            return "工具执行失败：name/content 不能为空。"
+        }
+        val safeName = rawName.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .take(80).ifEmpty { "文件.md" }
+        val file = File(generatedDir(), "${System.currentTimeMillis()}_$safeName")
+        withContext(Dispatchers.IO) { file.writeText(content) }
+        blockOut(
+            "```plenara-file\n" + JSONObject().apply {
+                put("name", safeName)
+                put("path", file.absolutePath)
+                put("size", file.length())
+                put("kind", safeName.substringAfterLast('.', "txt"))
+            }.toString() + "\n```",
+        )
+        return "文件「$safeName」已生成（${file.length()} 字节），学习者可在消息内预览/分享/存资料库。"
+    }
+
+    private suspend fun toolExportFlashcards(
+        call: ToolCallData,
+        blockOut: (String) -> Unit,
+    ): String {
+        val concept = toolArgs(call).optString("concept").trim()
+        val cards = flashcards.value.filter {
+            concept.isEmpty() || it.concept == concept
+        }
+        if (cards.isEmpty()) return "没有可导出的闪卡。"
+        fun csvCell(text: String): String =
+            "\"" + text.replace("\"", "\"\"").replace("\n", "<br>") + "\""
+        val csv = buildString {
+            append("#separator:Comma\n#html:true\n")
+            cards.forEach { card ->
+                append(csvCell(card.front)).append(',')
+                append(csvCell(card.back)).append(',')
+                append(csvCell(card.concept ?: "")).append('\n')
+            }
+        }
+        val name = "plenara-闪卡-${Growth.todayKey()}.csv"
+        val file = File(generatedDir(), "${System.currentTimeMillis()}_$name")
+        withContext(Dispatchers.IO) { file.writeText(csv) }
+        blockOut(
+            "```plenara-file\n" + JSONObject().apply {
+                put("name", name)
+                put("path", file.absolutePath)
+                put("size", file.length())
+                put("kind", "csv")
+            }.toString() + "\n```",
+        )
+        return "已导出 ${cards.size} 张闪卡为 Anki 兼容 CSV（正面,背面,标签）。"
+    }
+
+    private suspend fun toolGenerateImage(
+        call: ToolCallData,
+        config: ProviderProfile,
+        currentPrefs: AppPreferences,
+        blockOut: (String) -> Unit,
+    ): String {
+        if (!currentPrefs.imageGenEnabled) {
+            return "工具执行失败：用户未开启生图（我的→模型与 Agent）。"
+        }
+        val prompt = toolArgs(call).optString("prompt").trim()
+        if (prompt.isEmpty()) return "工具执行失败：prompt 不能为空。"
+        val model = currentPrefs.imageModel.trim()
+        if (model.isEmpty()) {
+            return "工具执行失败：未配置生图模型名，请提示学习者去设置填写。"
+        }
+        val key = keyChoices(config).firstOrNull()?.plain.orEmpty()
+        if (key.isBlank()) return "工具执行失败：当前配置没有 API Key。"
+        val base = normalizeBaseUrl(config.baseUrl).trimEnd('/')
+        val url = if (base.endsWith("/chat/completions")) {
+            base.removeSuffix("/chat/completions") + "/images/generations"
+        } else {
+            "$base/images/generations"
+        }
+        val body = JSONObject().apply {
+            put("model", model)
+            put("prompt", prompt)
+            put("n", 1)
+            put("size", "1024x1024")
+        }.toString()
+        val bytes = withContext(Dispatchers.IO) {
+            val client = okhttp3.OkHttpClient.Builder()
+                .connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            val request = okhttp3.Request.Builder().url(url)
+                .header("Authorization", "Bearer $key")
+                .post(
+                    okhttp3.RequestBody.create(
+                        okhttp3.MediaType.parse("application/json"), body,
+                    ),
+                ).build()
+            client.newCall(request).execute().use { response ->
+                val text = response.body()?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw ChatException(
+                        "生图失败 HTTP ${response.code()}：" +
+                            text.take(200) +
+                            "（该提供商可能不支持生图）",
+                        response.code(),
+                    )
+                }
+                val data = JSONObject(text).optJSONArray("data")
+                    ?.optJSONObject(0)
+                    ?: throw ChatException("生图失败：响应无图片数据")
+                val b64 = data.optString("b64_json")
+                if (b64.isNotBlank()) {
+                    Base64.decode(b64, Base64.DEFAULT)
+                } else {
+                    val imageUrl = data.optString("url")
+                    if (imageUrl.isBlank()) {
+                        throw ChatException("生图失败：响应无图片地址")
+                    }
+                    val download = okhttp3.Request.Builder()
+                        .url(imageUrl).build()
+                    client.newCall(download).execute().use { img ->
+                        if (!img.isSuccessful) {
+                            throw ChatException("生图下载失败 HTTP ${img.code()}")
+                        }
+                        img.body()?.bytes()
+                            ?: throw ChatException("生图下载为空")
+                    }
+                }
+            }
+        }
+        val file = File(
+            generatedDir(), "${System.currentTimeMillis()}_image.png",
+        )
+        withContext(Dispatchers.IO) { file.writeBytes(bytes) }
+        blockOut(
+            "```plenara-image\n" + JSONObject().apply {
+                put("path", file.absolutePath)
+                put("prompt", prompt)
+            }.toString() + "\n```",
+        )
+        return "图片已生成并展示给学习者。简要说明这张图表达什么即可。"
+    }
+
+    /**
+     * delegate: 1-3 sub-agents in parallel, read-only tools, own
+     * context, no recursion. Results summarized back to the caller.
+     */
+    private suspend fun toolDelegate(
+        call: ToolCallData,
+        config: ProviderProfile,
+        currentPrefs: AppPreferences,
+    ): String {
+        val tasksArray = toolArgs(call).optJSONArray("tasks")
+            ?: return "工具执行失败：tasks 必填。"
+        val tasks = buildList {
+            for (i in 0 until tasksArray.length()) {
+                val obj = tasksArray.optJSONObject(i) ?: continue
+                val title = obj.optString("title").trim()
+                val instruction = obj.optString("instruction").trim()
+                if (instruction.isNotEmpty()) {
+                    add(title.ifEmpty { "子任务${i + 1}" } to instruction)
+                }
+            }
+        }.take(3)
+        if (tasks.isEmpty()) return "工具执行失败：tasks 为空。"
+        val model = primaryModel(config, currentPrefs, forcePro = false)
+        if (model.isBlank()) return "工具执行失败：没有可用模型。"
+        val key = keyChoices(config).firstOrNull()
+            ?: return "工具执行失败：没有可用 API Key。"
+        // Read-only tool subset (filter full schema by name).
+        val fullTools = JSONArray(
+            LearningTools.toolsJson(
+                includeWebSearch = searchToolAvailable(currentPrefs),
+                includeFetchUrl = currentPrefs.agentWebFetchEnabled,
+                includeRunJs = currentPrefs.agentJsEnabled,
+                includeAskUser = false,
+                includeDelegate = false,
+                includeImageGen = false,
+            ),
+        )
+        val readOnly = JSONArray()
+        for (i in 0 until fullTools.length()) {
+            val item = fullTools.optJSONObject(i) ?: continue
+            val name = item.optJSONObject("function")?.optString("name")
+                .orEmpty()
+            if (LearningTools.isReadTool(name) || name == "run_js") {
+                readOnly.put(item)
+            }
+        }
+        val settings = ProviderSettings(
+            baseUrl = normalizeBaseUrl(config.baseUrl),
+            model = model,
+            apiKey = key.plain,
+        )
+        val results = coroutineScope {
+            tasks.map { (title, instruction) ->
+                async {
+                    title to runCatching {
+                        var turns = listOf(
+                            ChatTurn(
+                                "system",
+                                "你是 PLENARA 的子代理，只完成分配的子任务。" +
+                                    "可用只读工具查证。输出简洁、结构化、" +
+                                    "标注依据，不要寒暄，不要提及你是子代理。",
+                            ),
+                            ChatTurn("user", instruction),
+                        )
+                        var finalText = ""
+                        for (round in 0 until 4) {
+                            val params = buildParams(
+                                config, currentPrefs, model,
+                                forcePro = false,
+                                toolsJson = if (round < 3) {
+                                    readOnly.toString()
+                                } else {
+                                    null
+                                },
+                                streaming = false,
+                            )
+                            val result = chatClient.streamCompletion(
+                                settings = settings,
+                                turns = turns,
+                                params = params,
+                                options = requestOptions(config),
+                            ) { }
+                            finalText = result.text
+                            if (result.toolCalls.isEmpty()) break
+                            val outcomes = executeToolCalls(
+                                result.toolCalls, config, currentPrefs,
+                            )
+                            turns = turns + ChatTurn(
+                                role = "assistant",
+                                content = result.text,
+                                toolCallsJson = rawToolCallsJson(
+                                    result.toolCalls,
+                                ),
+                                reasoningContent = result.reasoning,
+                            ) + result.toolCalls.mapIndexed { index, c ->
+                                ChatTurn(
+                                    role = "tool",
+                                    content = outcomes[index].resultText,
+                                    toolCallId = c.id,
+                                )
+                            }
+                        }
+                        finalText.ifBlank { "（子代理无输出）" }
+                    }.getOrElse { e ->
+                        if (e is CancellationException) throw e
+                        "子任务失败：${e.message ?: e.javaClass.simpleName}"
+                    }
+                }
+            }.map { it.await() }
+        }
+        return buildString {
+            append("子代理结果汇总（请你整合后回答学习者，不要原样转发）：\n")
+            results.forEach { (title, text) ->
+                append("\n## ").append(title).append('\n')
+                append(text.take(3000)).append('\n')
+            }
+        }
+    }
+
+    private suspend fun toolCustom(
+        call: ToolCallData,
+        currentPrefs: AppPreferences,
+    ): String {
+        if (!currentPrefs.customToolsEnabled) {
+            return "工具执行失败：用户未开启自定义工具。"
+        }
+        val defs = CustomTools.parse(currentPrefs.customToolsJson)
+        val def = defs.firstOrNull {
+            it.enabled && CustomTools.toolName(it) == call.name
+        } ?: return "工具执行失败：自定义工具不存在或已停用。"
+        return CustomTools.execute(
+            def, toolArgs(call), currentPrefs.allowIntranetTools,
+        )
+    }
+
+    // ---------- v0.10.0: embedding / import / reminders / widget ----------
+
+    /** Embed one source in background when an embedding model is set. */
+    fun maybeEmbedSource(sourceId: Long, title: String, content: String) {
+        val currentPrefs = prefs.value
+        val model = currentPrefs.embeddingModel.trim()
+        if (model.isEmpty()) return
+        val config = currentPrefs.activeProfile() ?: return
+        val key = keyChoices(config).firstOrNull()?.plain.orEmpty()
+        if (key.isBlank()) return
+        viewModelScope.launch {
+            runCatching {
+                val chunks = SourceRetrieval.chunk(content).take(200)
+                if (chunks.isEmpty()) return@runCatching
+                val vectors = EmbeddingClient().embed(
+                    normalizeBaseUrl(config.baseUrl), key, model, chunks,
+                )
+                dao.deleteEmbeddingsForSource(sourceId)
+                dao.insertEmbeddings(
+                    chunks.mapIndexed { index, chunk ->
+                        SourceEmbeddingEntity(
+                            sourceId = sourceId,
+                            chunkIndex = index,
+                            chunkText = chunk,
+                            vectorJson = VectorMath.toJson(
+                                vectors.getOrElse(index) { FloatArray(0) },
+                            ),
+                            model = model,
+                            createdAt = System.currentTimeMillis(),
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    /** Query vector for hybrid retrieval; null when not configured. */
+    private suspend fun queryVector(
+        currentPrefs: AppPreferences,
+        query: String,
+    ): FloatArray? {
+        val model = currentPrefs.embeddingModel.trim()
+        if (model.isEmpty() || query.isBlank()) return null
+        val config = currentPrefs.activeProfile() ?: return null
+        val key = keyChoices(config).firstOrNull()?.plain.orEmpty()
+        if (key.isBlank()) return null
+        return runCatching {
+            EmbeddingClient().embed(
+                normalizeBaseUrl(config.baseUrl), key, model, listOf(query),
+            ).firstOrNull()
+        }.getOrNull()
+    }
+
+    fun onDailyReminderChanged(enabled: Boolean, hour: Int, minute: Int) {
+        updatePrefs {
+            it.copy(
+                dailyReminderEnabled = enabled,
+                dailyReminderHour = hour.coerceIn(0, 23),
+                dailyReminderMinute = minute.coerceIn(0, 59),
+            )
+        }
+        runCatching {
+            if (enabled) {
+                ReminderScheduler.scheduleDailyReview(
+                    getApplication(), hour, minute,
+                )
+            } else {
+                ReminderScheduler.cancelDailyReview(getApplication())
+            }
+        }
+    }
+
+    /** Import a file (PDF/Office/EPUB/text/image) into the source library. */
+    fun importSourceFile(uri: android.net.Uri, displayName: String) {
+        viewModelScope.launch {
+            _importProgress.value = "正在导入 $displayName…"
+            try {
+                val app = getApplication<Application>()
+                val bytes = withContext(Dispatchers.IO) {
+                    app.contentResolver.openInputStream(uri)?.use {
+                        it.readBytes()
+                    }
+                } ?: throw ChatException("无法读取文件")
+                if (bytes.size > 30 * 1024 * 1024) {
+                    throw ChatException("文件超过 30MB 上限")
+                }
+                val title = displayName.substringBeforeLast('.')
+                    .ifBlank { displayName }
+                when {
+                    FileIngest.isPdf(displayName) ->
+                        importPdfSource(title, bytes)
+                    displayName.lowercase().endsWith(".png") ||
+                        displayName.lowercase().endsWith(".jpg") ||
+                        displayName.lowercase().endsWith(".jpeg") ||
+                        displayName.lowercase().endsWith(".webp") ->
+                        importImageSource(title, bytes)
+                    else -> {
+                        val result = withContext(Dispatchers.Default) {
+                            FileIngest.extractText(displayName, bytes)
+                        }
+                        if (result.error != null) {
+                            throw ChatException(result.error)
+                        }
+                        if (result.text.isBlank()) {
+                            throw ChatException("未能提取到文本")
+                        }
+                        addSource(title, result.text, "文件")
+                        _notice.value = "已导入资料「$title」"
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _error.value = e.message ?: "导入失败"
+            } finally {
+                _importProgress.value = null
+            }
+        }
+    }
+
+    private suspend fun importPdfSource(title: String, bytes: ByteArray) {
+        val app = getApplication<Application>()
+        val pageImages = withContext(Dispatchers.IO) {
+            val temp = File(app.cacheDir, "import_${System.currentTimeMillis()}.pdf")
+            temp.writeBytes(bytes)
+            val images = mutableListOf<String>()
+            try {
+                val fd = android.os.ParcelFileDescriptor.open(
+                    temp, android.os.ParcelFileDescriptor.MODE_READ_ONLY,
+                )
+                android.graphics.pdf.PdfRenderer(fd).use { renderer ->
+                    val pages = minOf(renderer.pageCount, 20)
+                    for (i in 0 until pages) {
+                        _importProgress.value =
+                            "正在渲染 PDF 第 ${i + 1}/$pages 页…"
+                        renderer.openPage(i).use { page ->
+                            val scale = 1600f / maxOf(page.width, 1)
+                            val bitmap = android.graphics.Bitmap.createBitmap(
+                                (page.width * scale).toInt().coerceAtLeast(1),
+                                (page.height * scale).toInt().coerceAtLeast(1),
+                                android.graphics.Bitmap.Config.ARGB_8888,
+                            )
+                            bitmap.eraseColor(android.graphics.Color.WHITE)
+                            page.render(
+                                bitmap, null, null,
+                                android.graphics.pdf.PdfRenderer.Page
+                                    .RENDER_MODE_FOR_DISPLAY,
+                            )
+                            val out = File(
+                                generatedDir(),
+                                "pdf_${System.currentTimeMillis()}_$i.jpg",
+                            )
+                            out.outputStream().use { stream ->
+                                bitmap.compress(
+                                    android.graphics.Bitmap.CompressFormat.JPEG,
+                                    85, stream,
+                                )
+                            }
+                            bitmap.recycle()
+                            images += out.absolutePath
+                        }
+                    }
+                }
+                fd.close()
+            } finally {
+                temp.delete()
+            }
+            images
+        }
+        if (pageImages.isEmpty()) throw ChatException("PDF 无可渲染页面")
+        val config = prefs.value.activeProfile()
+        if (config == null || !config.visionEnabled) {
+            // Keep page images as a note source so nothing is lost.
+            addSource(
+                title,
+                "（PDF 共 ${pageImages.size} 页已渲染为图片；" +
+                    "当前模型未开启识图，未能 OCR。" +
+                    "开启识图后重新导入可提取全文。）",
+                "文件",
+            )
+            _notice.value = "PDF 已导入（未 OCR：当前模型未开启识图）"
+            return
+        }
+        _importProgress.value = "正在用识图模型提取 PDF 文本…"
+        val text = StringBuilder()
+        pageImages.forEachIndexed { index, path ->
+            _importProgress.value =
+                "正在识别 PDF 第 ${index + 1}/${pageImages.size} 页…"
+            val pageText = visionOcr(config, path)
+            text.append("\n\n## 第 ${index + 1} 页\n").append(pageText)
+        }
+        addSource(title, text.toString().trim(), "文件")
+        _notice.value = "PDF「$title」已导入并提取文本"
+    }
+
+    private suspend fun importImageSource(title: String, bytes: ByteArray) {
+        val config = prefs.value.activeProfile()
+        if (!prefs.value.ocrOnImport || config == null ||
+            !config.visionEnabled
+        ) {
+            _notice.value =
+                "图片导入需开启「导入 OCR」且模型支持识图（我的→学习偏好）"
+            return
+        }
+        val file = File(
+            generatedDir(), "${System.currentTimeMillis()}_ocr.jpg",
+        )
+        withContext(Dispatchers.IO) { file.writeBytes(bytes) }
+        _importProgress.value = "正在识别图片文字…"
+        val text = visionOcr(config, file.absolutePath)
+        addSource(title, text, "文件")
+        _notice.value = "图片「$title」已识别入库"
+    }
+
+    /** One vision completion: transcribe image to text. */
+    private suspend fun visionOcr(
+        config: ProviderProfile,
+        imagePath: String,
+    ): String {
+        val model = primaryModel(config, prefs.value, forcePro = false)
+        if (model.isBlank()) throw ChatException("没有可用模型")
+        val key = keyChoices(config).firstOrNull()
+            ?: throw ChatException("没有可用 API Key")
+        val encoded = withContext(Dispatchers.IO) { imageBase64(imagePath) }
+            ?: throw ChatException("图片读取失败")
+        val result = chatClient.streamCompletion(
+            settings = ProviderSettings(
+                baseUrl = normalizeBaseUrl(config.baseUrl),
+                model = model,
+                apiKey = key.plain,
+            ),
+            turns = listOf(
+                ChatTurn(
+                    role = "user",
+                    content = "把这张图片中的全部文字逐字转写出来，" +
+                        "保留段落与表格结构（表格用 Markdown），" +
+                        "公式用 LaTeX。只输出转写结果，不要解释。",
+                    imageBase64 = encoded,
+                ),
+            ),
+            params = buildParams(
+                config, prefs.value, model, forcePro = false,
+                toolsJson = null, thinkingOff = true, streaming = false,
+            ),
+            options = requestOptions(config),
+        ) { }
+        return result.text.trim()
+    }
+
+    /** Save a generated file/image into the source library (file card). */
+    fun saveGeneratedToSources(name: String, path: String) {
+        viewModelScope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching { File(path).readText() }.getOrNull()
+            }
+            if (text.isNullOrBlank()) {
+                _notice.value = "该文件无法以文本存入资料库"
+                return@launch
+            }
+            addSource(name.substringBeforeLast('.'), text, "笔记")
+            _notice.value = "已存入资料库"
+        }
+    }
+
+    /** Shared content arriving while generating: queue, never drop. */
+    fun enqueueShared(text: String, imagePath: String? = null) {
+        viewModelScope.launch {
+            while (_isStreaming.value) delay(500)
+            newSession()
+            delay(50)
+            send(text, imagePath = imagePath)
+        }
+    }
+
+    fun evidenceFlow(concept: String) = dao.observeEvidence(concept)
+
+    private fun displayNameOf(uri: android.net.Uri): String {
+        val app = getApplication<Application>()
+        var name: String? = null
+        runCatching {
+            app.contentResolver.query(
+                uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null, null, null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) name = cursor.getString(0)
+            }
+        }
+        return name?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')
+            ?: "导入文件"
+    }
+
+    fun importPdfSource(uri: android.net.Uri) =
+        importSourceFile(uri, displayNameOf(uri))
+
+    fun importImageSource(uri: android.net.Uri) =
+        importSourceFile(uri, displayNameOf(uri))
+
+    fun deleteLongMemory(id: Long) {
+        viewModelScope.launch { dao.deleteLongMemory(id) }
+    }
+
 
     /** Snapshot of what the first request of this reply contained. */
     private fun captureContextSnapshot(
@@ -2783,6 +3799,19 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 return@withContext false
             }
             dao.updateSessionSummary(session.id, summary, chunk.last().id)
+            if (prefs.value.autoLongMemory && summary.isNotBlank()) {
+                val nowMs = System.currentTimeMillis()
+                runCatching {
+                    dao.insertLongMemory(
+                        LongMemoryEntity(
+                            text = summary.take(400),
+                            kind = "结论",
+                            createdAt = nowMs,
+                            updatedAt = nowMs,
+                        ),
+                    )
+                }
+            }
             if (notify) _notice.value = "对话总结已更新"
             return@withContext true
         } catch (e: ChatException) {
@@ -3149,7 +4178,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
             val now = System.currentTimeMillis()
-            dao.insertSource(
+            val sourceId = dao.insertSource(
                 SourceEntity(
                     title = title.trim().ifBlank { "未命名资料" }.take(80),
                     content = trimmedContent.take(200_000),
@@ -3157,6 +4186,9 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                     updatedAt = now,
                     origin = origin,
                 ),
+            )
+            maybeEmbedSource(
+                sourceId, title, trimmedContent.take(200_000),
             )
             awardXp(5)
             _notice.value = "资料已加入资料库，在学习页勾选后即可引用"
@@ -3181,6 +4213,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     fun deleteSource(source: SourceEntity) {
         viewModelScope.launch {
             dao.deleteSource(source.id)
+            runCatching { dao.deleteEmbeddingsForSource(source.id) }
             _selectedSourceIds.value = _selectedSourceIds.value - source.id
             _notice.value = "资料已删除"
         }
@@ -3872,6 +4905,14 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 dao.deleteAllGoalTasks()
                 dao.deleteAllGoals()
                 dao.deleteAllGrowth()
+            runCatching { dao.deleteAllEmbeddings() }
+            runCatching { dao.deleteAllLongMemory() }
+            runCatching { dao.deleteAllEvidence() }
+            runCatching { dao.deleteAllReminders() }
+                runCatching { dao.deleteAllEmbeddings() }
+                runCatching { dao.deleteAllLongMemory() }
+                runCatching { dao.deleteAllEvidence() }
+                runCatching { dao.deleteAllReminders() }
                 root.optJSONArray("sessions")?.let { array ->
                     for (i in 0 until array.length()) {
                         val o = array.optJSONObject(i) ?: continue
@@ -4084,6 +5125,10 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             dao.deleteAllGoalTasks()
             dao.deleteAllGoals()
             dao.deleteAllGrowth()
+            runCatching { dao.deleteAllEmbeddings() }
+            runCatching { dao.deleteAllLongMemory() }
+            runCatching { dao.deleteAllEvidence() }
+            runCatching { dao.deleteAllReminders() }
             settingsStore.resetAll()
             _currentSessionId.value = null
             _selectedSourceIds.value = emptySet()
