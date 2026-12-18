@@ -52,6 +52,16 @@ data class MessageEntity(
     val speakerName: String? = null,
     /** v3: ARGB color of the speaking tutor. */
     @ColumnInfo(defaultValue = "0") val speakerColor: Long = 0,
+    /** v5: model chain-of-thought (DeepSeek reasoning_content), display only. */
+    val reasoning: String? = null,
+    /** v5: model id that actually produced this reply (routing transparency). */
+    val modelName: String? = null,
+    /** v5: token usage reported by the provider (0 = unknown). */
+    @ColumnInfo(defaultValue = "0") val promptTokens: Int = 0,
+    @ColumnInfo(defaultValue = "0") val completionTokens: Int = 0,
+    @ColumnInfo(defaultValue = "0") val reasoningTokens: Int = 0,
+    @ColumnInfo(defaultValue = "0") val cacheHitTokens: Int = 0,
+    @ColumnInfo(defaultValue = "0") val cacheMissTokens: Int = 0,
 )
 
 /** One tracked concept in the local learner model. */

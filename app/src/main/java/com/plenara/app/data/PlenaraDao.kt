@@ -58,6 +58,15 @@ interface PlenaraDao {
     @Query("SELECT createdAt FROM messages ORDER BY createdAt ASC")
     fun observeMessageTimestamps(): Flow<List<Long>>
 
+    /** v5: per-reply token usage rows for 今日 / 我的 usage stats. */
+    @Query(
+        "SELECT createdAt, promptTokens, completionTokens, reasoningTokens, " +
+            "cacheHitTokens, cacheMissTokens FROM messages " +
+            "WHERE role = 'assistant' AND (promptTokens > 0 OR completionTokens > 0) " +
+            "ORDER BY createdAt ASC",
+    )
+    fun observeUsageRows(): Flow<List<UsageRow>>
+
     // ---- Learner memory ----
 
     @Query("SELECT * FROM concepts ORDER BY nextReviewAt ASC, name ASC")
@@ -268,3 +277,13 @@ interface PlenaraDao {
     @Query("DELETE FROM growth")
     suspend fun deleteAllGrowth()
 }
+
+/** v5: one assistant reply's token usage (Room POJO for aggregate stats). */
+data class UsageRow(
+    val createdAt: Long,
+    val promptTokens: Int,
+    val completionTokens: Int,
+    val reasoningTokens: Int,
+    val cacheHitTokens: Int,
+    val cacheMissTokens: Int,
+)

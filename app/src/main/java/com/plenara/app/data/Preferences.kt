@@ -122,6 +122,15 @@ data class AppPreferences(
     val stylePreset: String = "telegram",
     /** Chat backdrop: "doodle" / "gradient" / "plain". */
     val chatBackground: String = "doodle",
+    // ---- v5 ----
+    /** Floating pill bottom bar (Compact width); off = classic flat bar. */
+    val floatingBottomBar: Boolean = true,
+    /** DeepSeek thinking level: "off" / "low" / "high" / "max". */
+    val deepSeekThinking: String = "high",
+    /** DeepSeek smart routing: Flash normally, Pro+max for hard modes. */
+    val smartRouting: Boolean = false,
+    /** Reasoning card default: "expanded" / "collapsed" / "hidden". */
+    val reasoningDisplay: String = "collapsed",
 ) {
     /** The active profile, falling back to the first one if the id is stale. */
     fun activeProfile(): ProviderProfile? =
@@ -208,6 +217,10 @@ fun AppPreferences.toJson(): String {
     root.put("onboardingDone", onboardingDone)
     root.put("stylePreset", stylePreset)
     root.put("chatBackground", chatBackground)
+    root.put("floatingBottomBar", floatingBottomBar)
+    root.put("deepSeekThinking", deepSeekThinking)
+    root.put("smartRouting", smartRouting)
+    root.put("reasoningDisplay", reasoningDisplay)
     return root.toString()
 }
 
@@ -328,5 +341,13 @@ fun appPreferencesFromJson(json: String): AppPreferences {
         onboardingDone = bool("onboardingDone", defaults.onboardingDone),
         stylePreset = str("stylePreset", defaults.stylePreset),
         chatBackground = str("chatBackground", defaults.chatBackground),
+        floatingBottomBar = bool("floatingBottomBar", defaults.floatingBottomBar),
+        deepSeekThinking = str("deepSeekThinking", defaults.deepSeekThinking)
+            .takeIf { it in setOf("off", "low", "high", "max") }
+            ?: defaults.deepSeekThinking,
+        smartRouting = bool("smartRouting", defaults.smartRouting),
+        reasoningDisplay = str("reasoningDisplay", defaults.reasoningDisplay)
+            .takeIf { it in setOf("expanded", "collapsed", "hidden") }
+            ?: defaults.reasoningDisplay,
     )
 }

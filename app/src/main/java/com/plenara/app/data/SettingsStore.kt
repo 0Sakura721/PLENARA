@@ -21,8 +21,8 @@ data class ProviderSettings(
     val isConfigured: Boolean get() = baseUrl.isNotBlank() && model.isNotBlank() && apiKey.isNotBlank()
 
     companion object {
-        const val DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
-        const val DEFAULT_MODEL = "deepseek-chat"
+        const val DEFAULT_BASE_URL = "https://api.deepseek.com"
+        const val DEFAULT_MODEL = "deepseek-flash"
     }
 }
 

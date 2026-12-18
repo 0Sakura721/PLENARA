@@ -21,7 +21,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         GoalTaskEntity::class,
         GrowthEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class PlenaraDatabase : RoomDatabase() {
@@ -104,6 +104,33 @@ abstract class PlenaraDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v3 -> v4: DeepSeek reasoning / answering-model / token-usage
+         * columns on messages. All v3 data is preserved; old messages
+         * simply have no reasoning or usage recorded.
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE messages ADD COLUMN reasoning TEXT")
+                db.execSQL("ALTER TABLE messages ADD COLUMN modelName TEXT")
+                db.execSQL(
+                    "ALTER TABLE messages ADD COLUMN promptTokens INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE messages ADD COLUMN completionTokens INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE messages ADD COLUMN reasoningTokens INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE messages ADD COLUMN cacheHitTokens INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE messages ADD COLUMN cacheMissTokens INTEGER NOT NULL DEFAULT 0",
+                )
+            }
+        }
+
         @Volatile
         private var instance: PlenaraDatabase? = null
 
@@ -113,9 +140,9 @@ abstract class PlenaraDatabase : RoomDatabase() {
                     context.applicationContext,
                     PlenaraDatabase::class.java,
                     "plenara.db",
-                ).addMigrations(MIGRATION_2_3)
+                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                     // Last resort only (e.g. downgrade / unknown version):
-                    // the 2->3 path above preserves all v2 data.
+                    // the 2->3 and 3->4 paths above preserve all data.
                     .fallbackToDestructiveMigration()
                     .build().also { instance = it }
             }
