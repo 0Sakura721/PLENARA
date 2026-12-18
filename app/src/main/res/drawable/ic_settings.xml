@@ -1,7 +1,42 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- PLENARA v0.9.0 original line icon (24 grid, 1.8 stroke). -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
     android:viewportWidth="24" android:viewportHeight="24">
-    <path android:fillColor="@android:color/white"
-        android:pathData="M3,6h9v2H3zM16,6h5v2h-5zM13.5,4a2.5,2.5 0 1,0 0,5,2.5,2.5 0 0,0 0,-5zM3,11h3v2H3zM10,11h11v2H10zM7.5,9a2.5,2.5 0 1,0 0,5,2.5,2.5 0 0,0 0,-5zM3,16h11v2H3zM18,16h3v2h-3zM16.5,14a2.5,2.5 0 1,0 0,5,2.5,2.5 0 0,0 0,-5z" />
+    <path android:fillColor="@android:color/transparent"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M4.5,7.5 L19.5,7.5" />
+    <path android:fillColor="@android:color/transparent"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M4.5,12 L19.5,12" />
+    <path android:fillColor="@android:color/transparent"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M4.5,16.5 L19.5,16.5" />
+    <path android:fillColor="@android:color/transparent"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M15.5,5.2 a2.3,2.3 0 1,0 0,4.6 a2.3,2.3 0 0,0 0,-4.6" />
+    <path android:fillColor="@android:color/transparent"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M8.5,9.7 a2.3,2.3 0 1,0 0,4.6 a2.3,2.3 0 0,0 0,-4.6" />
+    <path android:fillColor="@android:color/transparent"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M13,14.2 a2.3,2.3 0 1,0 0,4.6 a2.3,2.3 0 0,0 0,-4.6" />
 </vector>
