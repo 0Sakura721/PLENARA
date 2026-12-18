@@ -1,27 +1,57 @@
 package com.plenara.app.ui
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.speech.RecognizerIntent
+import android.view.WindowManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -30,225 +60,989 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.plenara.app.PlenaraViewModel
 import com.plenara.app.agent.MemoryParser
+import com.plenara.app.agent.SystemPrompt
 import com.plenara.app.data.MessageEntity
+import com.plenara.app.data.QuizAttemptEntity
+import com.plenara.app.data.SessionEntity
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
+private val depthLabels = listOf("入门", "基础", "进阶", "深入", "专家")
+
+private val exampleGoals = listOf(
+"我想搞懂傅里叶变换",
+"帮我备考英语四级",
+"从零学 Python",
+"解释量子纠缠",
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SessionScreen(
-    viewModel: PlenaraViewModel,
-    onOpenSettings: () -> Unit,
-    modifier: Modifier = Modifier,
+viewModel: PlenaraViewModel,
+onOpenSettings: () -> Unit,
+modifier: Modifier = Modifier,
 ) {
-    val sessions by viewModel.sessions.collectAsState()
-    val currentSessionId by viewModel.currentSessionId.collectAsState()
-    val messages by viewModel.messages.collectAsState()
-    val streamingText by viewModel.streamingText.collectAsState()
-    val isStreaming by viewModel.isStreaming.collectAsState()
-    val error by viewModel.error.collectAsState()
-    val settings by viewModel.settings.collectAsState()
+val sessions by viewModel.sessions.collectAsState()
+val currentSessionId by viewModel.currentSessionId.collectAsState()
+val messages by viewModel.messages.collectAsState()
+val streamingText by viewModel.streamingText.collectAsState()
+val isStreaming by viewModel.isStreaming.collectAsState()
+val error by viewModel.error.collectAsState()
+val settings by viewModel.settings.collectAsState()
+val prefs by viewModel.prefs.collectAsState()
+val selectedMode by viewModel.selectedMode.collectAsState()
+val selectedDepth by viewModel.selectedDepth.collectAsState()
+val planStates by viewModel.planStates.collectAsState()
+val quizAttempts by viewModel.quizAttempts.collectAsState()
 
-    var input by remember { mutableStateOf("") }
-    var showHistory by remember { mutableStateOf(false) }
-    val listState = rememberLazyListState()
+val context = LocalContext.current
+val clipboard = LocalClipboardManager.current
+val haptic = LocalHapticFeedback.current
+val tts = rememberTtsSpeaker()
 
-    LaunchedEffect(messages.size, streamingText.length) {
-        val target = messages.size + if (isStreaming) 1 else 0
-        if (target > 0) listState.animateScrollToItem(target - 1)
-    }
+var input by remember { mutableStateOf("")}
+var showHistory by remember { mutableStateOf(false)}
+var showLearnSettings by remember { mutableStateOf(true)}
+var searchQuery by remember { mutableStateOf("")}
+var headerMenuExpanded by remember { mutableStateOf(false)}
+var pendingImagePath by remember { mutableStateOf<String?>(null)}
+var pendingAttachmentName by remember { mutableStateOf<String?>(null)}
+var pendingAttachmentText by remember { mutableStateOf<String?>(null)}
+var renameTarget by remember { mutableStateOf<SessionEntity?>(null)}
+var renameText by remember { mutableStateOf("")}
+var deleteTarget by remember { mutableStateOf<SessionEntity?>(null)}
+var editTarget by remember { mutableStateOf<MessageEntity?>(null)}
+var editText by remember { mutableStateOf("")}
 
-    Column(modifier = modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = sessions.firstOrNull { it.id == currentSessionId }?.title ?: "New session",
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(onClick = { showHistory = !showHistory }) {
-                Text(if (showHistory) "Hide history" else "History")
-            }
-            TextButton(
-                onClick = { viewModel.newSession(); showHistory = false },
-                enabled = !isStreaming,
-            ) { Text("New") }
-        }
+val listState = rememberLazyListState()
+val currentSession = sessions.firstOrNull { it.id == currentSessionId}
+val lastUserMessageId = messages.lastOrNull { it.role == "user"}?.id
+val lastAssistantMessageId = messages.lastOrNull { it.role == "assistant"}?.id
 
-        if (showHistory) {
-            if (sessions.isEmpty()) {
-                Text(
-                    "No past sessions yet.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-            } else {
-                LazyColumn(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    items(sessions, key = { it.id }) { session ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            TextButton(
-                                onClick = { viewModel.openSession(session.id); showHistory = false },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(
-                                    session.title,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                            TextButton(onClick = { viewModel.deleteSession(session.id) }) {
-                                Text("Delete")
-                            }
-                        }
-                    }
-                }
-            }
-        }
+LaunchedEffect(messages.size, streamingText.length, isStreaming) {
+val target = messages.size + if (isStreaming) 1 else 0
+if (target > 0) listState.animateScrollToItem(target - 1)
+}
 
-        error?.let { message ->
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Text(message, style = MaterialTheme.typography.bodyMedium)
-                    Row {
-                        if (!settings.isConfigured) {
-                            TextButton(onClick = onOpenSettings) { Text("Open Settings") }
-                        }
-                        TextButton(onClick = { viewModel.dismissError() }) { Text("Dismiss") }
-                    }
-                }
-            }
-        }
+// 保持屏幕常亮
+DisposableEffect(prefs.keepScreenOn) {
+val window = (context as? Activity)?.window
+if (prefs.keepScreenOn) {
+window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+} else {
+window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+}
+onDispose {
+window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+}
+}
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (messages.isEmpty() && !isStreaming) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Text("What do you want to truly understand?", style = MaterialTheme.typography.headlineSmall)
-                    Text(
-                        "State a goal, paste a problem, or name a topic. PLENARA will " +
-                            "diagnose where you are, then teach, question, simulate, and " +
-                            "check — adapting as you go.",
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.padding(top = 10.dp),
-                    )
-                    if (!settings.isConfigured) {
-                        Button(onClick = onOpenSettings, modifier = Modifier.padding(top = 16.dp)) {
-                            Text("Configure your model")
-                        }
-                    }
-                }
-            } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(messages, key = { it.id }) { message -> MessageBubble(message) }
-                    if (isStreaming) {
-                        item(key = "streaming") {
-                            Card(
-                                shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(modifier = Modifier.padding(14.dp)) {
-                                    if (streamingText.isBlank()) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            CircularProgressIndicator()
-                                            Spacer(Modifier.width(12.dp))
-                                            Text("Thinking…")
-                                        }
-                                    } else {
-                                        // Widgets render once the reply is complete;
-                                        // while streaming, show clean text.
-                                        Text(
-                                            MemoryParser.stripForDisplay(streamingText),
-                                            style = MaterialTheme.typography.bodyLarge,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+// 自动朗读新回复（打开历史会话时不朗读旧消息）
+var lastSpokenId by remember { mutableStateOf<Long?>(null)}
+LaunchedEffect(messages, prefs.autoTts) {
+val lastAssistant = messages.lastOrNull { it.role == "assistant"}
+val seen = lastSpokenId
+if (seen == null) {
+lastSpokenId = lastAssistant?.id?: -1L
+} else if (lastAssistant!= null && lastAssistant.id > seen) {
+if (prefs.autoTts) {
+tts.speak(cleanForSpeech(lastAssistant.content))
+}
+lastSpokenId = lastAssistant.id
+}
+}
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            OutlinedTextField(
-                value = input,
-                onValueChange = { input = it },
-                placeholder = { Text("Goal, question, or problem…") },
-                modifier = Modifier.weight(1f),
-                maxLines = 5,
-            )
-            Spacer(Modifier.width(8.dp))
-            Button(
-                onClick = {
-                    viewModel.send(input)
-                    input = ""
-                },
-                enabled = input.isNotBlank() && !isStreaming,
-            ) { Text("Send") }
-        }
-    }
+val imageLauncher = rememberLauncherForActivityResult(
+ActivityResultContracts.GetContent(),
+) { uri: Uri? ->
+if (uri!= null) {
+try {
+val dir = File(context.filesDir, "images")
+dir.mkdirs()
+val file = File(dir, "${System.currentTimeMillis()}.jpg")
+context.contentResolver.openInputStream(uri)?.use { inputStream ->
+file.outputStream().use { output -> inputStream.copyTo(output)}
+}
+if (file.exists() && file.length() > 0) {
+pendingImagePath = file.absolutePath
+}
+} catch (e: Exception) {
+// 读取失败则忽略，用户可以重新选择
+}
+}
+}
+
+val fileLauncher = rememberLauncherForActivityResult(
+ActivityResultContracts.OpenDocument(),
+) { uri: Uri? ->
+if (uri!= null) {
+try {
+val text = context.contentResolver.openInputStream(uri)
+?.bufferedReader()?.use { it.readText()}
+if (text!= null) {
+pendingAttachmentName = queryDisplayName(context, uri)?: "附件"
+pendingAttachmentText = text.take(20000)
+}
+} catch (e: Exception) {
+// 读取失败则忽略
+}
+}
+}
+
+val saveMarkdownLauncher = rememberLauncherForActivityResult(
+ActivityResultContracts.CreateDocument("text/markdown"),
+) { uri: Uri? ->
+if (uri!= null) {
+val markdown = viewModel.currentSessionMarkdown()?: ""
+try {
+context.contentResolver.openOutputStream(uri)?.use { output ->
+output.write(markdown.toByteArray(Charsets.UTF_8))
+}
+} catch (e: Exception) {
+// 写入失败则忽略
+}
+}
+}
+
+val speechLauncher = rememberLauncherForActivityResult(
+ActivityResultContracts.StartActivityForResult(),
+) { result ->
+if (result.resultCode == Activity.RESULT_OK) {
+val spoken = result.data
+?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+?.firstOrNull()
+if (!spoken.isNullOrBlank()) {
+input = if (input.isBlank()) spoken else input + spoken
+}
+}
+}
+
+fun doSend() {
+val body = input.trim()
+if (body.isEmpty() && pendingAttachmentText == null && pendingImagePath == null) return
+val finalText = buildString {
+val attachmentText = pendingAttachmentText
+if (attachmentText!= null) {
+append("【附件：").append(pendingAttachmentName ?: "附件").append("】\n")
+append(attachmentText)
+append("\n\n")
+}
+append(body)
+}
+if (prefs.hapticsEnabled) {
+haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+}
+viewModel.send(finalText, pendingImagePath)
+input = ""
+pendingImagePath = null
+pendingAttachmentName = null
+pendingAttachmentText = null
+}
+
+Column(modifier = modifier.fillMaxSize()) {
+// 顶栏
+Row(
+modifier = Modifier
+.fillMaxWidth()
+.padding(horizontal = 12.dp, vertical = 4.dp),
+verticalAlignment = Alignment.CenterVertically,
+) {
+Text(
+text = currentSession?.title?: "新学习",
+style = MaterialTheme.typography.titleMedium,
+maxLines = 1,
+overflow = TextOverflow.Ellipsis,
+modifier = Modifier.weight(1f),
+)
+TextButton(onClick = { showHistory =!showHistory}) {
+Text(if (showHistory) "收起" else "历史")
+}
+TextButton(
+onClick = { viewModel.newSession(); showHistory = false},
+enabled =!isStreaming,
+) { Text("新建")}
+Box {
+TextButton(onClick = { headerMenuExpanded = true}) { Text("更多")}
+DropdownMenu(
+expanded = headerMenuExpanded,
+onDismissRequest = { headerMenuExpanded = false},
+) {
+DropdownMenuItem(
+text = { Text("重命名")},
+enabled = currentSession!= null,
+onClick = {
+headerMenuExpanded = false
+currentSession?.let {
+renameTarget = it
+renameText = it.title
+}
+},
+)
+DropdownMenuItem(
+text = {
+Text(
+if (currentSession?.pinned == true) "取消置顶" else "置顶",
+)
+},
+enabled = currentSession!= null,
+onClick = {
+headerMenuExpanded = false
+currentSession?.let { viewModel.togglePin(it)}
+},
+)
+DropdownMenuItem(
+text = { Text("导出 Markdown（分享）")},
+enabled = currentSession!= null,
+onClick = {
+headerMenuExpanded = false
+val markdown = viewModel.currentSessionMarkdown()
+if (markdown!= null) {
+val shareIntent = Intent(Intent.ACTION_SEND).apply {
+type = "text/plain"
+putExtra(
+Intent.EXTRA_SUBJECT,
+currentSession?.title?: "PLENARA 学习记录",
+)
+putExtra(Intent.EXTRA_TEXT, markdown)
+}
+context.startActivity(
+Intent.createChooser(shareIntent, "分享会话"),
+)
+}
+},
+)
+DropdownMenuItem(
+text = { Text("保存为文件")},
+enabled = currentSession!= null,
+onClick = {
+headerMenuExpanded = false
+val name = (currentSession?.title?: "PLENARA 学习记录") + ".md"
+saveMarkdownLauncher.launch(name)
+},
+)
+DropdownMenuItem(
+text = { Text("删除会话")},
+enabled = currentSession!= null,
+onClick = {
+headerMenuExpanded = false
+deleteTarget = currentSession
+},
+)
+}
+}
+}
+
+// 学习方式与深度
+Row(
+modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+verticalAlignment = Alignment.CenterVertically,
+) {
+Text(
+"学习方式",
+style = MaterialTheme.typography.labelLarge,
+modifier = Modifier.weight(1f),
+)
+TextButton(onClick = { showLearnSettings =!showLearnSettings}) {
+Text(if (showLearnSettings) "收起" else "展开")
+}
+}
+if (showLearnSettings) {
+LazyRow(
+modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+horizontalArrangement = Arrangement.spacedBy(8.dp),
+) {
+items(SystemPrompt.MODES, key = { it.id}) { mode ->
+FilterChip(
+selected = selectedMode == mode.id,
+onClick = { viewModel.setMode(mode.id)},
+label = { Text(mode.name)},
+)
+}
+}
+SystemPrompt.MODES.firstOrNull { it.id == selectedMode}?.let { mode ->
+Text(
+mode.description,
+style = MaterialTheme.typography.bodySmall,
+color = MaterialTheme.colorScheme.onSurfaceVariant,
+modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+)
+}
+LazyRow(
+modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+horizontalArrangement = Arrangement.spacedBy(8.dp),
+verticalAlignment = Alignment.CenterVertically,
+) {
+item {
+Text("深度", style = MaterialTheme.typography.labelLarge)
+}
+items(depthLabels.indices.toList(), key = { it}) { depth ->
+FilterChip(
+selected = selectedDepth == depth,
+onClick = { viewModel.setDepth(depth)},
+label = { Text(depthLabels[depth])},
+)
+}
+}
+}
+
+// 历史会话面板
+if (showHistory) {
+Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+OutlinedTextField(
+value = searchQuery,
+onValueChange = { searchQuery = it},
+placeholder = { Text("搜索会话")},
+singleLine = true,
+modifier = Modifier.fillMaxWidth(),
+)
+val filtered = sessions.filter {
+searchQuery.isBlank() || it.title.contains(searchQuery, ignoreCase = true)
+}
+if (filtered.isEmpty()) {
+Text(
+if (sessions.isEmpty()) "还没有历史会话。" else "没有找到匹配的会话。",
+style = MaterialTheme.typography.bodyMedium,
+modifier = Modifier.padding(vertical = 10.dp),
+)
+} else {
+LazyColumn(
+modifier = Modifier
+.fillMaxWidth()
+.heightIn(max = 320.dp)
+.padding(top = 8.dp),
+verticalArrangement = Arrangement.spacedBy(6.dp),
+) {
+items(filtered, key = { it.id}) { session ->
+Card(modifier = Modifier.fillMaxWidth()) {
+Row(
+modifier = Modifier
+.fillMaxWidth()
+.padding(horizontal = 12.dp, vertical = 6.dp),
+verticalAlignment = Alignment.CenterVertically,
+) {
+Column(
+modifier = Modifier
+.weight(1f)
+.clickable {
+viewModel.openSession(session.id)
+showHistory = false
+}
+.padding(vertical = 4.dp),
+) {
+Row {
+Text(
+session.title,
+style = MaterialTheme.typography.titleSmall,
+maxLines = 1,
+overflow = TextOverflow.Ellipsis,
+modifier = Modifier.weight(1f, fill = false),
+)
+if (session.pinned) {
+Text(
+" 置顶",
+style = MaterialTheme.typography.labelSmall,
+color = MaterialTheme.colorScheme.primary,
+)
+}
+}
+val modeName = SystemPrompt.MODES
+.firstOrNull { it.id == session.mode}?.name
+?: session.mode
+val dateText = remember(session.updatedAt) {
+SimpleDateFormat("M月d日 HH:mm", Locale.CHINA)
+.format(Date(session.updatedAt))
+}
+Text(
+"$dateText · $modeName",
+style = MaterialTheme.typography.bodySmall,
+color = MaterialTheme.colorScheme.onSurfaceVariant,
+)
+}
+TextButton(onClick = { viewModel.togglePin(session)}) {
+Text(if (session.pinned) "取消置顶" else "置顶")
+}
+TextButton(
+onClick = {
+renameTarget = session
+renameText = session.title
+},
+) { Text("重命名")}
+TextButton(onClick = { deleteTarget = session}) {
+Text("删除")
+}
+}
+}
+}
+}
+}
+}
+}
+
+// 错误提示
+error?.let { message ->
+Card(
+colors = CardDefaults.cardColors(
+containerColor = MaterialTheme.colorScheme.errorContainer,
+),
+modifier = Modifier
+.fillMaxWidth()
+.padding(horizontal = 12.dp, vertical = 6.dp),
+) {
+Column(modifier = Modifier.padding(12.dp)) {
+Text(message, style = MaterialTheme.typography.bodyMedium)
+Row {
+if (!settings.isConfigured) {
+TextButton(onClick = onOpenSettings) { Text("去设置")}
+}
+TextButton(onClick = { viewModel.dismissError()}) { Text("关闭")}
+}
+}
+}
+}
+
+// 消息区
+Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+if (messages.isEmpty() &&!isStreaming) {
+Column(
+modifier = Modifier
+.fillMaxSize()
+.verticalScroll(rememberScrollState())
+.padding(24.dp),
+verticalArrangement = Arrangement.Center,
+) {
+Text(
+"你想真正搞懂什么？",
+style = MaterialTheme.typography.headlineSmall,
+)
+Text(
+"说出一个目标、贴一道题，或报一个主题。PLENARA 会先判断你的起点，" +
+"再讲解、提问、模拟、检查，随你的表现调整节奏。",
+style = MaterialTheme.typography.bodyLarge,
+modifier = Modifier.padding(top = 10.dp),
+)
+Spacer(Modifier.height(16.dp))
+FlowRow(
+horizontalArrangement = Arrangement.spacedBy(8.dp),
+verticalArrangement = Arrangement.spacedBy(8.dp),
+) {
+exampleGoals.forEach { goal ->
+AssistChip(
+onClick = { input = goal},
+label = { Text(goal)},
+)
+}
+}
+if (!settings.isConfigured) {
+Button(
+onClick = onOpenSettings,
+modifier = Modifier.padding(top = 16.dp),
+) { Text("先配置模型")}
+}
+}
+} else {
+LazyColumn(
+state = listState,
+modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+verticalArrangement = Arrangement.spacedBy(10.dp),
+) {
+items(messages, key = { it.id}) { message ->
+MessageRow(
+viewModel = viewModel,
+message = message,
+bubbleStyle = prefs.bubbleStyle,
+cornerRadius = prefs.cornerRadius,
+showAvatar = prefs.showAvatar,
+showTimestamp = prefs.showTimestamp,
+widgetsEnabled = prefs.widgetsEnabled,
+isLastUser = message.id == lastUserMessageId,
+isLastAssistant = message.id == lastAssistantMessageId,
+quizAttempt = quizAttempts[message.id],
+planChecked = planStates[message.id]?: emptySet(),
+onCopy = {
+clipboard.setText(
+AnnotatedString(
+MemoryParser.stripForDisplay(message.content),
+),
+)
+},
+onSpeak = { tts.speak(cleanForSpeech(message.content))},
+onEditRequest = {
+editTarget = message
+editText = message.content
+},
+)
+}
+if (isStreaming) {
+item(key = "streaming") {
+Card(
+shape = RoundedCornerShape(prefs.cornerRadius.dp),
+colors = CardDefaults.cardColors(
+containerColor = MaterialTheme.colorScheme.surfaceVariant,
+),
+modifier = Modifier.fillMaxWidth(),
+) {
+Column(modifier = Modifier.padding(14.dp)) {
+if (streamingText.isBlank()) {
+Row(verticalAlignment = Alignment.CenterVertically) {
+CircularProgressIndicator(
+modifier = Modifier.size(20.dp),
+)
+Spacer(Modifier.width(12.dp))
+Text("思考中…")
+}
+} else {
+MarkdownText(
+text = MemoryParser.stripForDisplay(streamingText),
+)
+}
+}
+}
+}
+}
+}
+}
+}
+
+// 快捷指令
+if (prefs.quickPrompts.isNotEmpty()) {
+LazyRow(
+modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+horizontalArrangement = Arrangement.spacedBy(8.dp),
+) {
+items(prefs.quickPrompts) { prompt ->
+AssistChip(
+onClick = {
+if (!isStreaming) {
+if (prefs.hapticsEnabled) {
+haptic.performHapticFeedback(
+HapticFeedbackType.TextHandleMove,
+)
+}
+viewModel.send(prompt)
+}
+},
+label = { Text(prompt)},
+)
+}
+}
+}
+
+// 待发送附件预览
+if (pendingImagePath!= null || pendingAttachmentName!= null) {
+Row(
+modifier = Modifier
+.fillMaxWidth()
+.padding(horizontal = 12.dp, vertical = 4.dp),
+verticalAlignment = Alignment.CenterVertically,
+) {
+pendingImagePath?.let { path ->
+val bitmap = remember(path) {
+try {
+BitmapFactory.decodeFile(path)?.asImageBitmap()
+} catch (e: Exception) {
+null
+}
+}
+if (bitmap!= null) {
+Image(
+bitmap = bitmap,
+contentDescription = "待发送图片",
+contentScale = ContentScale.Crop,
+modifier = Modifier
+.size(48.dp)
+.clip(RoundedCornerShape(8.dp)),
+)
+Spacer(Modifier.width(8.dp))
+}
+Text("已添加图片", style = MaterialTheme.typography.bodyMedium)
+TextButton(onClick = { pendingImagePath = null}) { Text("移除")}
+}
+pendingAttachmentName?.let { name ->
+Text(
+"附件：$name",
+style = MaterialTheme.typography.bodyMedium,
+maxLines = 1,
+overflow = TextOverflow.Ellipsis,
+modifier = Modifier.weight(1f, fill = false),
+)
+TextButton(
+onClick = {
+pendingAttachmentName = null
+pendingAttachmentText = null
+},
+) { Text("移除")}
+}
+}
+}
+
+// 输入区
+Row(
+modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+verticalAlignment = Alignment.CenterVertically,
+) {
+TextButton(onClick = { imageLauncher.launch("image/*")}) { Text("图片")}
+TextButton(
+onClick = {
+fileLauncher.launch(
+arrayOf("text/plain", "text/markdown", "text/*", "application/json"),
+)
+},
+) { Text("文件")}
+TextButton(
+onClick = {
+val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+putExtra(
+RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
+)
+putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+putExtra(RecognizerIntent.EXTRA_PROMPT, "请说话")
+}
+try {
+speechLauncher.launch(intent)
+} catch (e: ActivityNotFoundException) {
+// 设备没有语音识别服务时忽略
+}
+},
+) { Text("语音")}
+Spacer(Modifier.weight(1f))
+if (prefs.autoTts) {
+TextButton(onClick = { tts.stop()}) { Text("停止朗读")}
+}
+}
+Row(
+modifier = Modifier
+.fillMaxWidth()
+.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+verticalAlignment = Alignment.Bottom,
+) {
+OutlinedTextField(
+value = input,
+onValueChange = { input = it},
+placeholder = { Text("说说你想学什么，或贴一道题…")},
+modifier = Modifier.weight(1f),
+maxLines = 5,
+)
+Spacer(Modifier.width(8.dp))
+if (isStreaming) {
+Button(onClick = { viewModel.stopGeneration()}) { Text("停止")}
+} else {
+Button(
+onClick = { doSend()},
+enabled = input.isNotBlank() ||
+pendingAttachmentText!= null ||
+pendingImagePath!= null,
+) { Text("发送")}
+}
+}
+}
+
+// 重命名对话框
+renameTarget?.let { session ->
+AlertDialog(
+onDismissRequest = { renameTarget = null},
+title = { Text("重命名会话")},
+text = {
+OutlinedTextField(
+value = renameText,
+onValueChange = { renameText = it},
+label = { Text("会话标题")},
+singleLine = true,
+modifier = Modifier.fillMaxWidth(),
+)
+},
+confirmButton = {
+TextButton(
+onClick = {
+val title = renameText.trim()
+if (title.isNotEmpty()) {
+viewModel.renameSession(session.id, title)
+}
+renameTarget = null
+},
+) { Text("保存")}
+},
+dismissButton = {
+TextButton(onClick = { renameTarget = null}) { Text("取消")}
+},
+)
+}
+
+// 删除确认对话框
+deleteTarget?.let { session ->
+AlertDialog(
+onDismissRequest = { deleteTarget = null},
+title = { Text("删除会话？")},
+text = { Text("确定要删除「${session.title}」吗？此操作无法撤销。")},
+confirmButton = {
+TextButton(
+onClick = {
+viewModel.deleteSession(session.id)
+deleteTarget = null
+},
+) { Text("删除")}
+},
+dismissButton = {
+TextButton(onClick = { deleteTarget = null}) { Text("取消")}
+},
+)
+}
+
+// 编辑重发对话框
+editTarget?.let { message ->
+AlertDialog(
+onDismissRequest = { editTarget = null},
+title = { Text("编辑重发")},
+text = {
+OutlinedTextField(
+value = editText,
+onValueChange = { editText = it},
+label = { Text("消息内容")},
+minLines = 3,
+modifier = Modifier.fillMaxWidth(),
+)
+},
+confirmButton = {
+TextButton(
+onClick = {
+val text = editText.trim()
+if (text.isNotEmpty()) {
+viewModel.editAndResend(message, text)
+}
+editTarget = null
+},
+) { Text("重新发送")}
+},
+dismissButton = {
+TextButton(onClick = { editTarget = null}) { Text("取消")}
+},
+)
+}
 }
 
 @Composable
-private fun MessageBubble(message: MessageEntity) {
-    val isUser = message.role == "user"
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
-    ) {
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = if (isUser) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant
-                },
-            ),
-            modifier = if (isUser) Modifier.fillMaxWidth(0.88f) else Modifier.fillMaxWidth(),
-        ) {
-            Box(modifier = Modifier.padding(14.dp)) {
-                if (isUser) {
-                    Text(message.content, style = MaterialTheme.typography.bodyLarge)
-                } else {
-                    MessageContent(raw = message.content)
-                }
-            }
-        }
-    }
+private fun MessageRow(
+viewModel: PlenaraViewModel,
+message: MessageEntity,
+bubbleStyle: String,
+cornerRadius: Float,
+showAvatar: Boolean,
+showTimestamp: Boolean,
+widgetsEnabled: Boolean,
+isLastUser: Boolean,
+isLastAssistant: Boolean,
+quizAttempt: QuizAttemptEntity?,
+planChecked: Set<Int>,
+onCopy: () -> Unit,
+onSpeak: () -> Unit,
+onEditRequest: () -> Unit,
+) {
+val isUser = message.role == "user"
+var menuExpanded by remember { mutableStateOf(false)}
+
+Row(
+modifier = Modifier.fillMaxWidth(),
+verticalAlignment = Alignment.Top,
+) {
+if (!isUser && showAvatar) {
+AvatarCircle(text = "P", isUser = false)
+Spacer(Modifier.width(8.dp))
+}
+Column(
+modifier = Modifier.weight(1f),
+horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
+) {
+val bubbleModifier = when (bubbleStyle) {
+"card" -> Modifier
+.fillMaxWidth()
+.clip(RoundedCornerShape(cornerRadius.dp))
+.background(MaterialTheme.colorScheme.surfaceVariant)
+.padding(14.dp)
+"minimal" -> Modifier
+.fillMaxWidth()
+.padding(vertical = 6.dp, horizontal = 2.dp)
+else -> Modifier
+.fillMaxWidth(if (isUser) 0.85f else 0.95f)
+.clip(RoundedCornerShape(cornerRadius.dp))
+.background(
+if (isUser) {
+MaterialTheme.colorScheme.primaryContainer
+} else {
+MaterialTheme.colorScheme.surfaceVariant
+},
+)
+.padding(14.dp)
+}
+Column(modifier = bubbleModifier) {
+message.imagePath?.let { path ->
+val bitmap = remember(path) {
+try {
+BitmapFactory.decodeFile(path)?.asImageBitmap()
+} catch (e: Exception) {
+null
+}
+}
+if (bitmap!= null) {
+Image(
+bitmap = bitmap,
+contentDescription = "图片",
+contentScale = ContentScale.Crop,
+modifier = Modifier
+.fillMaxWidth()
+.height(180.dp)
+.clip(RoundedCornerShape(12.dp)),
+)
+Spacer(Modifier.height(8.dp))
+}
+}
+if (message.content.isNotBlank()) {
+if (isUser) {
+MarkdownText(text = message.content)
+} else {
+MessageContent(
+raw = message.content,
+messageId = message.id,
+widgetsEnabled = widgetsEnabled,
+quizAttempt = quizAttempt,
+planChecked = planChecked,
+onQuizAnswer = { selected, correct, concept ->
+viewModel.recordQuiz(message.id, selected, correct, concept)
+},
+onPlanToggle = { index, checked ->
+viewModel.togglePlanStep(message.id, index, checked)
+},
+)
+}
+}
+}
+if (bubbleStyle == "minimal") {
+HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
+}
+Row(verticalAlignment = Alignment.CenterVertically) {
+if (showTimestamp) {
+val timeText = remember(message.createdAt) {
+SimpleDateFormat("HH:mm", Locale.CHINA)
+.format(Date(message.createdAt))
+}
+Text(
+timeText,
+style = MaterialTheme.typography.bodySmall,
+color = MaterialTheme.colorScheme.onSurfaceVariant,
+)
+}
+Box {
+TextButton(onClick = { menuExpanded = true}) { Text("更多")}
+DropdownMenu(
+expanded = menuExpanded,
+onDismissRequest = { menuExpanded = false},
+) {
+DropdownMenuItem(
+text = { Text("复制")},
+onClick = {
+menuExpanded = false
+onCopy()
+},
+)
+if (!isUser) {
+DropdownMenuItem(
+text = { Text("朗读")},
+onClick = {
+menuExpanded = false
+onSpeak()
+},
+)
+}
+if (isUser && isLastUser) {
+DropdownMenuItem(
+text = { Text("编辑重发")},
+onClick = {
+menuExpanded = false
+onEditRequest()
+},
+)
+}
+if (!isUser && isLastAssistant) {
+DropdownMenuItem(
+text = { Text("重新生成")},
+onClick = {
+menuExpanded = false
+viewModel.regenerate()
+},
+)
+}
+DropdownMenuItem(
+text = { Text("删除")},
+onClick = {
+menuExpanded = false
+viewModel.deleteMessage(message)
+},
+)
+}
+}
+}
+}
+if (isUser && showAvatar) {
+Spacer(Modifier.width(8.dp))
+AvatarCircle(text = "我", isUser = true)
+}
+}
+}
+
+@Composable
+private fun AvatarCircle(text: String, isUser: Boolean) {
+Box(
+modifier = Modifier
+.size(32.dp)
+.clip(CircleShape)
+.background(
+if (isUser) {
+MaterialTheme.colorScheme.primary
+} else {
+MaterialTheme.colorScheme.secondaryContainer
+},
+),
+contentAlignment = Alignment.Center,
+) {
+Text(
+text,
+style = MaterialTheme.typography.labelMedium,
+color = if (isUser) {
+MaterialTheme.colorScheme.onPrimary
+} else {
+MaterialTheme.colorScheme.onSecondaryContainer
+},
+)
+}
+}
+
+private fun cleanForSpeech(content: String): String {
+return MemoryParser.stripForDisplay(content)
+.replace(Regex("[#>*`_~|]"), "")
+.take(1000)
+}
+
+private fun queryDisplayName(context: Context, uri: Uri): String? {
+return try {
+context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
+}?: uri.lastPathSegment
+} catch (e: Exception) {
+uri.lastPathSegment
+}
 }
