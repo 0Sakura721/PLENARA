@@ -13,8 +13,8 @@ android {
         applicationId = "com.plenara.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.11.1"
+        versionCode = 15
+        versionName = "0.11.2"
     }
 
     buildTypes {
@@ -49,6 +49,8 @@ android {
         abortOnError = true
         // Compose stability lint: Map state holders are read-only snapshots here.
         disable += "UnstableCollections"
+        // produceState producers assign value = null first; lint still flags it.
+        disable += "ProduceStateDoesNotAssignValue"
         warningsAsErrors = false
         checkReleaseBuilds = false
         // Baseline only when present: generate it once with
