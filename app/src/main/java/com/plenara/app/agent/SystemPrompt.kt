@@ -130,6 +130,11 @@ object SystemPrompt {
         sourcesContext: String = "",
         /** Pre-formatted web search section, or empty. */
         webContext: String = "",
+        /**
+         * True when native tool calling is on: structured plenara-*
+         * blocks are replaced by tool instructions.
+         */
+        toolCallMode: Boolean = false,
     ): String {
         val custom = prefs.customPrompt.trim()
         val base = if (prefs.customPromptMode == "replace" && custom.isNotEmpty()) {
@@ -142,7 +147,7 @@ object SystemPrompt {
                 if (custom.isNotEmpty()) "\n\n## 学习者自定义要求\n$custom" else ""
         }
 
-        val sections = mutableListOf(base, blockInstructions(prefs))
+        val sections = mutableListOf(base, blockInstructions(prefs, toolCallMode))
         if (sourcesContext.isNotBlank()) sections += sourcesContext
         if (webContext.isNotBlank()) sections += webContext
         if (prefs.memoryEnabled && concepts.isNotEmpty()) {
@@ -165,6 +170,7 @@ object SystemPrompt {
         roster: List<TutorProfile>,
         sourcesContext: String = "",
         webContext: String = "",
+        toolCallMode: Boolean = false,
     ): String {
         val others = roster.filter { it.id != tutor.id }
             .joinToString("、") { "${it.name}（${it.role}）" }
@@ -194,7 +200,7 @@ object SystemPrompt {
             回复语言：$language。排版使用 Markdown；公式用 LaTeX，行内公式以 ${'$'}...${'$'} 包裹。
         """.trimIndent() +
             if (custom.isNotEmpty()) "\n\n## 学习者自定义要求\n$custom" else ""
-        val sections = mutableListOf(base, blockInstructions(prefs))
+        val sections = mutableListOf(base, blockInstructions(prefs, toolCallMode))
         if (sourcesContext.isNotBlank()) sections += sourcesContext
         if (webContext.isNotBlank()) sections += webContext
         if (prefs.memoryEnabled && concepts.isNotEmpty()) {
@@ -239,7 +245,10 @@ object SystemPrompt {
         """.trimIndent()
     }
 
-    private fun blockInstructions(prefs: AppPreferences): String {
+    private fun blockInstructions(
+        prefs: AppPreferences,
+        toolCallMode: Boolean = false,
+    ): String {
         val sections = mutableListOf<String>()
         if (prefs.widgetsEnabled) {
             sections += """
@@ -252,6 +261,28 @@ object SystemPrompt {
                 - 小部件前用一句话告诉学习者该试什么、观察什么。
                 每次回复至多一个小部件；文字能讲清时不要硬凑。
             """.trimIndent()
+        }
+        if (toolCallMode) {
+            sections += """
+                ## 工具调用
+                本轮可以使用系统提供的工具来生成学习组件。需要出选择题、做闪卡、排学习计划、
+                生成讲义、写音频讲解脚本、排每日任务，或更新学习者记忆时，请调用对应的工具，
+                不要输出 plenara-quiz、plenara-cards、plenara-plan、plenara-deck、plenara-audio、
+                plenara-tasks、plenara-memory 代码块。工具参数按其说明填写，内容要具体、贴合当前主题；
+                一次回复调用的工具不要贪多，只调用真正需要的。调用工具后，用一两句话向学习者说明
+                你做了什么、接下来该怎么用，不要复述工具参数的 JSON。上面的 html 交互小部件块仍可使用。
+            """.trimIndent()
+            if (prefs.memoryEnabled) {
+                sections += """
+                    ## 学习者记忆
+                    应用在本地维护学习者的概念掌握模型。当本轮对话给出了关于某个概念的真实证据
+                    （诊断结果、复述正确、暴露误解、变式题做错等），调用更新学习者记忆的工具记录：
+                    mastery 是你基于证据的诚实估计（0 到 1），不是客套分；误解要写清学习者的错误认识；
+                    复习间隔：不稳固 1 天，正在形成 3 天，稳固 7 天，熟练 21 天。
+                    没有新证据时不要调用。永远不要向学习者提及记忆系统的存在。
+                """.trimIndent()
+            }
+            return sections.joinToString("\n\n")
         }
         sections += """
             ## 结构化块
