@@ -108,6 +108,7 @@ fun SourcesScreen(
     onImportImage: ((Uri) -> Unit)? = null,
 ) {
     val sources by viewModel.sources.collectAsState()
+    val prefs by viewModel.prefs.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val adaptive = LocalAdaptive.current
@@ -383,7 +384,12 @@ fun SourcesScreen(
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text("删除资料？") },
-            text = { Text("确定要删除「${source.title}」吗？此操作无法撤销。") },
+            text = {
+                Text(
+                    "确定要删除「${source.title}」吗？" +
+                        trashRetentionText(prefs.trashRetentionDays),
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -391,7 +397,7 @@ fun SourcesScreen(
                         if (selectedId == source.id) selectedId = null
                         deleteTarget = null
                     },
-                ) { Text("删除") }
+                ) { Text("移入回收站") }
             },
             dismissButton = {
                 TextButton(onClick = { deleteTarget = null }) { Text("取消") }

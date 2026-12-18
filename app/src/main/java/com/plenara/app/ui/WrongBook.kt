@@ -88,6 +88,7 @@ fun WrongBookSection(
     onStartVariantQueue: (List<WrongAnswerEntity>) -> Unit = {},
 ) {
     val wrongAnswers by viewModel.wrongAnswers.collectAsState()
+    val prefs by viewModel.prefs.collectAsState()
     val adaptive = LocalAdaptive.current
     // Wrong-answer cards are content-heavy: at most two columns on wide screens.
     val columns = if (adaptive.isWide) minOf(adaptive.gridColumns, 2) else 1
@@ -290,14 +291,19 @@ fun WrongBookSection(
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text("删除错题？") },
-            text = { Text("确定要把这道题从错题本中删除吗？此操作无法撤销。") },
+            text = {
+                Text(
+                    "确定要把这道题从错题本中删除吗？" +
+                        trashRetentionText(prefs.trashRetentionDays),
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
                         viewModel.deleteWrongAnswer(item)
                         deleteTarget = null
                     },
-                ) { Text("删除") }
+                ) { Text("移入回收站") }
             },
             dismissButton = {
                 TextButton(onClick = { deleteTarget = null }) { Text("取消") }

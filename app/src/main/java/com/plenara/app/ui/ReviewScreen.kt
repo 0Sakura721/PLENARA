@@ -819,14 +819,19 @@ fun ReviewScreen(
         AlertDialog(
             onDismissRequest = { deleteCardTarget = null },
             title = { Text("删除闪卡？") },
-            text = { Text("确定要删除这张闪卡吗？此操作无法撤销。") },
+            text = {
+                Text(
+                    "确定要删除这张闪卡吗？" +
+                        trashRetentionText(prefs.trashRetentionDays),
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
                         viewModel.deleteCard(card)
                         deleteCardTarget = null
                     },
-                ) { Text("删除") }
+                ) { Text("移入回收站") }
             },
             dismissButton = {
                 TextButton(onClick = { deleteCardTarget = null }) { Text("取消") }

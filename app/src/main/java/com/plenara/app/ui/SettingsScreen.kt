@@ -150,6 +150,13 @@ private val settingsSearchIndex = listOf(
     SettingsSearchEntry("外观", SettingsCategory.APPEARANCE, "外观 主题 颜色 风格 背景 字体 气泡 动效 动画 头像 底栏 动态取色 圆角", 2),
     SettingsSearchEntry("资料库", SettingsCategory.DATA, "资料 资料库 文档 导入资料", 11),
     SettingsSearchEntry("数据", SettingsCategory.DATA, "数据 导出 导入 备份 清空 用量统计", 13),
+    SettingsSearchEntry("自动备份", SettingsCategory.DATA, "自动备份 备份 文件夹 加密备份 恢复备份 备份历史 备份密码", 18),
+    SettingsSearchEntry("WebDAV", SettingsCategory.DATA, "webdav 同步 服务器 上传 下载 坚果云 nextcloud 云备份", 19),
+    SettingsSearchEntry("存储用量", SettingsCategory.DATA, "存储 用量 空间 占用 数据库 缓存 生成文件 图片附件", 20),
+    SettingsSearchEntry("缓存清理", SettingsCategory.DATA, "缓存清理 清理缓存 自动清理 缓存过期", 20),
+    SettingsSearchEntry("回收站", SettingsCategory.DATA, "回收站 恢复删除 彻底删除 清空回收站 保留天数", 21),
+    SettingsSearchEntry("应用锁", SettingsCategory.DATA, "应用锁 pin 锁屏 生物识别 指纹 面容 禁止截图 隐私", 22),
+    SettingsSearchEntry("自动删除", SettingsCategory.DATA, "自动删除 自动过期 到期删除 硬删 数据制度 会话过期", 22),
     SettingsSearchEntry("新手引导", SettingsCategory.ABOUT, "新手 引导 教程", 11),
     SettingsSearchEntry("关于", SettingsCategory.ABOUT, "关于 版本 plenara 介绍", 14),
     SettingsSearchEntry("成长与徽章", SettingsCategory.ABOUT, "成长 徽章 等级 经验 xp"),
@@ -171,6 +178,13 @@ fun SettingsScreen(
     val prefs by viewModel.prefs.collectAsState()
     val growth by viewModel.growth.collectAsState()
     val usageRows by viewModel.usageRows.collectAsState()
+    // v0.11.1：分类摘要显示回收站计数（四类合计）。
+    val trashSessionCount = viewModel.trashSessions.collectAsState().value.size
+    val trashSourceCount = viewModel.trashSources.collectAsState().value.size
+    val trashWrongCount = viewModel.trashWrong.collectAsState().value.size
+    val trashCardCount = viewModel.trashCards.collectAsState().value.size
+    val trashTotalCount = trashSessionCount + trashSourceCount +
+        trashWrongCount + trashCardCount
     val context = LocalContext.current
     val activeProfile = prefs.activeProfile()
     val activeIsDeepSeek = activeProfile != null &&
@@ -448,8 +462,19 @@ fun SettingsScreen(
                 }
             }"
         }
-        SettingsCategory.DATA -> "资料库 · 导出 / 导入 / 清空"
-        SettingsCategory.ABOUT -> "PLENARA 0.11.0 · 新手引导"
+        SettingsCategory.DATA -> {
+            val backup = when (prefs.autoBackupMode) {
+                "daily" -> "自动备份每天"
+                "weekly" -> "自动备份每周"
+                else -> "自动备份关"
+            }
+            if (trashTotalCount > 0) {
+                "$backup · 回收站 $trashTotalCount 项"
+            } else {
+                "资料库 · $backup · 存储用量"
+            }
+        }
+        SettingsCategory.ABOUT -> "PLENARA 0.11.1 · 新手引导"
     }
 
     @Composable
@@ -2331,7 +2356,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(top = 4.dp),
             )
             Text(
-                "版本 0.11.0",
+                "版本 0.11.1",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 8.dp),
             )
@@ -2505,6 +2530,118 @@ fun SettingsScreen(
                         .openInstallPermissionSettings(settingsContext)
                 },
             )
+        }
+        }
+                    }
+}
+          item(key = "detail-section-18", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 18,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
+        // 16. 自动备份（v0.11.1）
+        if (cat == SettingsCategory.DATA) {
+        SettingsSection(
+            title = "自动备份",
+            icon = PIconKind.Refresh,
+            collapsible = true,
+            initiallyExpanded = true,
+            motionLevel = prefs.motionLevel,
+        ) {
+            AutoBackupSettingsContent(viewModel = viewModel, prefs = prefs)
+        }
+        }
+                    }
+}
+          item(key = "detail-section-19", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 19,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
+        // 17. WebDAV 同步（v0.11.1）
+        if (cat == SettingsCategory.DATA) {
+        SettingsSection(
+            title = "WebDAV 同步",
+            icon = PIconKind.Globe,
+            collapsible = true,
+            initiallyExpanded = true,
+            motionLevel = prefs.motionLevel,
+        ) {
+            WebDavSettingsContent(viewModel = viewModel, prefs = prefs)
+        }
+        }
+                    }
+}
+          item(key = "detail-section-20", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 20,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
+        // 18. 存储用量（v0.11.1）
+        if (cat == SettingsCategory.DATA) {
+        SettingsSection(
+            title = "存储用量",
+            icon = PIconKind.Chart,
+            collapsible = true,
+            initiallyExpanded = true,
+            motionLevel = prefs.motionLevel,
+        ) {
+            StorageUsageSettingsContent(
+                viewModel = viewModel,
+                prefs = prefs,
+                onOpenTrash = {
+                    pendingAnchorSection = 21
+                    anchorRequestId++
+                },
+            )
+        }
+        }
+                    }
+}
+          item(key = "detail-section-21", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 21,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
+        // 19. 回收站（v0.11.1）
+        if (cat == SettingsCategory.DATA) {
+        SettingsSection(
+            title = "回收站",
+            icon = PIconKind.Database,
+            collapsible = true,
+            initiallyExpanded = true,
+            motionLevel = prefs.motionLevel,
+        ) {
+            TrashSettingsContent(viewModel = viewModel, prefs = prefs)
+        }
+        }
+                    }
+}
+          item(key = "detail-section-22", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 22,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
+        // 20. 应用锁与数据制度（v0.11.1）
+        if (cat == SettingsCategory.DATA) {
+        SettingsSection(
+            title = "应用锁与数据制度",
+            icon = PIconKind.Shield,
+            collapsible = true,
+            initiallyExpanded = true,
+            motionLevel = prefs.motionLevel,
+        ) {
+            DataPolicyRulesSettingsContent(
+                viewModel = viewModel,
+                prefs = prefs,
+            )
+            Spacer(Modifier.height(20.dp))
+            AppLockSettingsContent(viewModel = viewModel, prefs = prefs)
         }
         }
                     }
@@ -3033,22 +3170,70 @@ fun SettingsScreen(
     }
 
     if (showClearConfirm) {
+        // v0.11.1 二次确认：第一步说明范围，第二步输入确认词
+        // 「清空」才启用按钮。状态在对话框内本地持有，关闭即销毁，
+        // 输入不写 prefs（键盘稳定性红线 8）。
+        var clearStep by remember { mutableIntStateOf(1) }
+        var clearWordInput by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
-            title = { Text("清空全部数据？") },
+            title = {
+                Text(
+                    if (clearStep == 1) {
+                        "清空全部数据？"
+                    } else {
+                        "最后确认：输入「清空」"
+                    },
+                )
+            },
             text = {
-                Text("所有会话、概念与闪卡都会被删除，此操作无法撤销。建议先导出备份。")
+                Column {
+                    Text(
+                        "所有会话、概念、闪卡、错题、资料与设置都会被" +
+                            "删除；连同已保存的密钥、备份、缓存与" +
+                            "回收站内容一起清除，应用锁与备份密码也会" +
+                            "一并移除。此操作不可恢复。建议先导出或" +
+                            "立即备份一份，并把备份文件另行保存。",
+                    )
+                    if (clearStep == 2) {
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedTextField(
+                            value = clearWordInput,
+                            onValueChange = { clearWordInput = it },
+                            label = { Text("输入「清空」以确认") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.clearAllData()
-                        showClearConfirm = false
-                    },
-                ) { Text("清空") }
+                if (clearStep == 1) {
+                    TextButton(onClick = { clearStep = 2 }) {
+                        Text(
+                            "我了解，继续",
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                } else {
+                    TextButton(
+                        onClick = {
+                            viewModel.clearAllData()
+                            showClearConfirm = false
+                        },
+                        enabled = clearWordInput.trim() == "清空",
+                    ) {
+                        Text(
+                            "清空全部数据",
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
             },
             dismissButton = {
-                TextButton(onClick = { showClearConfirm = false }) { Text("取消") }
+                TextButton(onClick = { showClearConfirm = false }) {
+                    Text("取消")
+                }
             },
         )
     }

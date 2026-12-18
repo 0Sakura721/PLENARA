@@ -84,6 +84,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -108,6 +109,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.plenara.app.PlenaraViewModel
 import com.plenara.app.agent.DeepSeek
 import com.plenara.app.agent.MemoryParser
@@ -215,6 +219,72 @@ val haptic = LocalHapticFeedback.current
 val tts = rememberTtsSpeaker()
 
 var input by remember { mutableStateOf("")}
+// v0.11.1 草稿：input 本地状态为源（键盘稳定性红线），按会话恢复与
+// 保存。draftOwnerKey 记录 input 当前属于哪个会话（-1 = 未建会话，
+// Long.MIN_VALUE = 尚未恢复）；未建会话的草稿只本地暂存，不串到已有
+// 会话。草稿落库触发 sessions 回流时 owner 未变直接跳过，绝不覆盖
+// 编辑中的状态。
+var draftOwnerKey by remember { mutableLongStateOf(Long.MIN_VALUE) }
+var unsavedNewDraft by remember { mutableStateOf("") }
+fun updateInput(text: String) {
+    input = text
+    if (currentSessionId == null) unsavedNewDraft = text
+    // 会话刚切换、目标草稿还没恢复完时先只改本地状态，避免把旧
+    // 会话的文本写进新会话草稿；恢复/认领时整段再落盘。
+    if (draftOwnerKey == (currentSessionId ?: -1L)) {
+        viewModel.onDraftChanged(currentSessionId, text)
+    }
+}
+fun flushCurrentDraft() {
+    if (currentSessionId == null) unsavedNewDraft = input
+    viewModel.flushDraft(currentSessionId, input)
+}
+// 会话切换（含从今日页/小部件等外部入口切换）时恢复目标会话草稿；
+// 切走前先把旧会话草稿立即落盘，防抖还没到点也不能丢。
+LaunchedEffect(currentSessionId, sessions) {
+    val ownerKey = currentSessionId ?: -1L
+    if (ownerKey == draftOwnerKey) return@LaunchedEffect
+    val target = currentSessionId?.let { id ->
+        sessions.firstOrNull { it.id == id }
+    }
+    if (currentSessionId != null && target == null) {
+        // 会话行还没从数据库回流，等 sessions 更新再恢复，
+        // 不能先把输入框清空。
+        return@LaunchedEffect
+    }
+    if (draftOwnerKey == -1L && currentSessionId != null && isStreaming) {
+        // 发送时新建的会话：输入框里发送后新打的内容归这个会话，
+        // 不当作未建会话草稿暂存。
+        draftOwnerKey = ownerKey
+        viewModel.onDraftChanged(currentSessionId, input)
+        return@LaunchedEffect
+    }
+    if (draftOwnerKey != Long.MIN_VALUE) {
+        if (draftOwnerKey == -1L) {
+            unsavedNewDraft = input
+        } else {
+            viewModel.flushDraft(draftOwnerKey, input)
+        }
+    }
+    input = if (target != null) target.draft else unsavedNewDraft
+    draftOwnerKey = ownerKey
+}
+// 切后台 / 组合销毁（旋转、进程回收前）时把草稿立即落盘。
+val latestDraftSessionId by rememberUpdatedState(currentSessionId)
+val latestDraftInput by rememberUpdatedState(input)
+val draftLifecycleOwner = LocalLifecycleOwner.current
+DisposableEffect(draftLifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+        if (event == Lifecycle.Event.ON_STOP) {
+            viewModel.flushDraft(latestDraftSessionId, latestDraftInput)
+        }
+    }
+    draftLifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+        draftLifecycleOwner.lifecycle.removeObserver(observer)
+        viewModel.flushDraft(latestDraftSessionId, latestDraftInput)
+    }
+}
 // v0.11.0 包二：小部件快捷提问 / 分享预填后聚焦输入框并弹键盘。
 val inputFocusRequester = remember { FocusRequester() }
 val keyboardController = LocalSoftwareKeyboardController.current
@@ -242,6 +312,7 @@ var renameText by remember { mutableStateOf("")}
 var deleteTarget by remember { mutableStateOf<SessionEntity?>(null)}
 var editTarget by remember { mutableStateOf<MessageEntity?>(null)}
 var deleteMessageTarget by remember { mutableStateOf<MessageEntity?>(null)}
+var interruptedHintDismissedFor by remember { mutableLongStateOf(0L) }
 var editText by remember { mutableStateOf("")}
 var showSourcesDialog by remember { mutableStateOf(false)}
 var showContextInspector by remember { mutableStateOf(false)}
@@ -268,7 +339,7 @@ LaunchedEffect(prefillRequest?.id, sessionPageVisible) {
     val text = request.text?.takeIf { it.isNotBlank() }
     if (text != null) {
         // 已有草稿不覆盖：分享内容接在草稿后面。
-        input = if (input.isBlank()) text else input.trimEnd() + "\n" + text
+        updateInput(if (input.isBlank()) text else input.trimEnd() + "\n" + text)
     }
     request.imagePath?.let { pendingImagePath = it }
     onPrefillConsumed()
@@ -490,7 +561,7 @@ val spoken = result.data
 ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
 ?.firstOrNull()
 if (!spoken.isNullOrBlank()) {
-input = if (input.isBlank()) spoken else input + spoken
+updateInput(if (input.isBlank()) spoken else input + spoken)
 }
 }
 }
@@ -530,6 +601,8 @@ haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
 }
 viewModel.send(finalText, pendingImagePath, pendingMediaPath, pendingMediaKind)
 input = ""
+if (currentSessionId == null) unsavedNewDraft = ""
+viewModel.flushDraft(currentSessionId, "")
 pendingImagePath = null
 pendingAttachmentName = null
 pendingAttachmentText = null
@@ -587,7 +660,7 @@ fontWeight = FontWeight.SemiBold,
 modifier = Modifier.weight(1f),
 )
 TextButton(
-onClick = { viewModel.newSession(); showHistory = false},
+onClick = { flushCurrentDraft(); viewModel.newSession(); showHistory = false},
 enabled =!isStreaming,
 ) { Text("新建")}
 }
@@ -597,13 +670,18 @@ hasAnySession = sessions.isNotEmpty(),
 searchQuery = searchQuery,
 onSearchChange = { searchQuery = it},
 currentSessionId = currentSessionId,
-onOpen = { viewModel.openSession(it.id); showHistory = false},
+onOpen = { flushCurrentDraft(); viewModel.openSession(it.id); showHistory = false},
 onPin = { viewModel.togglePin(it)},
 onRename = {
 renameTarget = it
 renameText = it.title
 },
 onDelete = { deleteTarget = it},
+autoDeleteDefaultDays = prefs.autoDeleteDefaultDays,
+autoDeleteHard = prefs.autoDeleteHard,
+onSetAutoDelete = { session, days ->
+    viewModel.setSessionAutoDeleteDays(session.id, days)
+},
 listModifier = Modifier.weight(1f),
 )
 }
@@ -657,6 +735,7 @@ Text(if (showHistory) "收起" else "历史")
 }
 TextButton(
 onClick = {
+flushCurrentDraft()
 viewModel.newSession()
 showHistory = false
 },
@@ -742,6 +821,14 @@ onClick = {
 headerMenuExpanded = false
 showContextInspector = true
 },
+)
+SessionAutoDeleteMenuSection(
+currentDays = currentSession?.autoDeleteDays ?: 0,
+enabled = currentSession != null,
+onSelect = { days ->
+currentSession?.let { viewModel.setSessionAutoDeleteDays(it.id, days) }
+},
+onDone = { headerMenuExpanded = false },
 )
 DropdownMenuItem(
 text = { Text("删除会话")},
@@ -843,6 +930,7 @@ color = MaterialTheme.colorScheme.primary,
                         onSearchChange = { searchQuery = it },
                         currentSessionId = currentSessionId,
                         onOpen = {
+                            flushCurrentDraft()
                             viewModel.openSession(it.id)
                             showHistory = false
                         },
@@ -852,6 +940,11 @@ color = MaterialTheme.colorScheme.primary,
                             renameText = it.title
                         },
                         onDelete = { deleteTarget = it },
+                        autoDeleteDefaultDays = prefs.autoDeleteDefaultDays,
+                        autoDeleteHard = prefs.autoDeleteHard,
+                        onSetAutoDelete = { session, days ->
+                            viewModel.setSessionAutoDeleteDays(session.id, days)
+                        },
                         listModifier = Modifier.heightIn(max = 320.dp),
                     )
                 }
@@ -884,6 +977,44 @@ color = MaterialTheme.colorScheme.primary,
                             TextButton(onClick = { viewModel.dismissError() }) {
                                 Text("关闭")
                             }
+                        }
+                    }
+                }
+            }
+
+            // 生成中断恢复提示：最后一轮只有用户消息、没有回复且不在
+            // 生成中，多半是生成被中断或进程被系统回收。已落库消息
+            // 完整保留，提示可重试继续；刚发送的 3 秒内不打扰。
+            val lastMessage = messages.lastOrNull()
+            if (!isStreaming && error == null && queueWaiting == 0 &&
+                lastMessage != null && lastMessage.role == "user" &&
+                System.currentTimeMillis() - lastMessage.createdAt > 3_000 &&
+                interruptedHintDismissedFor != lastMessage.id
+            ) {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant
+                            .copy(alpha = 0.7f),
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                    modifier = centered.padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            "上一轮回复可能没有完成（生成被中断或应用被系统回收）。" +
+                                "已保存的消息都在，点重试可以继续这一轮。",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Row {
+                            TextButton(onClick = { viewModel.retryLast() }) {
+                                Text("重试")
+                            }
+                            TextButton(
+                                onClick = {
+                                    interruptedHintDismissedFor = lastMessage.id
+                                },
+                            ) { Text("知道了") }
                         }
                     }
                 }
@@ -965,7 +1096,7 @@ color = MaterialTheme.colorScheme.primary,
                                                         }
                                                         viewModel.send(goal)
                                                     } else {
-                                                        input = goal
+                                                        updateInput(goal)
                                                     }
                                                 }
                                                 .padding(14.dp),
@@ -1351,7 +1482,7 @@ color = MaterialTheme.colorScheme.primary,
                     Spacer(Modifier.width(8.dp))
                     OutlinedTextField(
                         value = input,
-                        onValueChange = { input = it },
+                        onValueChange = { updateInput(it) },
                         placeholder = { Text("说说你想学什么，或贴一道题…") },
                         shape = RoundedCornerShape(24.dp),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -1657,7 +1788,7 @@ AssistChip(
 onClick = {
 val mention = "@" + tutor.name + " "
 if (!input.contains("@" + tutor.name)) {
-input = mention + input
+updateInput(mention + input)
 }
 showControlSheet = false
 },
@@ -1923,11 +2054,13 @@ modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                     TextButton(
                         onClick = {
                             val note = "【${kindLabel}附件：${gate.name}】"
-                            input = if (input.isBlank()) {
-                                note
-                            } else {
-                                input + "\n" + note
-                            }
+                            updateInput(
+                                if (input.isBlank()) {
+                                    note
+                                } else {
+                                    input + "\n" + note
+                                },
+                            )
                             gateTarget = null
                         },
                     ) { Text("作为文件名备注发送") }
@@ -2103,14 +2236,19 @@ modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text("删除会话？") },
-            text = { Text("确定要删除「${session.title}」吗？此操作无法撤销。") },
+            text = {
+                Text(
+                    "确定要删除「${session.title}」吗？" +
+                        trashRetentionText(prefs.trashRetentionDays),
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
                         viewModel.deleteSession(session.id)
                         deleteTarget = null
                     },
-                ) { Text("删除") }
+                ) { Text("移入回收站") }
             },
             dismissButton = {
                 TextButton(onClick = { deleteTarget = null }) { Text("取消") }
@@ -2154,7 +2292,7 @@ modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
         AlertDialog(
             onDismissRequest = { deleteMessageTarget = null },
             title = { Text("删除这条消息？") },
-            text = { Text("删除后无法恢复。") },
+            text = { Text("删除后无法恢复，也不会进入回收站。") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -2188,8 +2326,25 @@ private fun SessionListContent(
     onPin: (SessionEntity) -> Unit,
     onRename: (SessionEntity) -> Unit,
     onDelete: (SessionEntity) -> Unit,
+    autoDeleteDefaultDays: Int = 0,
+    autoDeleteHard: Boolean = false,
+    onSetAutoDelete: (SessionEntity, Int) -> Unit = { _, _ -> },
     listModifier: Modifier = Modifier,
 ) {
+    if (autoDeleteDefaultDays > 0) {
+        Text(
+            text = "新建会话默认 " + autoDeleteDaysLabel(autoDeleteDefaultDays) +
+                "后自动过期" +
+                if (autoDeleteHard) {
+                    "并直接永久删除，可在会话菜单里单独调整。"
+                } else {
+                    "并移入回收站，可在会话菜单里单独调整。"
+                },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+        )
+    }
     PillSearchField(
         value = searchQuery,
         onValueChange = onSearchChange,
@@ -2213,6 +2368,7 @@ private fun SessionListContent(
                     onPin = { onPin(session) },
                     onRename = { onRename(session) },
                     onDelete = { onDelete(session) },
+                    onSetAutoDelete = { days -> onSetAutoDelete(session, days) },
                 )
                 HairlineDivider()
             }
@@ -2229,8 +2385,17 @@ private fun SessionListRow(
     onPin: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
+    onSetAutoDelete: (Int) -> Unit = {},
 ) {
     var menuExpanded by remember(session.id) { mutableStateOf(false) }
+    // 自动过期倒计时：按最后活动时间 updatedAt 推算剩余天数。
+    val autoDeleteRemainDays = remember(session.updatedAt, session.autoDeleteDays) {
+        if (session.autoDeleteDays > 0) {
+            sessionAutoDeleteRemainingDays(session, System.currentTimeMillis())
+        } else {
+            null
+        }
+    }
     val modeName = SystemPrompt.MODES.firstOrNull { it.id == session.mode }?.name
         ?: session.mode
     val subtitle = if (session.roundtable) "圆桌 · $modeName" else modeName
@@ -2244,6 +2409,22 @@ private fun SessionListRow(
         selected = selected,
         onClick = onOpen,
         trailing = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                autoDeleteRemainDays?.let { remainDays ->
+                    PBadge(
+                        text = when {
+                            remainDays <= 0 -> "已到期"
+                            remainDays == 1L -> "1 天内过期"
+                            else -> "剩 $remainDays 天"
+                        },
+                        color = if (remainDays <= 1) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                    Spacer(Modifier.width(2.dp))
+                }
             Box {
                 TextButton(onClick = { menuExpanded = true }) { Text("⋯") }
                 DropdownMenu(
@@ -2264,6 +2445,11 @@ private fun SessionListRow(
                             onRename()
                         },
                     )
+                    SessionAutoDeleteMenuSection(
+                        currentDays = session.autoDeleteDays,
+                        onSelect = onSetAutoDelete,
+                        onDone = { menuExpanded = false },
+                    )
                     DropdownMenuItem(
                         text = { Text("删除") },
                         onClick = {
@@ -2273,8 +2459,91 @@ private fun SessionListRow(
                     )
                 }
             }
+            }
         },
     )
+}
+
+/** 自动过期天数文案：0 = 关，其余为 1 / 7 / 30 天。 */
+private fun autoDeleteDaysLabel(days: Int): String = when (days) {
+    0 -> "关"
+    1 -> "1 天"
+    7 -> "7 天"
+    30 -> "30 天"
+    else -> "$days 天"
+}
+
+/** 距自动过期的剩余天数（向上取整，已到期为 0）。 */
+private fun sessionAutoDeleteRemainingDays(
+    session: SessionEntity,
+    now: Long,
+): Long {
+    val remainMs = session.updatedAt +
+        session.autoDeleteDays * 86_400_000L - now
+    return if (remainMs <= 0) {
+        0
+    } else {
+        (remainMs + 86_399_999L) / 86_400_000L
+    }
+}
+
+/** 回收站保留文案：0 = 永不自动清理。 */
+internal fun trashRetentionText(retentionDays: Int): String =
+    if (retentionDays <= 0) {
+        "将移入回收站，可随时恢复，不会自动清理。"
+    } else {
+        "将移入回收站，保留 $retentionDays 天内可恢复，逾期自动清理。"
+    }
+
+/**
+ * 「自动过期」菜单段：点开后在同一菜单内展开关 / 1 / 7 / 30 天，
+ * 当前值带勾选图标。列表项菜单与顶栏更多菜单共用。
+ */
+@Composable
+private fun SessionAutoDeleteMenuSection(
+    currentDays: Int,
+    onSelect: (Int) -> Unit,
+    onDone: () -> Unit,
+    enabled: Boolean = true,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    DropdownMenuItem(
+        text = {
+            Text("自动过期 · " + autoDeleteDaysLabel(currentDays))
+        },
+        enabled = enabled,
+        onClick = { expanded = !expanded },
+        trailingIcon = {
+            Text(
+                if (expanded) "收起" else "展开",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+    )
+    if (expanded) {
+        listOf(0, 1, 7, 30).forEach { days ->
+            DropdownMenuItem(
+                text = { Text("　" + autoDeleteDaysLabel(days)) },
+                enabled = enabled,
+                onClick = {
+                    onSelect(days)
+                    onDone()
+                },
+                trailingIcon = if (days == currentDays) {
+                    {
+                        PIcon(
+                            kind = PIconKind.Check,
+                            size = 18.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                } else {
+                    null
+                },
+            )
+        }
+    }
 }
 
 /** Chat-list time: HH:mm today, M月d日 otherwise. */

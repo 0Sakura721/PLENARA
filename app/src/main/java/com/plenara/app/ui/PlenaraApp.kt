@@ -1,5 +1,12 @@
 package com.plenara.app.ui
 
+import android.app.Activity
+import android.app.KeyguardManager
+import android.content.Context
+import android.view.WindowManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -9,6 +16,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -29,6 +40,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
@@ -40,6 +52,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -47,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -57,6 +71,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,15 +85,23 @@ import android.net.Uri
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.plenara.app.PlenaraViewModel
 import com.plenara.app.R
@@ -205,6 +229,59 @@ private fun PlenaraAppContent(
     LaunchedEffect(Unit) {
         delay(400)
         onboardingReady = true
+    }
+
+    // v0.11.1 应用锁外壳：prefs 首帧是默认值，锁是否启用要等
+    // DataStore 加载。ViewModel 用 appLockReady 标记首帧判定完成，
+    // 完成前只显示启动占位，绝不闪现内容；冷启动已启用锁时即使
+    // appLocked 还没翻转，也先盖锁屏，PIN/系统凭据解锁成功或
+    // appLocked 正常翻转后才放行。会话中新启用锁不会触发这道
+    // 冷启动门（lockGatePending 届时已清）。
+    val appLocked by viewModel.appLocked.collectAsState()
+    val appLockReady by viewModel.appLockReady.collectAsState()
+    var lockGatePending by remember { mutableStateOf(true) }
+    LaunchedEffect(onboardingReady, prefs.appLockEnabled, appLocked) {
+        if (appLocked) lockGatePending = false
+        if (onboardingReady && !prefs.appLockEnabled) {
+            lockGatePending = false
+        }
+    }
+    val showAppLock = appLocked ||
+        (lockGatePending && prefs.appLockEnabled)
+    val showLaunchSplash = !showAppLock && !appLockReady
+    LaunchedEffect(showAppLock) {
+        // 锁屏盖上时收掉内容区的焦点，键盘不留在锁屏后面。
+        if (showAppLock) focusManager.clearFocus()
+    }
+    androidx.activity.compose.BackHandler(showAppLock) {
+        // 锁屏时返回键不穿透到内容区。
+    }
+
+    // FLAG_SECURE 随设置动态开关（防截屏 / 最近任务预览）。
+    val activity = LocalContext.current as? Activity
+    SideEffect {
+        val window = activity?.window
+        if (window != null) {
+            if (prefs.flagSecureEnabled) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
+
+    // 前后台切换通知 ViewModel（应用锁超时重锁判定在那边）。
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
+                Lifecycle.Event.ON_START -> viewModel.onAppForegrounded()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(notice) {
@@ -344,6 +421,11 @@ private fun PlenaraAppContent(
     CompositionLocalProvider(LocalMotionLevel provides prefs.motionLevel) {
     Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
+        modifier = if (showAppLock || showLaunchSplash) {
+            Modifier.clearAndSetSemantics { }
+        } else {
+            Modifier
+        },
         snackbarHost = {
             SnackbarHost(
                 snackbarHostState,
@@ -599,7 +681,14 @@ private fun PlenaraAppContent(
             showSources = showSources,
             dueReviewCount = dueReviewCount,
             onSelect = { selectFromBar(it) },
-            modifier = Modifier.align(Alignment.BottomCenter),
+            modifier = Modifier.align(Alignment.BottomCenter)
+                .then(
+                    if (showAppLock || showLaunchSplash) {
+                        Modifier.clearAndSetSemantics { }
+                    } else {
+                        Modifier
+                    },
+                ),
         )
     }
 
@@ -607,7 +696,9 @@ private fun PlenaraAppContent(
     val diagTopic = diagnosisLoadingTopic
     val diagPlan = diagnosisPlan
     val diagResult = diagnosisResult
-    if (diagTopic != null || diagPlan != null || diagResult != null) {
+    if (!showAppLock &&
+        (diagTopic != null || diagPlan != null || diagResult != null)
+    ) {
         androidx.compose.ui.window.Dialog(
             onDismissRequest = { viewModel.cancelDiagnosis() },
         ) {
@@ -648,7 +739,7 @@ private fun PlenaraAppContent(
         }
     }
 
-    if (showWeeklyDetail) {
+    if (!showAppLock && showWeeklyDetail) {
         androidx.compose.ui.window.Dialog(
             onDismissRequest = { showWeeklyDetail = false },
         ) {
@@ -697,7 +788,7 @@ private fun PlenaraAppContent(
         }
     }
 
-    if (!updateDialogDismissed &&
+    if (!showAppLock && !updateDialogDismissed &&
         (updateState is UpdateUiState.Available ||
             updateState is UpdateUiState.Downloading ||
             updateState is UpdateUiState.Downloaded)
@@ -724,9 +815,23 @@ private fun PlenaraAppContent(
         )
     }
 
+    // 冷启动 prefs 未加载完时的占位，避免锁启用时内容闪现。
+    if (showLaunchSplash) {
+        LaunchSplashOverlay()
+    }
+
+    // 应用锁全屏覆盖（内容保活在下面，解锁后原样恢复）。
+    if (showAppLock) {
+        AppLockOverlay(
+            viewModel = viewModel,
+            motionLevel = prefs.motionLevel,
+            onLocalUnlock = { lockGatePending = false },
+        )
+    }
+
     // Onboarding as an in-window overlay (not a Dialog) so its buttons
     // can never clip behind the gesture bar.
-    if (onboardingReady && !prefs.onboardingDone) {
+    if (!showAppLock && onboardingReady && !prefs.onboardingDone) {
         OnboardingOverlay(onFinish = { viewModel.completeOnboarding() })
     }
     }
@@ -1309,5 +1414,196 @@ private fun copySharedImage(context: android.content.Context, uriString: String)
         if (copied && file.length() > 0) file.absolutePath else null
     } catch (e: Exception) {
         null
+    }
+}
+
+/** 冷启动占位：prefs 加载完成前盖住内容，防止应用锁启用时闪现。 */
+@Composable
+private fun LaunchSplashOverlay() {
+    val interactionSource = remember { MutableInteractionSource() }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+            ) { },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            ChatAvatar(name = "PLENARA", size = 72.dp)
+            Spacer(Modifier.height(16.dp))
+            Text(
+                "PLENARA",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "正在打开…",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * 应用锁全屏覆盖：PIN 数字键盘解锁，或走系统锁屏凭据
+ * （KeyguardManager 确认意图，指纹/面容/设备 PIN 均可）。
+ * [onLocalUnlock] 在解锁成功时清掉冷启动锁门（见 PlenaraAppContent）。
+ */
+@Composable
+private fun AppLockOverlay(
+    viewModel: PlenaraViewModel,
+    motionLevel: String,
+    onLocalUnlock: () -> Unit,
+) {
+    var pin by remember { mutableStateOf("") }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var verifying by remember { mutableStateOf(false) }
+    var shakeCount by remember { mutableIntStateOf(0) }
+    val shakeOffset = remember { Animatable(0f) }
+    val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val pinFocusRequester = remember { FocusRequester() }
+    val interactionSource = remember { MutableInteractionSource() }
+
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        runCatching { pinFocusRequester.requestFocus() }
+    }
+    LaunchedEffect(shakeCount) {
+        if (shakeCount > 0 && motionLevel != "off") {
+            listOf(-14f, 12f, -8f, 5f, 0f).forEach { target ->
+                shakeOffset.animateTo(target, tween(45))
+            }
+        }
+    }
+
+    fun submitPin() {
+        if (pin.isEmpty() || verifying) return
+        verifying = true
+        errorText = null
+        viewModel.unlockWithPin(pin) { success ->
+            verifying = false
+            if (success) {
+                pin = ""
+                focusManager.clearFocus()
+                onLocalUnlock()
+            } else {
+                errorText = "PIN 不正确，请重试"
+                pin = ""
+                shakeCount++
+            }
+        }
+    }
+
+    val credentialLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            pin = ""
+            errorText = null
+            focusManager.clearFocus()
+            viewModel.unlockByDeviceCredential()
+            onLocalUnlock()
+        }
+    }
+
+    fun launchDeviceCredential() {
+        val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE)
+            as? KeyguardManager
+        if (keyguard == null || !keyguard.isDeviceSecure) {
+            errorText = "设备未设置锁屏凭据，请使用 PIN 解锁"
+            return
+        }
+        val intent = keyguard.createConfirmDeviceCredentialIntent(
+            "解锁 PLENARA",
+            "使用系统锁屏凭据解锁",
+        )
+        if (intent == null) {
+            errorText = "设备未设置锁屏凭据，请使用 PIN 解锁"
+        } else {
+            credentialLauncher.launch(intent)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+            ) { },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 360.dp)
+                .imePadding()
+                .padding(horizontal = 28.dp, vertical = 24.dp)
+                .graphicsLayer { translationX = shakeOffset.value },
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            PIconChip(
+                kind = PIconKind.Lock,
+                color = MaterialTheme.colorScheme.primary,
+                size = 64.dp,
+            )
+            Spacer(Modifier.height(16.dp))
+            Text(
+                "已锁定",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "输入 PIN 解锁继续学习",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(22.dp))
+            OutlinedTextField(
+                value = pin,
+                onValueChange = { value ->
+                    pin = value.filter { it.isDigit() }.take(12)
+                    if (errorText != null) errorText = null
+                },
+                label = { Text("PIN") },
+                singleLine = true,
+                isError = errorText != null,
+                supportingText = errorText?.let { message ->
+                    { Text(message) }
+                },
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.NumberPassword,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = { submitPin() },
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(pinFocusRequester),
+            )
+            Spacer(Modifier.height(14.dp))
+            PPrimaryButton(
+                text = if (verifying) "正在验证…" else "解锁",
+                onClick = { submitPin() },
+                enabled = pin.isNotEmpty() && !verifying,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(10.dp))
+            PGhostButton(
+                text = "使用系统凭据",
+                onClick = { launchDeviceCredential() },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
