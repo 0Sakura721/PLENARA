@@ -45,6 +45,31 @@ android {
     buildFeatures {
         compose = true
     }
+    lint {
+        abortOnError = true
+        warningsAsErrors = false
+        checkReleaseBuilds = false
+        // Baseline only when present: generate it once with
+        // `gradle :app:updateLintBaseline` and commit app/lint-baseline.xml;
+        // until then lint reports all existing issues (errors fail the
+        // build, warnings do not). Guarded so a missing file is not an error.
+        val lintBaseline = file("lint-baseline.xml")
+        if (lintBaseline.exists()) {
+            baseline = lintBaseline
+        }
+    }
+    testOptions {
+        unitTests {
+            // android.* stubs return default values instead of throwing
+            // "Stub!". Note org.json is still the stub implementation and
+            // will NOT parse/serialize for real; use Robolectric (real
+            // android-all, including org.json) for JSON-dependent logic.
+            isReturnDefaultValues = true
+            // Robolectric needs merged resources/manifest on the unit-test
+            // classpath (also enables Compose screenshot tests).
+            isIncludeAndroidResources = true
+        }
+    }
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -68,4 +93,16 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.okhttp)
     implementation(libs.kotlinx.coroutines.android)
+    testImplementation("junit:junit:4.13.2")
+    // Robolectric 4.14.1: compatible with AGP 8.7 / Kotlin 2.0 / SDK 35.
+    // Runs Android-framework code (incl. real org.json) on the JVM.
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation(platform(libs.androidx.compose.bom))
+    // Version aligned by the Compose BOM above; for Compose UI/screenshot
+    // tests under Robolectric.
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    // ApplicationProvider for Robolectric tests (not guaranteed transitive).
+    testImplementation("androidx.test:core:1.6.1")
+    // ComponentActivity host for createComposeRule screenshot tests.
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
