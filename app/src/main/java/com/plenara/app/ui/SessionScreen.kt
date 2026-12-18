@@ -2328,6 +2328,7 @@ private fun MessageRow(
     entrance: Boolean = false,
 ) {
     val isUser = message.role == "user"
+    val context = LocalContext.current
     var menuExpanded by remember(message.id) { mutableStateOf(false) }
     val timeText = remember(message.createdAt) {
         SimpleDateFormat("HH:mm", Locale.CHINA).format(Date(message.createdAt))
