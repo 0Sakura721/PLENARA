@@ -5,9 +5,10 @@
 > One learner. Full model. Real mastery.
 > 一个人学，模型满血，学到真会。
 
-Named 2026-12-18. Clean-room original design: no reference to or copying of
-OpenMAIC's code, UI, or prompts. Only the abstract problem is shared —
-how AI helps one person actually learn.
+Named 2026-12-18. Originally clean-room; on 2026-12-18 the user lifted
+that restriction ("可以参考任何东西，但必须是原创，可大改"): ideas from
+any product may inspire PLENARA, but code, UI, and prompts must remain
+original — nothing copied from OpenMAIC or anywhere else.
 
 ## Thesis
 
@@ -87,3 +88,24 @@ course marketplace, built-in content library.
   功能开关、数据导入导出。
 - 工程：versionCode 2 / 0.2.0；Room v2 破坏性迁移（旧会话清空，
   设置与 Key 迁移保留）；无新依赖，Markdown/图表/取色均为自研。
+
+## v0.3.0 大改（2026-12-18）
+
+方向：从「强力聊天学习应用」升级为下一代个人学习智能体。借鉴思路
+（多智能体课堂、资料接地问答、FSRS 间隔重复、游戏化激励、音频讲解），
+全部原创实现。新增：
+
+- 多导师圆桌：可自定义名册（主讲/质疑/举例/考官），顺序流式编排，
+  @指定、圈数、打断；消息持久化发言者。
+- 资料库：文件/粘贴/会话存入，段落分块 + 关键词（拉丁词 + 中文双字）
+  检索，摘录注入上下文并要求 [资料名] 引用。
+- 讲义（plenara-deck）：全屏翻页、备注、导出 Markdown。
+- 错题本：答错自动收集、重做、掌握标记、概念筛选。
+- 知识地图：概念关系（plenara-memory 新增 relations）Canvas 可视化。
+- 学习目标 + 每日任务（plenara-tasks）：今日勾选、XP。
+- 成长系统：XP/等级/连续天数+补签卡/17 枚徽章，本地持久化。
+- 白板：组件全屏 + 手写画板发图；音频讲解（plenara-audio）TTS 分段。
+- 深度思考 reasoning_effort 开关；联网搜索（用户自备 Tavily 兼容
+  Key，加密存储，失败降级并在会话中提示）。
+- FSRS 式闪卡排期（稳定性/难度/可提取性），旧卡自动衔接。
+- 新手引导四页；Room v3 真实迁移保留 v2 数据；versionCode 3。
