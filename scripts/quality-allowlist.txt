@@ -1,0 +1,13 @@
+# quality-check.sh allowlist. One entry per line:
+#   <repo-relative-file>:<extended-regex matched against the hit message>
+#   *:pattern            matches any file
+# Blank lines and lines starting with # are ignored.
+# Every entry MUST be preceded by a comment saying why the hit is
+# intentional (deliberate overload, reviewed invokeOnCancellation,
+# placeholder credential, ...). Prefer fixing the code over adding entries.
+#
+# Examples (inactive):
+# app/src/main/java/com/plenara/app/ui/Design.kt:duplicate top-level declaration 'format'
+# app/src/main/java/com/plenara/app/agent/Foo.kt:invokeOnCancellation
+#
+# Currently no active entries: the tree passes all rules as-is.
