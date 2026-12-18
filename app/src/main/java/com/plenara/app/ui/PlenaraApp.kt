@@ -16,7 +16,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -181,11 +182,11 @@ private fun PlenaraAppContent(
         viewModel.prewarmMcp()
         viewModel.maybeAutoCheckUpdate()
     }
+    val focusManager = LocalFocusManager.current
     androidx.activity.compose.BackHandler(showSources) {
         focusManager.clearFocus()
         showSources = false
     }
-    val focusManager = LocalFocusManager.current
     val haptics = LocalHapticFeedback.current
     // Due-review badge on the 复习 tab (flashcards + concepts due now).
     val nowMs = System.currentTimeMillis()
@@ -702,12 +703,10 @@ private fun PlenaraAppContent(
         androidx.compose.ui.window.Dialog(
             onDismissRequest = { viewModel.cancelDiagnosis() },
         ) {
-            androidx.compose.foundation.layout.Column(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .androidx.compose.foundation.verticalScroll(
-                        androidx.compose.foundation.rememberScrollState(),
-                    ),
+                    .verticalScroll(rememberScrollState()),
             ) {
                 when {
                     diagTopic != null -> DiagnosisLoadingCard(topic = diagTopic, onCancel = { viewModel.cancelDiagnosis() })
@@ -743,12 +742,10 @@ private fun PlenaraAppContent(
         androidx.compose.ui.window.Dialog(
             onDismissRequest = { showWeeklyDetail = false },
         ) {
-            androidx.compose.foundation.layout.Column(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .androidx.compose.foundation.verticalScroll(
-                        androidx.compose.foundation.rememberScrollState(),
-                    ),
+                    .verticalScroll(rememberScrollState()),
             ) {
                 val report = weeklyReport
                 if (report == null) {

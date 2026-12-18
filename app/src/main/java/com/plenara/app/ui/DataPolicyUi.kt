@@ -200,9 +200,9 @@ internal fun AutoBackupSettingsContent(
             Text(if (passwordSet) "修改密码" else "设置密码")
         }
     }
-    if (dataBusy || dataStatus.isNotBlank()) {
+    if (dataBusy || dataStatus?.isNotBlank() == true) {
         Spacer(Modifier.height(8.dp))
-        DataPolicyStatusRow(busy = dataBusy, text = dataStatus)
+        DataPolicyStatusRow(busy = dataBusy, text = dataStatus.orEmpty())
     }
 
     Spacer(Modifier.height(16.dp))
@@ -705,9 +705,9 @@ internal fun WebDavSettingsContent(
             "从未同步"
         },
     )
-    if (webdavBusy || webdavStatus.isNotBlank()) {
+    if (webdavBusy || webdavStatus?.isNotBlank() == true) {
         Spacer(Modifier.height(8.dp))
-        DataPolicyStatusRow(busy = webdavBusy, text = webdavStatus)
+        DataPolicyStatusRow(busy = webdavBusy, text = webdavStatus.orEmpty())
     }
 
     if (showDownloadConfirm) {
@@ -1080,9 +1080,9 @@ internal fun TrashSettingsContent(
             "回收站内容永不自动删除，只能手动彻底删除或清空。"
         },
     )
-    if (dataBusy || dataStatus.isNotBlank()) {
+    if (dataBusy || dataStatus?.isNotBlank() == true) {
         Spacer(Modifier.height(8.dp))
-        DataPolicyStatusRow(busy = dataBusy, text = dataStatus)
+        DataPolicyStatusRow(busy = dataBusy, text = dataStatus.orEmpty())
     }
     Spacer(Modifier.height(12.dp))
     if (total == 0) {
