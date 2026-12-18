@@ -69,8 +69,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.plenara.app.PlenaraViewModel
 import com.plenara.app.agent.Fsrs
+import com.plenara.app.agent.MasteryCalibrator
+import com.plenara.app.agent.QuizData
 import com.plenara.app.data.ConceptEntity
+import com.plenara.app.data.ConceptEvidenceCount
 import com.plenara.app.data.FlashcardEntity
+import com.plenara.app.data.WrongAnswerEntity
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -83,6 +87,14 @@ fun ReviewScreen(
     viewModel: PlenaraViewModel,
     onOpenSession: () -> Unit = {},
     modifier: Modifier = Modifier,
+    /** v0.11.0 学习闭环接线（总协调注入，缺省为无操作/空）。 */
+    evidenceCounts: Map<String, ConceptEvidenceCount> = emptyMap(),
+    variantQuizFor: Pair<Long, QuizData>? = null,
+    variantGeneratingId: Long? = null,
+    onRequestVariant: (WrongAnswerEntity) -> Unit = {},
+    onVariantAnswer: (WrongAnswerEntity, QuizData, Int) -> Unit =
+        { _, _, _ -> },
+    onStartVariantQueue: (List<WrongAnswerEntity>) -> Unit = {},
 ) {
     // 0 闪卡复习 / 1 错题本 / 2 知识地图 / 3 资料库
     var section by rememberSaveable { mutableStateOf(0) }
@@ -229,7 +241,14 @@ fun ReviewScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         item(key = "wrongbook", contentType = "section") {
-                            WrongBookSection(viewModel = viewModel)
+                            WrongBookSection(
+                                viewModel = viewModel,
+                                variantQuizFor = variantQuizFor,
+                                variantGeneratingId = variantGeneratingId,
+                                onRequestVariant = onRequestVariant,
+                                onVariantAnswer = onVariantAnswer,
+                                onStartVariantQueue = onStartVariantQueue,
+                            )
                         }
                         item(key = "wrongbook-spacer", contentType = "spacer") {
                             Spacer(Modifier.height(16.dp))
@@ -243,6 +262,7 @@ fun ReviewScreen(
                         item(key = "knowledge-map", contentType = "section") {
                             KnowledgeMapSection(
                                 viewModel = viewModel,
+                                evidenceCounts = evidenceCounts,
                                 onStartConcept = { name ->
                                     viewModel.startConceptSession(name)
                                     onOpenSession()
@@ -563,7 +583,7 @@ fun ReviewScreen(
             }
             if (showAllCards) {
                 if (flashcards.isEmpty()) {
-                    item {
+                    item(key = "cards-empty", contentType = "empty") {
                         Text(
                             "暂无闪卡。",
                             style = MaterialTheme.typography.bodyMedium,
@@ -596,7 +616,7 @@ fun ReviewScreen(
             }
 
             // 概念掌握
-            item {
+            item(key = "concepts-title", contentType = "title") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -606,7 +626,7 @@ fun ReviewScreen(
                 }
             }
             if (concepts.isEmpty()) {
-                item {
+                item(key = "concepts-empty", contentType = "empty") {
                     Text(
                         "还没有追踪中的概念。开始一次学习后，概念会根据你的表现出现在这里。",
                         style = MaterialTheme.typography.bodyLarge,
@@ -614,7 +634,9 @@ fun ReviewScreen(
                 }
             }
             if (dueConcepts.isNotEmpty()) {
-                item { ReviewSectionTitle("到期概念") }
+                item(key = "due-concepts-title", contentType = "title") {
+                    ReviewSectionTitle("到期概念")
+                }
                 items(
                     dueConcepts.chunked(gridColumns),
                     key = { row -> "due-" + row.joinToString("-") { it.name } },
@@ -628,6 +650,7 @@ fun ReviewScreen(
                             ConceptRow(
                                 concept = concept,
                                 now = now,
+                                evidenceCount = evidenceCounts[concept.name],
                                 showReviewActions = true,
                                 onRemembered = {
                                     viewModel.reviewConcept(concept, remembered = true)
@@ -647,7 +670,9 @@ fun ReviewScreen(
                 }
             }
             if (concepts.isNotEmpty()) {
-                item { ReviewSectionTitle("全部概念") }
+                item(key = "all-concepts-title", contentType = "title") {
+                    ReviewSectionTitle("全部概念")
+                }
                 items(
                     conceptsByMastery.chunked(gridColumns),
                     key = { row -> "all-" + row.joinToString("-") { it.name } },
@@ -661,6 +686,7 @@ fun ReviewScreen(
                             ConceptRow(
                                 concept = concept,
                                 now = now,
+                                evidenceCount = evidenceCounts[concept.name],
                                 showReviewActions = false,
                                 onRemembered = {},
                                 onForgot = {},
@@ -677,10 +703,10 @@ fun ReviewScreen(
             }
 
             // 学习统计
-            item {
+            item(key = "stats-title", contentType = "title") {
                 ReviewSectionTitle("学习统计", modifier = Modifier.padding(top = 4.dp))
             }
-            item {
+            item(key = "stats-card", contentType = "stats") {
                 val buckets = remember(concepts) {
                     val counts = IntArray(5)
                     concepts.forEach { concept ->
@@ -740,7 +766,9 @@ fun ReviewScreen(
                 }
             }
 
-                        item { Spacer(Modifier.height(16.dp)) }
+                        item(key = "review-spacer", contentType = "spacer") {
+                            Spacer(Modifier.height(16.dp))
+                        }
                     }
                 }
             }
@@ -931,6 +959,7 @@ private fun FlashcardListCard(
 private fun ConceptRow(
     concept: ConceptEntity,
     now: Long,
+    evidenceCount: ConceptEvidenceCount? = null,
     showReviewActions: Boolean,
     onRemembered: () -> Unit,
     onForgot: () -> Unit,
@@ -984,6 +1013,15 @@ private fun ConceptRow(
             LinearProgressIndicator(
                 progress = { concept.mastery.toFloat().coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                MasteryCalibrator.evidenceSummaryText(
+                    evidenceCount?.count ?: 0,
+                    evidenceCount?.lastAt ?: 0L,
+                    now,
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             concept.misconception?.takeIf { it.isNotBlank() }?.let { misconception ->
                 Text(

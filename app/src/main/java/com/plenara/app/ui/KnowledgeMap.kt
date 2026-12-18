@@ -43,14 +43,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.plenara.app.PlenaraViewModel
+import com.plenara.app.agent.MasteryCalibrator
 import com.plenara.app.data.ConceptEntity
+import com.plenara.app.data.ConceptEvidenceCount
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -76,6 +77,8 @@ fun KnowledgeMapSection(
     viewModel: PlenaraViewModel,
     onStartConcept: (String) -> Unit,
     modifier: Modifier = Modifier,
+    /** 每概念证据聚合（条数/最近时间），用于显示可信度；缺省为空。 */
+    evidenceCounts: Map<String, ConceptEvidenceCount> = emptyMap(),
 ) {
     val concepts by viewModel.concepts.collectAsState()
     val adaptive = LocalAdaptive.current
@@ -86,6 +89,22 @@ fun KnowledgeMapSection(
         0
     } else {
         (concepts.sumOf { it.mastery.coerceIn(0.0, 1.0) } / concepts.size * 100).toInt()
+    }
+    val now = remember(concepts, evidenceCounts) { System.currentTimeMillis() }
+    val averageConfidence = remember(concepts, evidenceCounts, now) {
+        if (concepts.isEmpty()) {
+            0
+        } else {
+            val total = concepts.fold(0.0) { acc, concept ->
+                val evidence = evidenceCounts[concept.name]
+                acc + MasteryCalibrator.confidence(
+                    evidence?.count ?: 0,
+                    evidence?.lastAt ?: 0L,
+                    now,
+                )
+            }
+            (total / concepts.size * 100).toInt()
+        }
     }
 
     Column(
@@ -103,7 +122,8 @@ fun KnowledgeMapSection(
                 if (concepts.isEmpty()) {
                     "你学过的概念会连成一张地图，颜色越绿掌握得越牢。"
                 } else {
-                    "共 ${concepts.size} 个概念 · 平均掌握度 $averageMastery% · 点按节点查看详情"
+                    "共 ${concepts.size} 个概念 · 平均掌握度 $averageMastery%" +
+                        " · 平均可信度 $averageConfidence% · 点按节点查看详情"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -139,6 +159,7 @@ fun KnowledgeMapSection(
                 ConceptDetailCard(
                     viewModel = viewModel,
                     concept = concept,
+                    evidenceCount = evidenceCounts[concept.name],
                     knownNames = concepts.map { it.name }.toSet(),
                     onSelectRelation = { selectedName = it },
                     onStart = { onStartConcept(concept.name) },
@@ -279,7 +300,7 @@ private fun MapLegend() {
         LegendDot(MapMasteryMid, "形成中")
         LegendDot(MapMasteryHigh, "熟练")
         Text(
-            "节点越大掌握度越高",
+            "节点越大掌握度越高 · 证据越多可信度越高",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -306,6 +327,7 @@ private fun LegendDot(color: Color, label: String) {
 private fun ConceptDetailCard(
     viewModel: PlenaraViewModel,
     concept: ConceptEntity,
+    evidenceCount: ConceptEvidenceCount?,
     knownNames: Set<String>,
     onSelectRelation: (String) -> Unit,
     onStart: () -> Unit,
@@ -360,6 +382,29 @@ private fun ConceptDetailCard(
             LinearProgressIndicator(
                 progress = { mastery.toFloat() },
                 modifier = Modifier.fillMaxWidth(),
+            )
+            val evidenceTotal = evidenceCount?.count ?: 0
+            Text(
+                MasteryCalibrator.evidenceSummaryText(
+                    evidenceTotal,
+                    evidenceCount?.lastAt ?: 0L,
+                    now,
+                ) + if (evidenceTotal == 0) {
+                    "（旧估计，首次答题证据后将平滑校准）"
+                } else {
+                    ""
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            PProgressBar(
+                progress = MasteryCalibrator.confidence(
+                    evidenceTotal,
+                    evidenceCount?.lastAt ?: 0L,
+                    now,
+                ).toFloat(),
+                height = 6.dp,
+                color = MaterialTheme.colorScheme.growthColor,
             )
             concept.misconception?.takeIf { it.isNotBlank() }?.let { misconception ->
                 Text(
@@ -510,13 +555,24 @@ private fun KnowledgeMapEmptyState() {
     }
 }
 
+/** 手动颜色混合（不依赖 graphics.lerp 的重载解析）。 */
+private fun blendMapColor(from: Color, to: Color, fraction: Float): Color {
+    val f = fraction.coerceIn(0f, 1f)
+    return Color(
+        red = from.red + (to.red - from.red) * f,
+        green = from.green + (to.green - from.green) * f,
+        blue = from.blue + (to.blue - from.blue) * f,
+        alpha = from.alpha + (to.alpha - from.alpha) * f,
+    )
+}
+
 /** 掌握度配色：红 → 琥珀 → 绿。 */
 private fun masteryColor(mastery: Float): Color {
     val value = mastery.coerceIn(0f, 1f)
     return if (value < 0.5f) {
-        lerp(MapMasteryLow, MapMasteryMid, value * 2f)
+        blendMapColor(MapMasteryLow, MapMasteryMid, value * 2f)
     } else {
-        lerp(MapMasteryMid, MapMasteryHigh, (value - 0.5f) * 2f)
+        blendMapColor(MapMasteryMid, MapMasteryHigh, (value - 0.5f) * 2f)
     }
 }
 

@@ -46,7 +46,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.plenara.app.PlenaraViewModel
+import com.plenara.app.agent.QuizData
+import com.plenara.app.agent.WrongConquest
 import com.plenara.app.data.WrongAnswerEntity
+import com.plenara.app.data.WrongStates
+import com.plenara.app.data.effectiveWrongState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -55,20 +59,34 @@ import org.json.JSONArray
 private val WrongBookCorrectGreen = Color(0xFF2FA37C)
 private val WrongBookWrongRed = Color(0xFFE05252)
 
-private enum class WrongFilter(val label: String) {
-    ALL("全部"),
-    UNMASTERED("未掌握"),
-    MASTERED("已掌握"),
+private enum class WrongFilter(val label: String, val state: String?) {
+    ALL("全部", null),
+    PENDING("待攻克", WrongStates.PENDING),
+    VARIANT("变式中", WrongStates.VARIANT),
+    CONQUERED("已攻克", WrongStates.CONQUERED),
+    RETESTING("复测中", WrongStates.RETESTING),
 }
 
 /**
- * 错题本区块：汇总答错的题目，可按掌握状态/概念筛选，
- * 支持隐藏答案重做、标记已掌握与删除。
+ * 错题本区块：按攻克状态（待攻克/变式中/已攻克/复测中）与概念筛选，
+ * 支持重做原题、单题变式重练与今日变式队列。
+ * 变式题的生成与答后落库走回调（由 ViewModel/总协调接线），
+ * [variantQuizFor] 是已生成好的变式题（错题 id to 题目），
+ * [variantGeneratingId] 是正在生成的错题 id。
  * 设计为嵌入已有滚动容器（如复习页 LazyColumn 的一个 item）。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun WrongBookSection(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
+fun WrongBookSection(
+    viewModel: PlenaraViewModel,
+    modifier: Modifier = Modifier,
+    variantQuizFor: Pair<Long, QuizData>? = null,
+    variantGeneratingId: Long? = null,
+    onRequestVariant: (WrongAnswerEntity) -> Unit = {},
+    onVariantAnswer: (WrongAnswerEntity, QuizData, Int) -> Unit =
+        { _, _, _ -> },
+    onStartVariantQueue: (List<WrongAnswerEntity>) -> Unit = {},
+) {
     val wrongAnswers by viewModel.wrongAnswers.collectAsState()
     val adaptive = LocalAdaptive.current
     // Wrong-answer cards are content-heavy: at most two columns on wide screens.
@@ -78,7 +96,14 @@ fun WrongBookSection(viewModel: PlenaraViewModel, modifier: Modifier = Modifier)
     var conceptFilter by remember { mutableStateOf<String?>(null) }
     var deleteTarget by remember { mutableStateOf<WrongAnswerEntity?>(null) }
 
-    val unmasteredCount = wrongAnswers.count { !it.mastered }
+    val now = remember(wrongAnswers) { System.currentTimeMillis() }
+    val conquestStats = remember(wrongAnswers, now) {
+        WrongConquest.stats(wrongAnswers, now)
+    }
+    val todayQueue = remember(wrongAnswers, now) {
+        WrongConquest.todayQueue(wrongAnswers, now)
+    }
+    val unmasteredCount = conquestStats.pending + conquestStats.variant
     val topConcepts = remember(wrongAnswers) {
         wrongAnswers
             .mapNotNull { it.concept?.takeIf { name -> name.isNotBlank() } }
@@ -92,17 +117,24 @@ fun WrongBookSection(viewModel: PlenaraViewModel, modifier: Modifier = Modifier)
     // 若当前筛选的概念已不存在（题目被删/掌握状态变化），自动清除筛选
     val effectiveConcept = conceptFilter?.takeIf { it in topConcepts }
 
-    val filtered = remember(wrongAnswers, filter, effectiveConcept) {
+    val filtered = remember(wrongAnswers, filter, effectiveConcept, now) {
+        val stateOrder = mapOf(
+            WrongStates.RETESTING to 0,
+            WrongStates.PENDING to 1,
+            WrongStates.VARIANT to 2,
+            WrongStates.CONQUERED to 3,
+        )
         wrongAnswers
             .filter { item ->
-                when (filter) {
-                    WrongFilter.ALL -> true
-                    WrongFilter.UNMASTERED -> !item.mastered
-                    WrongFilter.MASTERED -> item.mastered
-                }
+                filter.state == null ||
+                    item.effectiveWrongState(now) == filter.state
             }
             .filter { effectiveConcept == null || it.concept == effectiveConcept }
-            .sortedByDescending { it.createdAt }
+            .sortedWith(
+                compareBy<WrongAnswerEntity> {
+                    stateOrder[it.effectiveWrongState(now)] ?: 1
+                }.thenByDescending { it.createdAt },
+            )
     }
 
     Column(
@@ -114,7 +146,10 @@ fun WrongBookSection(viewModel: PlenaraViewModel, modifier: Modifier = Modifier)
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            IconChip(glyph = "错", color = WrongBookWrongRed)
+            PIconChip(
+                kind = PIconKind.WrongMark,
+                color = MaterialTheme.colorScheme.wrongColor,
+            )
             Text(
                 "错题本",
                 style = MaterialTheme.typography.titleMedium,
@@ -136,7 +171,12 @@ fun WrongBookSection(viewModel: PlenaraViewModel, modifier: Modifier = Modifier)
                         .padding(horizontal = 10.dp, vertical = 3.dp),
                 ) {
                     Text(
-                        if (unmasteredCount > 0) "未掌握 $unmasteredCount 道" else "全部已掌握",
+                        when {
+                            conquestStats.dueRetest > 0 ->
+                                "${conquestStats.dueRetest} 道待复测"
+                            unmasteredCount > 0 -> "待攻克 $unmasteredCount 道"
+                            else -> "全部已攻克"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = if (unmasteredCount > 0) {
                             MaterialTheme.colorScheme.onErrorContainer
@@ -151,6 +191,20 @@ fun WrongBookSection(viewModel: PlenaraViewModel, modifier: Modifier = Modifier)
         if (wrongAnswers.isEmpty()) {
             WrongBookEmptyState()
         } else {
+            if (todayQueue.isNotEmpty()) {
+                VariantQueueEntryCard(
+                    queue = todayQueue,
+                    dueRetestCount = conquestStats.dueRetest,
+                    onStart = { onStartVariantQueue(todayQueue) },
+                )
+            }
+            Text(
+                "待攻克 ${conquestStats.pending} · 变式中 ${conquestStats.variant}" +
+                    " · 已攻克 ${conquestStats.conquered}" +
+                    " · 复测中 ${conquestStats.retesting}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -158,10 +212,17 @@ fun WrongBookSection(viewModel: PlenaraViewModel, modifier: Modifier = Modifier)
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 WrongFilter.entries.forEach { entry ->
+                    val count = when (entry) {
+                        WrongFilter.ALL -> conquestStats.total
+                        WrongFilter.PENDING -> conquestStats.pending
+                        WrongFilter.VARIANT -> conquestStats.variant
+                        WrongFilter.CONQUERED -> conquestStats.conquered
+                        WrongFilter.RETESTING -> conquestStats.retesting
+                    }
                     FilterChip(
                         selected = filter == entry,
                         onClick = { filter = entry },
-                        label = { Text(entry.label) },
+                        label = { Text("${entry.label} $count") },
                     )
                 }
                 if (topConcepts.isNotEmpty()) {
@@ -199,8 +260,17 @@ fun WrongBookSection(viewModel: PlenaraViewModel, modifier: Modifier = Modifier)
                         rowItems.forEach { item ->
                             WrongAnswerCard(
                                 item = item,
+                                now = now,
+                                variantQuiz = variantQuizFor
+                                    ?.takeIf { it.first == item.id }?.second,
+                                variantGenerating =
+                                    variantGeneratingId == item.id,
                                 onRedo = { selected ->
                                     viewModel.redoWrongAnswer(item, selected)
+                                },
+                                onRequestVariant = { onRequestVariant(item) },
+                                onVariantAnswer = { quiz, selected ->
+                                    onVariantAnswer(item, quiz, selected)
                                 },
                                 onMarkMastered = { viewModel.markWrongMastered(item) },
                                 onDelete = { deleteTarget = item },
@@ -240,7 +310,12 @@ fun WrongBookSection(viewModel: PlenaraViewModel, modifier: Modifier = Modifier)
 @Composable
 private fun WrongAnswerCard(
     item: WrongAnswerEntity,
+    now: Long,
+    variantQuiz: QuizData?,
+    variantGenerating: Boolean,
     onRedo: (selected: Int) -> Unit,
+    onRequestVariant: () -> Unit,
+    onVariantAnswer: (QuizData, Int) -> Unit,
     onMarkMastered: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
@@ -249,6 +324,16 @@ private fun WrongAnswerCard(
     var redoMode by remember(item.id) { mutableStateOf(false) }
     var redoSelected by remember(item.id) { mutableStateOf<Int?>(null) }
     var showExplanation by remember(item.id) { mutableStateOf(false) }
+    var variantSelected by remember(item.id, variantQuiz?.question) {
+        mutableStateOf<Int?>(null)
+    }
+    val effectiveState = item.effectiveWrongState(now)
+    val stateColor = when (effectiveState) {
+        WrongStates.CONQUERED -> WrongBookCorrectGreen
+        WrongStates.RETESTING -> MaterialTheme.colorScheme.reviewColor
+        WrongStates.VARIANT -> MaterialTheme.colorScheme.tertiary
+        else -> WrongBookWrongRed
+    }
 
     val redoAnswered = redoMode && redoSelected != null
     // 展示标记：普通模式看原始作答；重做未答时隐藏；重做已答看本次作答
@@ -293,24 +378,41 @@ private fun WrongAnswerCard(
                         )
                     }
                 }
-                if (item.mastered) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(WrongBookCorrectGreen.copy(alpha = 0.16f))
-                            .padding(horizontal = 10.dp, vertical = 3.dp),
-                    ) {
-                        Text(
-                            "已掌握",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = WrongBookCorrectGreen,
-                        )
-                    }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(stateColor.copy(alpha = 0.16f))
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        WrongStates.label(effectiveState),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = stateColor,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
                 Spacer(Modifier.weight(1f))
                 Text(
                     wrongDateText(item.createdAt) +
                         if (item.redoCount > 0) " · 重做 ${item.redoCount} 次" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            val stateDetail = when {
+                effectiveState == WrongStates.RETESTING &&
+                    item.nextRetestAt in 1..now ->
+                    "复测已到期，答对一道变式题即可巩固攻克。"
+                effectiveState == WrongStates.CONQUERED &&
+                    item.nextRetestAt > now ->
+                    "已攻克，${wrongDateText(item.nextRetestAt)}复测验证是否真会。"
+                item.variantCount > 0 ->
+                    "变式练习 ${item.variantCount} 次，答对 ${item.variantCorrectCount} 次。"
+                else -> null
+            }
+            stateDetail?.let { detail ->
+                Text(
+                    detail,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -407,7 +509,7 @@ private fun WrongAnswerCard(
                 val correct = redoSelected == item.answerIndex
                 Text(
                     if (correct) {
-                        "答对了，这道题正在被你攻克。"
+                        "原题答对了。再答对一道变式题，才算真正攻克。"
                     } else {
                         "还是不对，正确答案是 ${'A' + item.answerIndex}，看看解析再想想。"
                     },
@@ -415,13 +517,6 @@ private fun WrongAnswerCard(
                     color = if (correct) WrongBookCorrectGreen else WrongBookWrongRed,
                     fontWeight = FontWeight.Bold,
                 )
-                if (correct && !item.mastered) {
-                    Text(
-                        "如果已经真正理解，可以点下方「标记已掌握」。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
             }
 
             if (item.explanation.isNotBlank()) {
@@ -434,6 +529,25 @@ private fun WrongAnswerCard(
                         baseStyle = MaterialTheme.typography.bodyMedium,
                     )
                 }
+            }
+
+            if (variantQuiz != null) {
+                WrongVariantQuiz(
+                    quiz = variantQuiz,
+                    selected = variantSelected,
+                    onSelect = { selected ->
+                        if (variantSelected == null) {
+                            variantSelected = selected
+                            onVariantAnswer(variantQuiz, selected)
+                        }
+                    },
+                )
+            } else if (variantGenerating) {
+                Text(
+                    "正在生成变式题…换个情境考同一个易错点。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
             }
 
             FlowRow(
@@ -467,14 +581,199 @@ private fun WrongAnswerCard(
                                 showExplanation = false
                             },
                             enabled = options.isNotEmpty(),
-                        ) { Text("重做") }
+                        ) { Text("重做原题") }
                     }
                 }
-                if (!item.mastered) {
-                    TextButton(onClick = onMarkMastered) { Text("标记已掌握") }
+                if (variantQuiz == null) {
+                    OutlinedButton(
+                        onClick = onRequestVariant,
+                        enabled = !variantGenerating,
+                    ) {
+                        Text(
+                            when {
+                                variantGenerating -> "生成中…"
+                                effectiveState == WrongStates.RETESTING -> "开始复测"
+                                effectiveState == WrongStates.CONQUERED ->
+                                    "再练一道变式"
+                                else -> "变式重练"
+                            },
+                        )
+                    }
+                }
+                if (effectiveState != WrongStates.CONQUERED) {
+                    TextButton(onClick = onMarkMastered) { Text("标记已攻克") }
                 }
                 TextButton(onClick = onDelete) { Text("删除") }
             }
+        }
+    }
+}
+
+/** 变式题内嵌作答：选完立即判对错，答后锁定，解析随即展开。 */
+@Composable
+private fun WrongVariantQuiz(
+    quiz: QuizData,
+    selected: Int?,
+    onSelect: (Int) -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(scheme.tertiary.copy(alpha = 0.08f))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PIcon(kind = PIconKind.Repeat, color = scheme.tertiary, size = 18.dp)
+            Text(
+                "变式题 · 换个情境再考一次",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = scheme.tertiary,
+                modifier = Modifier.padding(start = 6.dp),
+            )
+        }
+        MarkdownText(text = quiz.question)
+        quiz.options.forEachIndexed { index, option ->
+            val isPick = selected == index
+            val isAnswer = index == quiz.answerIndex
+            val revealed = selected != null
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = !revealed) { onSelect(index) },
+                shape = RoundedCornerShape(12.dp),
+                color = when {
+                    revealed && isAnswer ->
+                        WrongBookCorrectGreen.copy(alpha = 0.16f)
+                    revealed && isPick -> WrongBookWrongRed.copy(alpha = 0.16f)
+                    else -> scheme.surface
+                },
+                border = BorderStroke(
+                    1.dp,
+                    when {
+                        revealed && isAnswer -> WrongBookCorrectGreen
+                        revealed && isPick -> WrongBookWrongRed
+                        else -> scheme.onSurface.copy(alpha = 0.18f)
+                    },
+                ),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    revealed && isAnswer -> WrongBookCorrectGreen
+                                    revealed && isPick -> WrongBookWrongRed
+                                    else -> scheme.primaryContainer
+                                },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = ('A' + index).toString(),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (revealed && (isAnswer || isPick)) {
+                                Color.White
+                            } else {
+                                scheme.onPrimaryContainer
+                            },
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    MarkdownText(
+                        text = option,
+                        modifier = Modifier.weight(1f),
+                        baseStyle = MaterialTheme.typography.bodyMedium,
+                    )
+                    if (revealed && isAnswer) {
+                        PIcon(
+                            kind = PIconKind.Check,
+                            color = WrongBookCorrectGreen,
+                            size = 18.dp,
+                        )
+                    } else if (revealed && isPick) {
+                        PIcon(
+                            kind = PIconKind.WrongMark,
+                            color = WrongBookWrongRed,
+                            size = 18.dp,
+                        )
+                    }
+                }
+            }
+        }
+        if (selected != null) {
+            val correct = selected == quiz.answerIndex
+            Text(
+                if (correct) {
+                    "变式答对，已攻克。之后会按间隔复测，确认不是蒙对的。"
+                } else {
+                    "变式还是错了，已记录。回到待攻克，看完解析再来。"
+                },
+                style = MaterialTheme.typography.titleSmall,
+                color = if (correct) WrongBookCorrectGreen else WrongBookWrongRed,
+                fontWeight = FontWeight.Bold,
+            )
+            if (quiz.explanation.isNotBlank()) {
+                MarkdownText(
+                    text = quiz.explanation,
+                    baseStyle = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
+    }
+}
+
+/** 今日变式队列入口卡（错题本与今日页共用）。 */
+@Composable
+fun VariantQueueEntryCard(
+    queue: List<WrongAnswerEntity>,
+    dueRetestCount: Int,
+    onStart: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    PCard(modifier = modifier.fillMaxWidth(), accent = scheme.wrongColor) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PIconChip(kind = PIconKind.Repeat, color = scheme.wrongColor)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 12.dp),
+            ) {
+                Text(
+                    "今日变式队列 · ${queue.size} 道",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    when {
+                        dueRetestCount > 0 ->
+                            "其中 $dueRetestCount 道是到期复测，先验证攻克是否牢靠。"
+                        queue.isNotEmpty() ->
+                            "换情境重考易错点，答对才算攻克，之后间隔复测。"
+                        else -> "队列已清空，错题都攻克了。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
+        if (queue.isNotEmpty()) {
+            PPrimaryButton(
+                text = "开始变式队列",
+                onClick = onStart,
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+            )
         }
     }
 }

@@ -50,7 +50,7 @@ private val WrongRed = Color(0xFFE05252)
 
 /** Small gradient glyph chip used as a card header icon. */
 @Composable
-private fun CardIconChip(glyph: String, modifier: Modifier = Modifier) {
+private fun CardIconChip(kind: PIconKind, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .size(30.dp)
@@ -58,12 +58,7 @@ private fun CardIconChip(glyph: String, modifier: Modifier = Modifier) {
             .background(rememberAccentBrush()),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = glyph,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold,
-            color = Color.White,
-        )
+        PIcon(kind = kind, color = Color.White, size = 18.dp)
     }
 }
 
@@ -80,6 +75,12 @@ fun QuizCard(
     attempt: QuizAttemptEntity?,
     onAnswer: (selected: Int, correct: Boolean, concept: String?) -> Unit,
     modifier: Modifier = Modifier,
+    /**
+     * v0.11.0 证据钩子：首次作答时回调完整题目，供掌握度校准
+     * 记录概念证据。恢复的已答状态不触发，避免重复计证据。
+     */
+    onEvidence: ((quiz: QuizData, selected: Int, correct: Boolean) -> Unit)? =
+        null,
 ) {
     var selected by remember(quiz.question, attempt?.selectedIndex) {
         mutableStateOf(attempt?.selectedIndex)
@@ -115,7 +116,7 @@ fun QuizCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                CardIconChip("测")
+                CardIconChip(PIconKind.Quiz)
                 Text(
                     text = "小测验",
                     style = MaterialTheme.typography.titleSmall,
@@ -157,6 +158,11 @@ fun QuizCard(
                             justAnswered = true
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             onAnswer(index, index == quiz.answerIndex, quiz.concept)
+                            onEvidence?.invoke(
+                                quiz,
+                                index,
+                                index == quiz.answerIndex,
+                            )
                         },
                     )
                 }
@@ -362,7 +368,7 @@ fun CardsPreview(cards: List<CardData>, modifier: Modifier = Modifier) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                CardIconChip("卡")
+                CardIconChip(PIconKind.Cards)
                 Column {
                     Text(
                         text = "已生成 ${cards.size} 张闪卡",
@@ -472,7 +478,7 @@ fun PlanCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                CardIconChip("计")
+                CardIconChip(PIconKind.PlanList)
                 Text(
                     text = plan.title.takeIf { it.isNotBlank() } ?: "学习计划",
                     style = MaterialTheme.typography.titleMedium,

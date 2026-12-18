@@ -393,7 +393,8 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
 
     Column(modifier = Modifier.fillMaxWidth()) {
         // ---- 1. 选择模型配置 ----
-        McCard(title = "选择模型配置") {
+        McCard(title = "选择模型配置",
+            icon = PIconKind.Sliders, icon = PIconKind.Sliders) {
             Text(
                 "PLENARA 使用你自己的密钥，连接任意兼容 OpenAI 接口的服务商。" +
                     "每套配置独立保存端点、模型、参数与密钥；密钥经系统密钥库" +
@@ -408,9 +409,7 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
                     onClick = { configMenuExpanded = true },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    IconChip(
-                        glyph = ProviderTemplates.byId(draft.providerId).name
-                            .firstOrNull()?.toString() ?: "模",
+                    PIconChip(kind = PIconKind.Model,
                         color = providerBrandColor(draft.providerId),
                         size = 38.dp,
                     )
@@ -480,10 +479,7 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
                     prefs.profiles.forEach { profile ->
                         DropdownMenuItem(
                             leadingIcon = {
-                                IconChip(
-                                    glyph = ProviderTemplates
-                                        .byId(profile.providerId).name
-                                        .firstOrNull()?.toString() ?: "模",
+                                PIconChip(kind = PIconKind.Model,
                                     color = providerBrandColor(profile.providerId),
                                     size = 32.dp,
                                 )
@@ -648,7 +644,8 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
         }
 
         // ---- 2. API 设置 ----
-        McCard(title = "API 设置") {
+        McCard(title = "API 设置",
+            icon = PIconKind.Key, icon = PIconKind.Key) {
             val template = ProviderTemplates.byId(draft.providerId)
             McDropdown(
                 label = "API 提供商",
@@ -961,7 +958,8 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
         } else {
         // ---- DeepSeek 余额（提供商为 DeepSeek 时） ----
         if (draft.providerId == "deepseek") {
-            McCard(title = "DeepSeek 账户余额") {
+            McCard(title = "DeepSeek 账户余额",
+            icon = PIconKind.Wallet, icon = PIconKind.Wallet) {
                 val balance = balanceState
                 when {
                     balance == null -> Text(
@@ -1038,6 +1036,7 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
         // ---- 3. 上下文设置 ----
         McCard(
             title = "上下文设置",
+            icon = PIconKind.Message,
             expanded = contextExpanded,
             onToggle = { contextExpanded = !contextExpanded },
         ) {
@@ -1173,6 +1172,7 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
         // ---- 4. 总结设置 ----
         McCard(
             title = "总结设置",
+            icon = PIconKind.Note,
             expanded = summaryExpanded,
             onToggle = { summaryExpanded = !summaryExpanded },
         ) {
@@ -1282,6 +1282,7 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
         // ---- 5. 思考配置 ----
         McCard(
             title = "思考配置",
+            icon = PIconKind.Thinking,
             expanded = thinkingExpanded,
             onToggle = { thinkingExpanded = !thinkingExpanded },
         ) {
@@ -1464,6 +1465,7 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
         // ---- 6. 模型参数设置 ----
         McCard(
             title = "模型参数设置",
+            icon = PIconKind.Sliders,
             expanded = paramsExpanded,
             onToggle = { paramsExpanded = !paramsExpanded },
         ) {
@@ -1693,6 +1695,7 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
         // ---- 7. 自定义请求头 ----
         McCard(
             title = "自定义请求头",
+            icon = PIconKind.Code,
             expanded = headersExpanded,
             onToggle = { headersExpanded = !headersExpanded },
         ) {
@@ -1794,6 +1797,7 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
         // ---- 8. 高级设置 ----
         McCard(
             title = "高级设置",
+            icon = PIconKind.Shield,
             expanded = advancedExpanded,
             onToggle = { advancedExpanded = !advancedExpanded },
         ) {
@@ -2075,7 +2079,8 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
         }
 
         // ---- 9. 导入 / 导出 ----
-        McCard(title = "导入与导出") {
+        McCard(title = "导入与导出",
+            icon = PIconKind.Download, icon = PIconKind.Download) {
             Text(
                 "把模型配置导出为 JSON 文件备份或迁移到其他设备。" +
                     "默认不包含任何密钥。",
@@ -2386,6 +2391,7 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
 @Composable
 private fun McCard(
     title: String,
+    icon: PIconKind = PIconKind.Model,
     expanded: Boolean? = null,
     onToggle: (() -> Unit)? = null,
     content: @Composable () -> Unit,
@@ -2404,8 +2410,8 @@ private fun McCard(
                 .padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconChip(
-                glyph = title.firstOrNull()?.toString() ?: "设",
+            PIconChip(
+                kind = icon,
                 color = avatarColorFor(title),
                 size = 28.dp,
             )

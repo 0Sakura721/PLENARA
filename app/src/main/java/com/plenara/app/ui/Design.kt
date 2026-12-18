@@ -177,6 +177,11 @@ enum class PIconKind {
     Model, Agent, Learn, Appearance, Data, About, Search, ChevronRight,
     Back, Growth, Sources, Check, Plus, Globe, Code, Shield, Flame,
     Book, Cards, Target, Spark, Moon, Database, Sliders,
+    // v0.11.0: section-semantic icons replacing single-glyph chips
+    Key, Thinking, Wrench, Bell, Calendar, Orbit, Image, Tutor,
+    Message, Refresh, Download, Plug, Quiz, PlanList, WrongMark,
+    Repeat, Compass, Toggle, WidgetGrid, Note, Chart, Clock,
+    Wallet, Eye, Lock, Mic, Send, Star, Flag,
 }
 
 @Composable
@@ -424,6 +429,336 @@ fun PIcon(
                 circle(15.5f, 7.5f, 2.3f)
                 circle(8.5f, 12f, 2.3f)
                 circle(13f, 16.5f, 2.3f)
+            }
+            PIconKind.Key -> {
+                circle(8f, 15.5f, 4.6f)
+                line(11.4f, 12.1f, 19.5f, 4f)
+                line(16f, 7.5f, 19f, 10.5f)
+                line(13.2f, 10.3f, 15.4f, 12.5f)
+            }
+            PIconKind.Thinking -> { // thought cloud with spark
+                path {
+                    moveTo(8.2f * u, 17.8f * u)
+                    cubicTo(5.2f * u, 17.4f * u, 3.6f * u, 15.2f * u, 4.2f * u, 12.8f * u)
+                    cubicTo(4.7f * u, 10.7f * u, 6.4f * u, 9.4f * u, 8.4f * u, 9.2f * u)
+                    cubicTo(9.4f * u, 6.4f * u, 12.2f * u, 4.6f * u, 15f * u, 5.4f * u)
+                    cubicTo(17.8f * u, 6.2f * u, 19.6f * u, 8.8f * u, 19.2f * u, 11.6f * u)
+                    cubicTo(20.4f * u, 13.4f * u, 19.8f * u, 16f * u, 17.6f * u, 17.2f * u)
+                    cubicTo(16.8f * u, 19.2f * u, 14.6f * u, 20f * u, 12.8f * u, 19.2f * u)
+                    cubicTo(11.4f * u, 19.9f * u, 9.6f * u, 19.2f * u, 8.2f * u, 17.8f * u)
+                    close()
+                }
+                circle(12f, 12.2f, 1.25f, filled = true)
+            }
+            PIconKind.Wrench -> {
+                path {
+                    moveTo(15.8f * u, 4.2f * u)
+                    cubicTo(14.2f * u, 5.8f * u, 13.9f * u, 8.1f * u, 15f * u, 10f * u)
+                    cubicTo(16.9f * u, 11.1f * u, 19.2f * u, 10.8f * u, 20.8f * u, 9.2f * u)
+                    cubicTo(20.3f * u, 12.4f * u, 18.1f * u, 14.9f * u, 14.9f * u, 15.4f * u)
+                    lineTo(6.4f * u, 20.9f * u)
+                    cubicTo(5.5f * u, 21.5f * u, 4.3f * u, 21.3f * u, 3.7f * u, 20.4f * u)
+                    cubicTo(3.1f * u, 19.5f * u, 3.3f * u, 18.3f * u, 4.2f * u, 17.7f * u)
+                    lineTo(9.7f * u, 9.2f * u)
+                    cubicTo(10.2f * u, 6f * u, 12.6f * u, 3.7f * u, 15.8f * u, 4.2f * u)
+                    close()
+                }
+            }
+            PIconKind.Bell -> {
+                path {
+                    moveTo(12f * u, 4f * u)
+                    cubicTo(15.6f * u, 4f * u, 18f * u, 6.8f * u, 18f * u, 10.6f * u)
+                    lineTo(18f * u, 14.6f * u)
+                    cubicTo(18f * u, 16.4f * u, 19f * u, 17.6f * u, 20.2f * u, 18.4f * u)
+                    lineTo(3.8f * u, 18.4f * u)
+                    cubicTo(5f * u, 17.6f * u, 6f * u, 16.4f * u, 6f * u, 14.6f * u)
+                    lineTo(6f * u, 10.6f * u)
+                    cubicTo(6f * u, 6.8f * u, 8.4f * u, 4f * u, 12f * u, 4f * u)
+                    close()
+                }
+                path {
+                    moveTo(10f * u, 20.6f * u)
+                    cubicTo(10.6f * u, 21.6f * u, 13.4f * u, 21.6f * u, 14f * u, 20.6f * u)
+                }
+            }
+            PIconKind.Calendar -> {
+                roundRect(4f, 5.5f, 16f, 15f, 2.5f)
+                line(4f, 10f, 20f, 10f)
+                line(8f, 3.8f, 8f, 7f)
+                line(16f, 3.8f, 16f, 7f)
+                circle(8.4f, 14f, 1.1f, filled = true)
+                circle(12f, 14f, 1.1f, filled = true)
+                circle(15.6f, 17.2f, 1.1f, filled = true)
+            }
+            PIconKind.Orbit -> { // embedding vectors
+                circle(12f, 12f, 2f, filled = true)
+                path {
+                    moveTo(12f * u, 3.6f * u)
+                    cubicTo(17.4f * u, 3.6f * u, 20.4f * u, 7.4f * u, 20.4f * u, 12f * u)
+                    cubicTo(20.4f * u, 16.6f * u, 17.4f * u, 20.4f * u, 12f * u, 20.4f * u)
+                    cubicTo(6.6f * u, 20.4f * u, 3.6f * u, 16.6f * u, 3.6f * u, 12f * u)
+                    cubicTo(3.6f * u, 7.4f * u, 6.6f * u, 3.6f * u, 12f * u, 3.6f * u)
+                }
+                circle(18.6f, 6.4f, 1.6f)
+                circle(5.6f, 17.8f, 1.6f)
+            }
+            PIconKind.Image -> {
+                roundRect(3.8f, 5f, 16.4f, 14f, 2.5f)
+                circle(9f, 10f, 1.7f)
+                path {
+                    moveTo(4.6f * u, 17.6f * u)
+                    lineTo(10f * u, 12.8f * u)
+                    lineTo(13.6f * u, 15.8f * u)
+                    lineTo(16.2f * u, 13.6f * u)
+                    lineTo(19.4f * u, 16.4f * u)
+                }
+            }
+            PIconKind.Tutor -> { // person with book
+                circle(12f, 8f, 3.6f)
+                path {
+                    moveTo(5f * u, 20.4f * u)
+                    cubicTo(5.6f * u, 16.8f * u, 8.4f * u, 14.8f * u, 12f * u, 14.8f * u)
+                    cubicTo(15.6f * u, 14.8f * u, 18.4f * u, 16.8f * u, 19f * u, 20.4f * u)
+                }
+            }
+            PIconKind.Message -> {
+                path {
+                    moveTo(5f * u, 4.6f * u)
+                    lineTo(19f * u, 4.6f * u)
+                    cubicTo(20.2f * u, 4.6f * u, 21f * u, 5.4f * u, 21f * u, 6.6f * u)
+                    lineTo(21f * u, 15.4f * u)
+                    cubicTo(21f * u, 16.6f * u, 20.2f * u, 17.4f * u, 19f * u, 17.4f * u)
+                    lineTo(9.6f * u, 17.4f * u)
+                    lineTo(4.6f * u, 21f * u)
+                    lineTo(4.6f * u, 17f * u)
+                    cubicTo(3.6f * u, 16.6f * u, 3f * u, 16.1f * u, 3f * u, 15.4f * u)
+                    lineTo(3f * u, 6.6f * u)
+                    cubicTo(3f * u, 5.4f * u, 3.8f * u, 4.6f * u, 5f * u, 4.6f * u)
+                    close()
+                }
+                line(7.4f, 9.4f, 16.6f, 9.4f)
+                line(7.4f, 13f, 13.4f, 13f)
+            }
+            PIconKind.Refresh -> {
+                path {
+                    moveTo(19.6f * u, 12f * u)
+                    cubicTo(19.6f * u, 16.4f * u, 16.2f * u, 19.8f * u, 12f * u, 19.8f * u)
+                    cubicTo(7.8f * u, 19.8f * u, 4.4f * u, 16.4f * u, 4.4f * u, 12f * u)
+                    cubicTo(4.4f * u, 7.6f * u, 7.8f * u, 4.2f * u, 12f * u, 4.2f * u)
+                    cubicTo(14.6f * u, 4.2f * u, 16.8f * u, 5.4f * u, 18.2f * u, 7.2f * u)
+                }
+                path {
+                    moveTo(18.6f * u, 3.6f * u)
+                    lineTo(18.4f * u, 7.6f * u)
+                    lineTo(14.6f * u, 7.2f * u)
+                }
+            }
+            PIconKind.Download -> {
+                line(12f, 4f, 12f, 15f)
+                path {
+                    moveTo(7f * u, 10.6f * u)
+                    lineTo(12f * u, 15.6f * u)
+                    lineTo(17f * u, 10.6f * u)
+                }
+                path {
+                    moveTo(4.6f * u, 17.6f * u)
+                    lineTo(4.6f * u, 19f * u)
+                    cubicTo(4.6f * u, 20.1f * u, 5.5f * u, 20.8f * u, 6.6f * u, 20.8f * u)
+                    lineTo(17.4f * u, 20.8f * u)
+                    cubicTo(18.5f * u, 20.8f * u, 19.4f * u, 20.1f * u, 19.4f * u, 19f * u)
+                    lineTo(19.4f * u, 17.6f * u)
+                }
+            }
+            PIconKind.Plug -> { // MCP connector
+                line(9f, 3.8f, 9f, 8f)
+                line(15f, 3.8f, 15f, 8f)
+                path {
+                    moveTo(6.4f * u, 8f * u)
+                    lineTo(17.6f * u, 8f * u)
+                    lineTo(17.6f * u, 11.4f * u)
+                    cubicTo(17.6f * u, 14.6f * u, 15.2f * u, 16.6f * u, 12f * u, 16.6f * u)
+                    cubicTo(8.8f * u, 16.6f * u, 6.4f * u, 14.6f * u, 6.4f * u, 11.4f * u)
+                    close()
+                }
+                line(12f, 16.6f, 12f, 20.6f)
+            }
+            PIconKind.Quiz -> { // question in rounded square
+                roundRect(4f, 4f, 16f, 16f, 4f)
+                path {
+                    moveTo(9.6f * u, 9.2f * u)
+                    cubicTo(9.9f * u, 7.6f * u, 11.1f * u, 6.8f * u, 12.4f * u, 7f * u)
+                    cubicTo(13.9f * u, 7.3f * u, 14.8f * u, 8.5f * u, 14.5f * u, 9.9f * u)
+                    cubicTo(14.2f * u, 11.3f * u, 12.6f * u, 11.7f * u, 12.2f * u, 13.2f * u)
+                    lineTo(12.1f * u, 14.2f * u)
+                }
+                circle(12.1f, 17f, 1.15f, filled = true)
+            }
+            PIconKind.PlanList -> {
+                line(9.4f, 6.4f, 19.6f, 6.4f)
+                line(9.4f, 12f, 19.6f, 12f)
+                line(9.4f, 17.6f, 19.6f, 17.6f)
+                path {
+                    moveTo(3.8f * u, 6.4f * u)
+                    lineTo(5.2f * u, 7.8f * u)
+                    lineTo(7.4f * u, 4.8f * u)
+                }
+                circle(5.2f, 12f, 1.15f, filled = true)
+                circle(5.2f, 17.6f, 1.15f, filled = true)
+            }
+            PIconKind.WrongMark -> {
+                circle(12f, 12f, 8.6f)
+                line(9f, 9f, 15f, 15f)
+                line(15f, 9f, 9f, 15f)
+            }
+            PIconKind.Repeat -> {
+                path {
+                    moveTo(17.8f * u, 6.8f * u)
+                    cubicTo(16.2f * u, 5.2f * u, 14.2f * u, 4.4f * u, 12f * u, 4.4f * u)
+                    cubicTo(7.8f * u, 4.4f * u, 4.4f * u, 7.8f * u, 4.4f * u, 12f * u)
+                    cubicTo(4.4f * u, 16.2f * u, 7.8f * u, 19.6f * u, 12f * u, 19.6f * u)
+                    cubicTo(14.2f * u, 19.6f * u, 16.2f * u, 18.8f * u, 17.8f * u, 17.2f * u)
+                }
+                path {
+                    moveTo(18.2f * u, 3.4f * u)
+                    lineTo(18f * u, 7.2f * u)
+                    lineTo(14.4f * u, 6.6f * u)
+                }
+                path {
+                    moveTo(5.8f * u, 20.6f * u)
+                    lineTo(6f * u, 16.8f * u)
+                    lineTo(9.6f * u, 17.4f * u)
+                }
+            }
+            PIconKind.Compass -> {
+                circle(12f, 12f, 8.6f)
+                path {
+                    moveTo(15.8f * u, 8.2f * u)
+                    lineTo(13.4f * u, 13.4f * u)
+                    lineTo(8.2f * u, 15.8f * u)
+                    lineTo(10.6f * u, 10.6f * u)
+                    close()
+                }
+                circle(12f, 12f, 1f, filled = true)
+            }
+            PIconKind.Toggle -> {
+                roundRect(3.6f, 7.4f, 16.8f, 9.2f, 4.6f)
+                circle(16.2f, 12f, 2.9f, filled = true)
+            }
+            PIconKind.WidgetGrid -> {
+                roundRect(4f, 4f, 7.2f, 7.2f, 2f)
+                roundRect(12.8f, 4f, 7.2f, 7.2f, 2f)
+                roundRect(4f, 12.8f, 7.2f, 7.2f, 2f)
+                roundRect(12.8f, 12.8f, 7.2f, 7.2f, 2f)
+            }
+            PIconKind.Note -> {
+                path {
+                    moveTo(6.4f * u, 3.8f * u)
+                    lineTo(14.6f * u, 3.8f * u)
+                    lineTo(18.4f * u, 7.6f * u)
+                    lineTo(18.4f * u, 20.2f * u)
+                    lineTo(6.4f * u, 20.2f * u)
+                    close()
+                }
+                path {
+                    moveTo(14.6f * u, 3.8f * u)
+                    lineTo(14.6f * u, 7.6f * u)
+                    lineTo(18.4f * u, 7.6f * u)
+                }
+                line(9.4f, 12.4f, 15.4f, 12.4f)
+                line(9.4f, 16f, 13.6f, 16f)
+            }
+            PIconKind.Chart -> {
+                line(4.4f, 4.4f, 4.4f, 19.6f)
+                line(4.4f, 19.6f, 20f, 19.6f)
+                path {
+                    moveTo(7.6f * u, 15.6f * u)
+                    lineTo(11f * u, 11.4f * u)
+                    lineTo(13.8f * u, 13.4f * u)
+                    lineTo(17.8f * u, 7.6f * u)
+                }
+                circle(17.8f, 7.6f, 1.2f, filled = true)
+            }
+            PIconKind.Clock -> {
+                circle(12f, 12f, 8.6f)
+                path {
+                    moveTo(12f * u, 7.4f * u)
+                    lineTo(12f * u, 12.2f * u)
+                    lineTo(15.6f * u, 14.2f * u)
+                }
+            }
+            PIconKind.Wallet -> {
+                roundRect(3.8f, 6f, 16.4f, 12.4f, 2.8f)
+                path {
+                    moveTo(3.8f * u, 9.6f * u)
+                    lineTo(20.2f * u, 9.6f * u)
+                }
+                circle(16.4f, 14.4f, 1.25f, filled = true)
+            }
+            PIconKind.Eye -> {
+                path {
+                    moveTo(3.2f * u, 12f * u)
+                    cubicTo(5.8f * u, 7.4f * u, 8.8f * u, 5.2f * u, 12f * u, 5.2f * u)
+                    cubicTo(15.2f * u, 5.2f * u, 18.2f * u, 7.4f * u, 20.8f * u, 12f * u)
+                    cubicTo(18.2f * u, 16.6f * u, 15.2f * u, 18.8f * u, 12f * u, 18.8f * u)
+                    cubicTo(8.8f * u, 18.8f * u, 5.8f * u, 16.6f * u, 3.2f * u, 12f * u)
+                    close()
+                }
+                circle(12f, 12f, 3f)
+            }
+            PIconKind.Lock -> {
+                roundRect(5.4f, 10.6f, 13.2f, 9.6f, 2.4f)
+                path {
+                    moveTo(8.4f * u, 10.6f * u)
+                    lineTo(8.4f * u, 8.2f * u)
+                    cubicTo(8.4f * u, 5.8f * u, 10f * u, 4f * u, 12f * u, 4f * u)
+                    cubicTo(14f * u, 4f * u, 15.6f * u, 5.8f * u, 15.6f * u, 8.2f * u)
+                    lineTo(15.6f * u, 10.6f * u)
+                }
+                circle(12f, 15.4f, 1.4f, filled = true)
+            }
+            PIconKind.Mic -> {
+                roundRect(9.2f, 3.6f, 5.6f, 10.4f, 2.8f)
+                path {
+                    moveTo(5.8f * u, 11.4f * u)
+                    cubicTo(5.8f * u, 15.2f * u, 8.6f * u, 17.6f * u, 12f * u, 17.6f * u)
+                    cubicTo(15.4f * u, 17.6f * u, 18.2f * u, 15.2f * u, 18.2f * u, 11.4f * u)
+                }
+                line(12f, 17.6f, 12f, 20.6f)
+            }
+            PIconKind.Send -> {
+                path {
+                    moveTo(20.6f * u, 3.4f * u)
+                    lineTo(10.8f * u, 13.2f * u)
+                }
+                path {
+                    moveTo(20.6f * u, 3.4f * u)
+                    lineTo(14.2f * u, 20.6f * u)
+                    lineTo(10.8f * u, 13.2f * u)
+                    lineTo(3.4f * u, 9.8f * u)
+                    close()
+                }
+            }
+            PIconKind.Star -> path {
+                moveTo(12f * u, 3.8f * u)
+                lineTo(14.5f * u, 9.2f * u)
+                lineTo(20.4f * u, 9.8f * u)
+                lineTo(16f * u, 13.8f * u)
+                lineTo(17.4f * u, 19.6f * u)
+                lineTo(12f * u, 16.6f * u)
+                lineTo(6.6f * u, 19.6f * u)
+                lineTo(8f * u, 13.8f * u)
+                lineTo(3.6f * u, 9.8f * u)
+                lineTo(9.5f * u, 9.2f * u)
+                close()
+            }
+            PIconKind.Flag -> {
+                line(6f, 21f, 6f, 4f)
+                path {
+                    moveTo(6f * u, 4.6f * u)
+                    cubicTo(9.4f * u, 3.2f * u, 12.4f * u, 5.8f * u, 18f * u, 4.8f * u)
+                    lineTo(18f * u, 12.6f * u)
+                    cubicTo(12.4f * u, 13.6f * u, 9.4f * u, 11f * u, 6f * u, 12.4f * u)
+                }
             }
         }
     }

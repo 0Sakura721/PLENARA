@@ -317,44 +317,6 @@ fun TelegramListRow(
     }
 }
 
-/**
- * Glyph chip: tonal container + colored glyph (the saturated-block look
- * is retired; PIconChip in Design.kt is the icon-based sibling).
- */
-@Composable
-fun IconChip(
-    glyph: String,
-    color: Color,
-    modifier: Modifier = Modifier,
-    size: Dp = 30.dp,
-) {
-    val dark = rememberIsDarkScheme()
-    val shape = RoundedCornerShape(size * 0.32f)
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(shape)
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        color.copy(alpha = if (dark) 0.32f else 0.22f),
-                        color.shiftHue(-28f).copy(alpha = if (dark) 0.20f else 0.13f),
-                    ),
-                ),
-            )
-            .border(0.7.dp, color.copy(alpha = if (dark) 0.45f else 0.34f), shape),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = glyph,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Bold,
-            color = color,
-            maxLines = 1,
-        )
-    }
-}
-
 /** Pill search field with line icon and hairline border. */
 @Composable
 fun PillSearchField(

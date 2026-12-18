@@ -40,7 +40,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -99,6 +101,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -117,6 +122,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -144,6 +150,17 @@ private data class PendingGate(
 private val ChatMaxWidth = 760.dp
 
 /**
+ * 外部预填请求（v0.11.0 包二）：分享文本 / 图片先落到输入框与附件区，
+ * 不自动发送，用户确认后再点发送。[id] 每次唯一，消费后由调用方清空，
+ * 旋转/重组不会重播。
+ */
+data class SessionPrefill(
+    val id: Long,
+    val text: String? = null,
+    val imagePath: String? = null,
+)
+
+/**
 * Learning session screen. Compact windows are a single chat column with a
 * history toggle; Medium/Expanded windows get a Telegram-style two-pane
 * layout (session list on the left, conversation on the right). The root
@@ -156,6 +173,9 @@ fun SessionScreen(
 viewModel: PlenaraViewModel,
 onOpenSettings: () -> Unit,
 modifier: Modifier = Modifier,
+prefillRequest: SessionPrefill? = null,
+onPrefillConsumed: () -> Unit = {},
+focusInputRequestId: Long = 0L,
 ) {
 val sessions by viewModel.sessions.collectAsState()
 val currentSessionId by viewModel.currentSessionId.collectAsState()
@@ -195,7 +215,18 @@ val haptic = LocalHapticFeedback.current
 val tts = rememberTtsSpeaker()
 
 var input by remember { mutableStateOf("")}
+// v0.11.0 包二：小部件快捷提问 / 分享预填后聚焦输入框并弹键盘。
+val inputFocusRequester = remember { FocusRequester() }
+val keyboardController = LocalSoftwareKeyboardController.current
+suspend fun focusComposerInput() {
+    // 等一帧让学习页完成布局（冷启动/页签切换后输入框才挂载），
+    // 不用 delay 阻塞，点击路径立即可交互。
+    withFrameNanos { }
+    runCatching { inputFocusRequester.requestFocus() }
+    keyboardController?.show()
+}
 var showHistory by remember { mutableStateOf(false)}
+    androidx.activity.compose.BackHandler(showHistory) { showHistory = false }
 var showControlSheet by remember { mutableStateOf(false)}
 var showAttachSheet by remember { mutableStateOf(false)}
     var showVoiceChat by remember { mutableStateOf(false) }
@@ -219,6 +250,30 @@ var pendingMediaPath by remember { mutableStateOf<String?>(null)}
 var pendingMediaKind by remember { mutableStateOf<String?>(null)}
 var pendingMediaName by remember { mutableStateOf<String?>(null)}
 var gateTarget by remember { mutableStateOf<PendingGate?>(null)}
+// 隐藏保活页不抢焦点：只有学习页可见时才消费聚焦/预填请求；
+// 聚焦请求记下已处理 id，页签切回时不重播弹键盘。
+val sessionPageVisible = LocalPageVisible.current
+var handledFocusRequestId by remember { mutableLongStateOf(0L) }
+LaunchedEffect(focusInputRequestId, sessionPageVisible) {
+    if (sessionPageVisible && focusInputRequestId != 0L &&
+        focusInputRequestId != handledFocusRequestId
+    ) {
+        handledFocusRequestId = focusInputRequestId
+        focusComposerInput()
+    }
+}
+LaunchedEffect(prefillRequest?.id, sessionPageVisible) {
+    if (!sessionPageVisible) return@LaunchedEffect
+    val request = prefillRequest ?: return@LaunchedEffect
+    val text = request.text?.takeIf { it.isNotBlank() }
+    if (text != null) {
+        // 已有草稿不覆盖：分享内容接在草稿后面。
+        input = if (input.isBlank()) text else input.trimEnd() + "\n" + text
+    }
+    request.imagePath?.let { pendingImagePath = it }
+    onPrefillConsumed()
+    focusComposerInput()
+}
 
 val listState = rememberLazyListState()
 val currentSession = sessions.firstOrNull { it.id == currentSessionId}
@@ -567,7 +622,7 @@ Column(
 modifier = Modifier
 .weight(1f)
 .fillMaxHeight()
-.padding(bottom = bottomBarInset),
+.padding(bottom = if (WindowInsets.isImeVisible) 0.dp else bottomBarInset),
 horizontalAlignment = Alignment.CenterHorizontally,
 ) {
 // 顶栏（Telegram 风格：头像 + 标题 + 副标题，底部发丝线）
@@ -915,9 +970,7 @@ color = MaterialTheme.colorScheme.primary,
                                                 }
                                                 .padding(14.dp),
                                         ) {
-                                            IconChip(
-                                                glyph = goal.firstOrNull()
-                                                    ?.toString() ?: "学",
+                                            PIconChip(kind = PIconKind.Target,
                                                 color = avatarColorFor(goal),
                                                 size = 32.dp,
                                             )
@@ -1309,7 +1362,9 @@ color = MaterialTheme.colorScheme.primary,
                             unfocusedBorderColor = MaterialTheme.colorScheme
                                 .outlineVariant,
                         ),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(inputFocusRequester),
                         maxLines = 5,
                     )
                     Spacer(Modifier.width(8.dp))
@@ -1733,11 +1788,11 @@ modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(vertical = 6.dp),
                 )
-                AttachSheetRow("图", "图片", "拍题或截图，让导师看图讲解") {
+                AttachSheetRow(PIconKind.Image, "图片", "拍题或截图，让导师看图讲解") {
                     showAttachSheet = false
                     imageLauncher.launch("image/*")
                 }
-                AttachSheetRow("文", "文件", "导入文本 / Markdown 作为提问材料") {
+                AttachSheetRow(PIconKind.Note, "文件", "导入文本 / Markdown 作为提问材料") {
                     showAttachSheet = false
                     fileLauncher.launch(
                         arrayOf(
@@ -1748,29 +1803,29 @@ modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                         ),
                     )
                 }
-                AttachSheetRow("音", "音频", "上传录音文件解析") {
+                AttachSheetRow(PIconKind.Mic, "音频", "上传录音文件解析") {
                     showAttachSheet = false
                     audioLauncher.launch("audio/*")
                 }
-                AttachSheetRow("视", "视频", "上传视频文件解析") {
+                AttachSheetRow(PIconKind.Eye, "视频", "上传视频文件解析") {
                     showAttachSheet = false
                     videoLauncher.launch("video/*")
                 }
-                AttachSheetRow("说", "语音输入", "说话转成文字填入输入框") {
+                AttachSheetRow(PIconKind.Mic, "语音输入", "说话转成文字填入输入框") {
                     showAttachSheet = false
                     launchSpeech()
                 }
-                AttachSheetRow("聊", "语音对话", "和导师连续语音对话，可打断") {
+                AttachSheetRow(PIconKind.Message, "语音对话", "和导师连续语音对话，可打断") {
                     showAttachSheet = false
                     showVoiceChat = true
                 }
-                AttachSheetRow("画", "手写画板", "写下推导过程，请导师检查") {
+                AttachSheetRow(PIconKind.Spark, "手写画板", "写下推导过程，请导师检查") {
                     showAttachSheet = false
                     showDrawingPad = true
                 }
                 SheetSectionTitle("生成")
                 AttachSheetRow(
-                    "义",
+                    PIconKind.Book,
                     "生成讲义",
                     "把正在聊的主题整理成讲义",
                     enabled = !isStreaming,
@@ -1782,7 +1837,7 @@ modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                     )
                 }
                 AttachSheetRow(
-                    "讲",
+                    PIconKind.Mic,
                     "音频讲解",
                     "生成一段适合朗读的讲解脚本",
                     enabled = !isStreaming,
@@ -1794,7 +1849,7 @@ modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                     )
                 }
                 AttachSheetRow(
-                    "存",
+                    PIconKind.Sources,
                     "存为资料",
                     "把本会话存入资料库，之后可引用",
                     enabled = messages.isNotEmpty(),
@@ -1803,7 +1858,7 @@ modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                     viewModel.saveSessionAsSource()
                 }
                 if (prefs.autoTts) {
-                    AttachSheetRow("停", "停止朗读", "停止当前自动朗读") {
+                    AttachSheetRow(PIconKind.Check, "停止朗读", "停止当前自动朗读") {
                         showAttachSheet = false
                         tts.stop()
                     }
@@ -2938,7 +2993,7 @@ private fun SheetSectionTitle(text: String) {
 /** One tappable row in the + (attach / generate) sheet. */
 @Composable
 private fun AttachSheetRow(
-    glyph: String,
+    icon: PIconKind,
     title: String,
     subtitle: String,
     enabled: Boolean = true,
@@ -2952,8 +3007,8 @@ private fun AttachSheetRow(
             .padding(horizontal = 8.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconChip(
-            glyph = glyph,
+        PIconChip(
+            kind = icon,
             color = avatarColorFor(title)
                 .copy(alpha = if (enabled) 1f else 0.4f),
             size = 38.dp,

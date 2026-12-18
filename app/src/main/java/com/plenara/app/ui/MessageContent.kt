@@ -785,10 +785,21 @@ private data class GeneratedFileInfo(
     val kind: String,
 )
 
-private fun parseGeneratedFile(body: String): GeneratedFileInfo? = runCatching {
+private fun parseGeneratedFile(
+    body: String,
+    allowedRoot: File,
+): GeneratedFileInfo? = runCatching {
     val obj = JSONObject(body.trim())
     val path = obj.optString("path").trim()
     if (path.isEmpty()) return@runCatching null
+    // v0.11.0 bugfix: only files under filesDir/generated may render
+    // as shareable cards (model/imported content must not point at
+    // private app files).
+    val canonical = File(path).canonicalFile
+    val root = allowedRoot.canonicalFile
+    if (!canonical.path.startsWith(root.path + File.separator)) {
+        return@runCatching null
+    }
     val name = obj.optString("name").trim().ifBlank { File(path).name }
     val size = obj.optLong("size", 0L).takeIf { it > 0 }
         ?: File(path).takeIf { it.exists() }?.length() ?: 0L
@@ -893,12 +904,14 @@ private fun GeneratedFileCard(
     onFileAction: ((action: String, name: String, path: String, kind: String) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
-    val info = remember(body) { parseGeneratedFile(body) }
+    val context = LocalContext.current
+    val info = remember(body) {
+        parseGeneratedFile(body, File(context.filesDir, "generated"))
+    }
     if (info == null) {
         CodeBlock(language = "plenara-file", code = body)
         return
     }
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var previewOpen by remember(body) { mutableStateOf(false) }
     var saved by remember(body) { mutableStateOf(false) }

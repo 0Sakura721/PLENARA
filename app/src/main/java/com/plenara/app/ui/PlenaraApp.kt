@@ -41,7 +41,6 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -53,6 +52,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -81,6 +81,7 @@ import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.plenara.app.PlenaraViewModel
 import com.plenara.app.R
+import com.plenara.app.agent.CustomTools
 import com.plenara.app.agent.Growth
 import java.io.File
 import kotlin.math.roundToInt
@@ -137,6 +138,29 @@ private fun PlenaraAppContent(
     val flashcards by viewModel.flashcards.collectAsState()
     val concepts by viewModel.concepts.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+    val diagnosisPlan by viewModel.diagnosisPlan.collectAsState()
+    val diagnosisAnswers by viewModel.diagnosisAnswers.collectAsState()
+    val diagnosisResult by viewModel.diagnosisResult.collectAsState()
+    val diagnosisLoadingTopic by viewModel.diagnosisLoadingTopic.collectAsState()
+    val diagnosisRecords by viewModel.diagnosisRecords.collectAsState()
+    val weeklyReport by viewModel.weeklyReport.collectAsState()
+    val weeklyMondayHint by viewModel.weeklyMondayHint.collectAsState()
+    val weeklyGenerating by viewModel.weeklyGenerating.collectAsState()
+    val evidenceCounts by viewModel.evidenceCounts.collectAsState()
+    val variantQuizFor by viewModel.variantQuizFor.collectAsState()
+    val variantGeneratingId by viewModel.variantGeneratingId.collectAsState()
+    val updateState by viewModel.updateState.collectAsState()
+    var showWeeklyDetail by rememberSaveable { mutableStateOf(false) }
+    var updateDialogDismissed by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        viewModel.loadCachedWeeklyReport()
+        viewModel.prewarmMcp()
+        viewModel.maybeAutoCheckUpdate()
+    }
+    androidx.activity.compose.BackHandler(showSources) {
+        focusManager.clearFocus()
+        showSources = false
+    }
     val focusManager = LocalFocusManager.current
     val haptics = LocalHapticFeedback.current
     // Due-review badge on the 复习 tab (flashcards + concepts due now).
@@ -230,14 +254,15 @@ private fun PlenaraAppContent(
         goTo(entry)
     }
 
-    // External entries (v0.10.0): share sheet / process-text / widget /
-    // notification. SessionScreen owns its input as local state with no
-    // prefill channel, so shared content starts a fresh session and is
-    // sent directly; a shared image is copied into filesDir/images
-    // (the same place the in-app picker puts images) and attached via
-    // the existing send(text, imagePath) path. Consumed exactly once:
-    // MainActivity clears the request so rotation cannot replay it.
+    // External entries: share sheet / process-text / widget /
+    // notification. v0.11.0 包二：分享文本默认只预填学习页输入框
+    // （图片作附件），不自动发送，用户确认后点发送；设置里开启
+    // prefs.shareAutoSend 后恢复旧行为（新会话直接发送，生成中排队）。
+    // 小部件快捷提问打开学习页并聚焦输入框弹键盘。Consumed exactly
+    // once: MainActivity clears the request so rotation cannot replay it.
     val appContext = LocalContext.current.applicationContext
+    var sessionPrefill by remember { mutableStateOf<SessionPrefill?>(null) }
+    var focusInputRequestId by remember { mutableLongStateOf(0L) }
     LaunchedEffect(launchRequest?.id) {
         val request = launchRequest ?: return@LaunchedEffect
         val sharedText = request.initialSharedText
@@ -249,23 +274,43 @@ private fun PlenaraAppContent(
                     val imagePath = withContext(Dispatchers.IO) {
                         copySharedImage(appContext, sharedImageUri)
                     }
-                    viewModel.enqueueShared(
-                        text = sharedText
-                            ?: if (imagePath != null) {
-                                "请帮我讲解这张图片里的内容。"
-                            } else {
+                    if (prefs.shareAutoSend) {
+                        viewModel.enqueueShared(
+                            text = sharedText
+                                ?: if (imagePath != null) {
+                                    "请帮我讲解这张图片里的内容。"
+                                } else {
+                                    "我分享了一张图片，但读取失败了。请告诉我可以怎样把图片发给你。"
+                                },
+                            imagePath = imagePath,
+                        )
+                    } else {
+                        sessionPrefill = SessionPrefill(
+                            id = request.id,
+                            text = sharedText ?: if (imagePath == null) {
                                 "我分享了一张图片，但读取失败了。请告诉我可以怎样把图片发给你。"
+                            } else {
+                                null
                             },
-                        imagePath = imagePath,
-                    )
+                            imagePath = imagePath,
+                        )
+                    }
                 }
                 sharedText != null -> {
                     goTo(Tab.SESSION)
-                    viewModel.enqueueShared(sharedText)
+                    if (prefs.shareAutoSend) {
+                        viewModel.enqueueShared(sharedText)
+                    } else {
+                        sessionPrefill = SessionPrefill(
+                            id = request.id,
+                            text = sharedText,
+                        )
+                    }
                 }
                 request.quickAsk -> {
                     viewModel.newSession()
                     goTo(Tab.SESSION)
+                    focusInputRequestId = request.id
                 }
                 request.openTab == "review" -> goTo(Tab.REVIEW)
                 request.openTab == "session" -> goTo(Tab.SESSION)
@@ -274,6 +319,25 @@ private fun PlenaraAppContent(
             }
         } finally {
             onLaunchRequestConsumed()
+        }
+    }
+
+    // v0.11.0 包二：自定义工具请求头旧明文自动迁移加密。stored 值
+    // 变化时在 IO 线程检查一次；写回前比对当前值，并发编辑不被覆盖。
+    // prefs 首帧可能是默认值，真实值到达后 stored 变化会再触发。
+    var customToolsMigrationChecked by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(prefs.customToolsJson) {
+        val stored = prefs.customToolsJson
+        if (stored == customToolsMigrationChecked) return@LaunchedEffect
+        customToolsMigrationChecked = stored
+        val migrated = CustomTools.migrateStoredJson(stored)
+            ?: return@LaunchedEffect
+        viewModel.updatePrefs { current ->
+            if (current.customToolsJson == stored) {
+                current.copy(customToolsJson = migrated)
+            } else {
+                current
+            }
         }
     }
 
@@ -287,13 +351,13 @@ private fun PlenaraAppContent(
             )
         },
         containerColor = MaterialTheme.colorScheme.background,
-        // With the floating bar, content extends under it (screens add
-        // LocalBottomBarInset padding); only the status bar is reserved.
-        contentWindowInsets = if (floatingBar) {
-            WindowInsets.statusBars
-        } else {
-            ScaffoldDefaults.contentWindowInsets
-        },
+        // 键盘稳定性（v0.11.0）：Scaffold 只消费状态栏 inset。IME
+        // inset 只在学习页输入区与设置详情容器各消费一处，避免
+        // ScaffoldDefaults 的 ime/navigationBars 与 adjustResize
+        // 双重计算导致内容高度反复变化、键盘弹收循环。底栏（悬浮/
+        // 经典）各自处理导航栏 inset，内容经 LocalBottomBarInset
+        // 避让悬浮栏。
+        contentWindowInsets = WindowInsets.statusBars,
         bottomBar = {
             // Compact classic style: Telegram-style flat bottom bar.
             // (Floating pill style renders as an overlay below instead.)
@@ -306,6 +370,10 @@ private fun PlenaraAppContent(
                     NavigationBar(
                         containerColor = MaterialTheme.colorScheme.surface,
                         tonalElevation = 0.dp,
+                        // Freeze height across IME animation so the
+                        // content viewport never oscillates (keyboard
+                        // flicker root cause in classic-bar mode).
+                        windowInsets = WindowInsets(0, 0, 0, 0),
                     ) {
                         Tab.entries.forEach { entry ->
                             val selected = tab == entry && !showSources
@@ -432,14 +500,52 @@ private fun PlenaraAppContent(
                                         onOpenSettings = { goTo(Tab.SETTINGS) },
                                         onOpenSources = { openSources() },
                                         onOpenSessionTab = { goTo(Tab.SESSION) },
+                                        onStartDiagnosis = { topic ->
+                                            viewModel.startDiagnosis(topic)
+                                        },
+                                        diagnosisLastSummary =
+                                            diagnosisRecords.firstOrNull()?.summary,
+                                        weeklyReport = weeklyReport,
+                                        weeklyMondayHint = weeklyMondayHint,
+                                        onOpenWeeklyReport = {
+                                            if (weeklyReport == null) {
+                                                viewModel.generateWeeklyReport(false)
+                                            }
+                                            showWeeklyDetail = true
+                                        },
+                                        onGenerateWeeklyReport = {
+                                            viewModel.generateWeeklyReport(false)
+                                            showWeeklyDetail = true
+                                        },
+                                        onStartVariantQueue = { items ->
+                                            goTo(Tab.REVIEW)
+                                            viewModel.startVariantQueue(items)
+                                        },
                                     )
                                     Tab.SESSION -> SessionScreen(
                                         viewModel = viewModel,
                                         onOpenSettings = { goTo(Tab.SETTINGS) },
+                                        prefillRequest = sessionPrefill,
+                                        onPrefillConsumed = {
+                                            sessionPrefill = null
+                                        },
+                                        focusInputRequestId = focusInputRequestId,
                                     )
                                     Tab.REVIEW -> ReviewScreen(
                                         viewModel = viewModel,
                                         onOpenSession = { goTo(Tab.SESSION) },
+                                        evidenceCounts = evidenceCounts,
+                                        variantQuizFor = variantQuizFor,
+                                        variantGeneratingId = variantGeneratingId,
+                                        onRequestVariant = { item ->
+                                            viewModel.requestVariant(item)
+                                        },
+                                        onVariantAnswer = { item, quiz, selected ->
+                                            viewModel.answerVariant(item, quiz, selected)
+                                        },
+                                        onStartVariantQueue = { items ->
+                                            viewModel.startVariantQueue(items)
+                                        },
                                     )
                                     Tab.SETTINGS -> SettingsScreen(
                                         viewModel = viewModel,
@@ -494,6 +600,127 @@ private fun PlenaraAppContent(
             dueReviewCount = dueReviewCount,
             onSelect = { selectFromBar(it) },
             modifier = Modifier.align(Alignment.BottomCenter),
+        )
+    }
+
+    // v0.11.0 diagnosis overlay (loading / quiz / result).
+    val diagTopic = diagnosisLoadingTopic
+    val diagPlan = diagnosisPlan
+    val diagResult = diagnosisResult
+    if (diagTopic != null || diagPlan != null || diagResult != null) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { viewModel.cancelDiagnosis() },
+        ) {
+            androidx.compose.foundation.layout.Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .androidx.compose.foundation.verticalScroll(
+                        androidx.compose.foundation.rememberScrollState(),
+                    ),
+            ) {
+                when {
+                    diagTopic != null -> DiagnosisLoadingCard(topic = diagTopic, onCancel = { viewModel.cancelDiagnosis() })
+                    diagPlan != null -> key(diagPlan.topic, diagPlan.questions.size) {
+                        DiagnosisQuizCard(
+                            plan = diagPlan,
+                            answers = diagnosisAnswers,
+                            onAnswer = { i, sel ->
+                                viewModel.answerDiagnosis(i, sel)
+                            },
+                            onSubmit = { viewModel.submitDiagnosis() },
+                            onCancel = { viewModel.cancelDiagnosis() },
+                        )
+                    }
+                    diagResult != null -> DiagnosisResultCard(
+                        result = diagResult,
+                        onStartLearning = { result ->
+                            viewModel.startLearningFromDiagnosis(result)
+                            goTo(Tab.SESSION)
+                        },
+                        onRetest = {
+                            val topic = diagResult.topic
+                            viewModel.cancelDiagnosis()
+                            viewModel.startDiagnosis(topic)
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    if (showWeeklyDetail) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { showWeeklyDetail = false },
+        ) {
+            androidx.compose.foundation.layout.Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .androidx.compose.foundation.verticalScroll(
+                        androidx.compose.foundation.rememberScrollState(),
+                    ),
+            ) {
+                val report = weeklyReport
+                if (report == null) {
+                    PCard(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            if (weeklyGenerating) "正在生成周报…" else "暂无周报",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                } else {
+                    WeeklyReportDetail(
+                        report = report,
+                        onSaveToNotes = { text ->
+                            viewModel.saveWeeklyReportToNotes(text)
+                        },
+                        onShare = { text ->
+                            val send = android.content.Intent(
+                                android.content.Intent.ACTION_SEND,
+                            ).apply {
+                                type = "text/plain"
+                                putExtra(android.content.Intent.EXTRA_TEXT, text)
+                            }
+                            appContext.startActivity(
+                                android.content.Intent.createChooser(send, "分享周报")
+                                    .addFlags(
+                                        android.content.Intent.FLAG_ACTIVITY_NEW_TASK,
+                                    ),
+                            )
+                        },
+                        onRequestModelComment = {
+                            viewModel.generateWeeklyReport(true)
+                        },
+                        generatingComment = weeklyGenerating,
+                    )
+                }
+            }
+        }
+    }
+
+    if (!updateDialogDismissed &&
+        (updateState is UpdateUiState.Available ||
+            updateState is UpdateUiState.Downloading ||
+            updateState is UpdateUiState.Downloaded)
+    ) {
+        UpdateAvailableDialog(
+            state = updateState,
+            currentVersion = com.plenara.app.net.UpdateChecker
+                .currentVersionName(appContext),
+            canInstall = com.plenara.app.net.UpdateChecker
+                .canInstallPackages(appContext),
+            onDownloadAndInstall = { viewModel.downloadAndInstallUpdate() },
+            onInstallDownloaded = { viewModel.installDownloadedUpdate() },
+            onOpenFallback = {
+                com.plenara.app.net.UpdateChecker.openFallbackInBrowser(appContext)
+            },
+            onOpenInstallPermission = {
+                com.plenara.app.net.UpdateChecker
+                    .openInstallPermissionSettings(appContext)
+            },
+            onDismiss = {
+                updateDialogDismissed = true
+                viewModel.dismissUpdate()
+            },
         )
     }
 
@@ -865,7 +1092,11 @@ private fun TabBadge(count: Int, modifier: Modifier = Modifier) {
  * bar hovering above the bottom edge with side margins. A shared
  * gradient indicator pill springs between tabs; the selected icon
  * pops, 复习 carries a due-count badge, 我的 shows a round avatar.
- * Hidden while the keyboard is up so it never covers the IME.
+ *
+ * 键盘稳定性（v0.11.0）：键盘弹出时底栏常驻组合，只用
+ * graphicsLayer 位移+透明隐藏并禁用点击，布局尺寸不变。禁止用
+ * if (isImeVisible) return 增删组合——那会改变内容高度并与 IME
+ * inset 互相触发，造成键盘反复弹收循环。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -876,9 +1107,14 @@ private fun FloatingBottomBar(
     onSelect: (Tab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (WindowInsets.isImeVisible) return
+    val imeVisible = WindowInsets.isImeVisible
     val scheme = MaterialTheme.colorScheme
     val level = LocalMotionLevel.current
+    val barVisibilityState = animateFloatAsState(
+        targetValue = if (imeVisible) 0f else 1f,
+        animationSpec = tween(motionMillisFor(level, 160, 110)),
+        label = "floatingBarImeVisibility",
+    )
     val shape = RoundedCornerShape(50)
     var barWidthPx by remember { mutableIntStateOf(0) }
     val itemWidthPx = if (barWidthPx > 0) barWidthPx / Tab.entries.size.toFloat() else 0f
@@ -905,6 +1141,19 @@ private fun FloatingBottomBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                val visible = barVisibilityState.value
+                alpha = visible
+                // 下移出屏幕底部；graphicsLayer 不影响布局尺寸。
+                translationY = (1f - visible) * size.height
+            }
+            .then(
+                if (imeVisible) {
+                    Modifier.clearAndSetSemantics { }
+                } else {
+                    Modifier
+                },
+            )
             .navigationBarsPadding()
             .padding(horizontal = 16.dp)
             .padding(bottom = 10.dp)
@@ -976,6 +1225,7 @@ private fun FloatingBottomBar(
                         .clickable(
                             interactionSource = interactionSource,
                             indication = null,
+                            enabled = !imeVisible,
                         ) { onSelect(entry) }
                         .padding(vertical = 5.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,

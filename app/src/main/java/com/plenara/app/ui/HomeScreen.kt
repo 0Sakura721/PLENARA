@@ -42,6 +42,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,9 +63,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.plenara.app.PlenaraViewModel
 import com.plenara.app.agent.DeepSeek
+import com.plenara.app.agent.DiagnosisModes
 import com.plenara.app.agent.Growth
 import com.plenara.app.agent.SystemPrompt
+import com.plenara.app.agent.WeeklyReportData
+import com.plenara.app.agent.WrongConquest
 import com.plenara.app.data.GoalEntity
+import com.plenara.app.data.WrongAnswerEntity
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -80,6 +85,14 @@ fun HomeScreen(
     onOpenSources: () -> Unit = {},
     onOpenSessionTab: () -> Unit = {},
     modifier: Modifier = Modifier,
+    /** v0.11.0 学习闭环入口接线（总协调注入，缺省为无操作/空）。 */
+    onStartDiagnosis: (String) -> Unit = {},
+    diagnosisLastSummary: String? = null,
+    weeklyReport: WeeklyReportData? = null,
+    weeklyMondayHint: Boolean = false,
+    onOpenWeeklyReport: () -> Unit = {},
+    onGenerateWeeklyReport: () -> Unit = {},
+    onStartVariantQueue: (List<WrongAnswerEntity>) -> Unit = {},
 ) {
     val sessions by viewModel.sessions.collectAsState()
     val concepts by viewModel.concepts.collectAsState()
@@ -111,6 +124,15 @@ fun HomeScreen(
             .sortedWith(compareBy({ it.done }, { it.dateKey }, { it.createdAt }))
     }
     val unmasteredWrong = wrongAnswers.count { !it.mastered }
+    // 键盘稳定性：诊断主题输入状态 hoist 到 LazyColumn 之外，
+    // onValueChange 只改本地状态，不写偏好、不回流覆盖编辑态。
+    var diagnosisTopic by rememberSaveable { mutableStateOf("") }
+    val variantQueue = remember(wrongAnswers) {
+        WrongConquest.todayQueue(wrongAnswers, System.currentTimeMillis())
+    }
+    val dueRetestCount = remember(wrongAnswers) {
+        WrongConquest.stats(wrongAnswers, System.currentTimeMillis()).dueRetest
+    }
 
     val now = remember(sessions, concepts, flashcards) { System.currentTimeMillis() }
     val dueCards = flashcards.count { it.nextReviewAt <= now }
@@ -513,7 +535,7 @@ fun HomeScreen(
                         } else {
                             "共 ${sources.size} 份资料"
                         },
-                        glyph = "资",
+                        icon = PIconKind.Sources,
                         color = MaterialTheme.colorScheme.sourcesColor,
                         alert = false,
                         onClick = onOpenSources,
@@ -525,7 +547,7 @@ fun HomeScreen(
                             wrongAnswers.isNotEmpty() -> "全部已掌握"
                             else -> "暂无错题"
                         },
-                        glyph = "错",
+                        icon = PIconKind.WrongMark,
                         color = MaterialTheme.colorScheme.wrongColor,
                         alert = unmasteredWrong > 0,
                         onClick = onStartReview,
@@ -537,7 +559,7 @@ fun HomeScreen(
                         } else {
                             "暂无到期内容"
                         },
-                        glyph = "复",
+                        icon = PIconKind.Repeat,
                         color = MaterialTheme.colorScheme.reviewColor,
                         alert = false,
                         onClick = onStartReview,
@@ -545,7 +567,7 @@ fun HomeScreen(
                     HomeQuickEntry(
                         title = "新建学习",
                         subtitle = "开启一次新的学习",
-                        glyph = "学",
+                        icon = PIconKind.Learn,
                         color = MaterialTheme.colorScheme.growthColor,
                         alert = false,
                         onClick = { onOpenSession(null) },
@@ -579,6 +601,35 @@ fun HomeScreen(
                 }
             }
 
+            // 学习闭环入口：先测测我 / 今日变式队列 / 学习周报。
+            // 含输入框的 item 用稳定 key 且恒存在（关闭模式仅禁用），
+            // 避免条件分支增删含焦点 item 导致键盘反复弹出。
+            item(key = "diagnosis-entry", contentType = "diagnosisEntry") {
+                DiagnosisEntryCard(
+                    topic = diagnosisTopic,
+                    onTopicChange = { diagnosisTopic = it },
+                    onStart = onStartDiagnosis,
+                    modeLabel = DiagnosisModes.label(prefs.diagnosisMode),
+                    lastResultSummary = diagnosisLastSummary,
+                    enabled = prefs.diagnosisMode != DiagnosisModes.OFF,
+                )
+            }
+            item(key = "variant-queue-entry", contentType = "variantQueue") {
+                VariantQueueEntryCard(
+                    queue = variantQueue,
+                    dueRetestCount = dueRetestCount,
+                    onStart = { onStartVariantQueue(variantQueue) },
+                )
+            }
+            item(key = "weekly-report-entry", contentType = "weeklyReport") {
+                WeeklyReportCard(
+                    report = weeklyReport,
+                    mondayHint = weeklyMondayHint,
+                    onOpen = onOpenWeeklyReport,
+                    onGenerate = onGenerateWeeklyReport,
+                )
+            }
+
             if (dueTotal > 0) {
                 item {
                     PlenaraEntrance(index = 2, motionLevel = prefs.motionLevel) {
@@ -597,8 +648,8 @@ fun HomeScreen(
                                 modifier = Modifier.padding(16.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                IconChip(
-                                    glyph = "复",
+                                PIconChip(
+                                    kind = PIconKind.Repeat,
                                     color = MaterialTheme.colorScheme.reviewColor,
                                     size = 40.dp,
                                 )
@@ -1355,7 +1406,7 @@ private fun HomeHeroDecor() {
 private data class HomeQuickEntry(
     val title: String,
     val subtitle: String,
-    val glyph: String,
+    val icon: PIconKind,
     val color: Color,
     val alert: Boolean,
     val onClick: () -> Unit,
@@ -1383,7 +1434,7 @@ private fun HomeQuickEntryCard(
                 ),
         )
         Column(modifier = Modifier.padding(14.dp)) {
-            IconChip(glyph = entry.glyph, color = entry.color, size = 38.dp)
+            PIconChip(kind = entry.icon, color = entry.color, size = 38.dp)
             Text(
                 entry.title,
                 style = MaterialTheme.typography.titleMedium,

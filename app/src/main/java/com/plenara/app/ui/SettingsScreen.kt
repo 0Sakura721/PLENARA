@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -15,6 +16,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -49,10 +52,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -74,7 +79,11 @@ import com.plenara.app.agent.SystemPrompt
 import com.plenara.app.data.modelList
 import com.plenara.app.data.TutorProfile
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 private val accentPresets = listOf(
@@ -102,36 +111,47 @@ private enum class SettingsCategory(
     ABOUT("关于", PIconKind.About),
 }
 
-/** One searchable settings entry: tapping a result opens its category. */
+/**
+ * One searchable settings entry: tapping a result opens its category,
+ * scrolls the detail LazyColumn to [anchorSection] (the
+ * "detail-section-N" item index, v0.11.0 包二) and briefly highlights
+ * it. Null anchor = category only (content lives on the settings home).
+ */
 private data class SettingsSearchEntry(
     val title: String,
     val category: SettingsCategory,
     val keywords: String,
+    val anchorSection: Int? = null,
 )
 
 private val settingsSearchIndex = listOf(
-    SettingsSearchEntry("模型配置", SettingsCategory.MODEL, "模型 配置 密钥 api key 服务商 端点 提供商"),
-    SettingsSearchEntry("深度求索 DeepSeek", SettingsCategory.MODEL, "deepseek 深度求索 思考 余额 智能路由 用量"),
-    SettingsSearchEntry("Agent 工具", SettingsCategory.MODEL, "agent 工具 轮次 抓取 js 执行 复核 toolcall 子代理 委派 提问"),
-    SettingsSearchEntry("联网搜索", SettingsCategory.MODEL, "联网 搜索 tavily 搜索密钥"),
-    SettingsSearchEntry("向量检索模型", SettingsCategory.MODEL, "向量 embedding 嵌入 资料检索 语义"),
-    SettingsSearchEntry("生图", SettingsCategory.MODEL, "生图 图片生成 画图 image"),
-    SettingsSearchEntry("子代理", SettingsCategory.MODEL, "子代理 委派 delegate 分工 并行"),
-    SettingsSearchEntry("结构化提问", SettingsCategory.MODEL, "提问 结构化 ask 选项 澄清"),
-    SettingsSearchEntry("自定义 HTTP 工具", SettingsCategory.MODEL, "自定义 工具 http api 接口 请求 内网 导入导出工具"),
-    SettingsSearchEntry("自动长期记忆", SettingsCategory.LEARN, "自动 长期记忆 记忆 提取"),
-    SettingsSearchEntry("导入 OCR", SettingsCategory.LEARN, "ocr 识别 图片 pdf 导入 文字识别"),
-    SettingsSearchEntry("每日复习提醒", SettingsCategory.DATA, "提醒 每日 复习 通知 时间"),
-    SettingsSearchEntry("资料向量化", SettingsCategory.DATA, "资料 向量化 向量 索引 embedding"),
-    SettingsSearchEntry("导师人格", SettingsCategory.LEARN, "导师 人格 提示词 回复 语言 长度 系统提示词"),
-    SettingsSearchEntry("多导师圆桌", SettingsCategory.LEARN, "圆桌 多导师 讨论 圈数"),
-    SettingsSearchEntry("快捷指令", SettingsCategory.LEARN, "快捷指令 快捷 指令"),
-    SettingsSearchEntry("功能开关", SettingsCategory.LEARN, "功能 开关 流式 记忆 朗读 触感 震动 常亮 组件"),
-    SettingsSearchEntry("外观", SettingsCategory.APPEARANCE, "外观 主题 颜色 风格 背景 字体 气泡 动效 动画 头像 底栏 动态取色 圆角"),
-    SettingsSearchEntry("资料库", SettingsCategory.DATA, "资料 资料库 文档 导入资料"),
-    SettingsSearchEntry("数据", SettingsCategory.DATA, "数据 导出 导入 备份 清空 用量统计"),
-    SettingsSearchEntry("新手引导", SettingsCategory.ABOUT, "新手 引导 教程"),
-    SettingsSearchEntry("关于", SettingsCategory.ABOUT, "关于 版本 plenara 介绍"),
+    SettingsSearchEntry("模型配置", SettingsCategory.MODEL, "模型 配置 密钥 api key 服务商 端点 提供商", 0),
+    SettingsSearchEntry("深度求索 DeepSeek", SettingsCategory.MODEL, "deepseek 深度求索 思考 余额 智能路由 用量", 0),
+    SettingsSearchEntry("Agent 工具", SettingsCategory.MODEL, "agent 工具 轮次 抓取 js 执行 复核 toolcall 子代理 委派 提问", 8),
+    SettingsSearchEntry("联网搜索", SettingsCategory.MODEL, "联网 搜索 tavily 搜索密钥", 7),
+    SettingsSearchEntry("向量检索模型", SettingsCategory.MODEL, "向量 embedding 嵌入 资料检索 语义", 9),
+    SettingsSearchEntry("生图", SettingsCategory.MODEL, "生图 图片生成 画图 image", 9),
+    SettingsSearchEntry("子代理", SettingsCategory.MODEL, "子代理 委派 delegate 分工 并行", 8),
+    SettingsSearchEntry("结构化提问", SettingsCategory.MODEL, "提问 结构化 ask 选项 澄清", 8),
+    SettingsSearchEntry("自定义 HTTP 工具", SettingsCategory.MODEL, "自定义 工具 http api 接口 请求 内网 导入导出工具", 10),
+    SettingsSearchEntry("MCP 服务器", SettingsCategory.MODEL, "mcp 服务器 工具 协议 远程 插头", 16),
+    SettingsSearchEntry("学习闭环", SettingsCategory.LEARN, "诊断 先测测我 入门诊断 周报 学习周报 掌握度 校准 变式", 15),
+    SettingsSearchEntry("检查更新", SettingsCategory.ABOUT, "更新 检查更新 新版本 下载 安装 apk", 17),
+    SettingsSearchEntry("自动长期记忆", SettingsCategory.LEARN, "自动 长期记忆 记忆 提取", 5),
+    SettingsSearchEntry("导入 OCR", SettingsCategory.LEARN, "ocr 识别 图片 pdf 导入 文字识别", 5),
+    SettingsSearchEntry("每日复习提醒", SettingsCategory.DATA, "提醒 每日 复习 通知 时间 通知权限 精确闹钟", 12),
+    SettingsSearchEntry("通知与精确闹钟权限", SettingsCategory.DATA, "通知权限 精确闹钟 权限 申请 系统设置 提醒不弹出", 12),
+    SettingsSearchEntry("分享自动发送", SettingsCategory.LEARN, "分享 自动发送 预填 发送到 学习 选中文本", 5),
+    SettingsSearchEntry("资料向量化", SettingsCategory.DATA, "资料 向量化 向量 索引 embedding", 12),
+    SettingsSearchEntry("导师人格", SettingsCategory.LEARN, "导师 人格 提示词 回复 语言 长度 系统提示词", 3),
+    SettingsSearchEntry("多导师圆桌", SettingsCategory.LEARN, "圆桌 多导师 讨论 圈数", 6),
+    SettingsSearchEntry("快捷指令", SettingsCategory.LEARN, "快捷指令 快捷 指令", 4),
+    SettingsSearchEntry("功能开关", SettingsCategory.LEARN, "功能 开关 流式 记忆 朗读 触感 震动 常亮 组件", 5),
+    SettingsSearchEntry("外观", SettingsCategory.APPEARANCE, "外观 主题 颜色 风格 背景 字体 气泡 动效 动画 头像 底栏 动态取色 圆角", 2),
+    SettingsSearchEntry("资料库", SettingsCategory.DATA, "资料 资料库 文档 导入资料", 11),
+    SettingsSearchEntry("数据", SettingsCategory.DATA, "数据 导出 导入 备份 清空 用量统计", 13),
+    SettingsSearchEntry("新手引导", SettingsCategory.ABOUT, "新手 引导 教程", 11),
+    SettingsSearchEntry("关于", SettingsCategory.ABOUT, "关于 版本 plenara 介绍", 14),
     SettingsSearchEntry("成长与徽章", SettingsCategory.ABOUT, "成长 徽章 等级 经验 xp"),
 )
 
@@ -179,6 +199,14 @@ fun SettingsScreen(
     var showClearConfirm by remember { mutableStateOf(false) }
     var showSetupWizard by remember { mutableStateOf(false) }
     var settingsQuery by remember { mutableStateOf("") }
+    // v0.11.0 包二：搜索定位锚点。点击结果记下目标分区，详情页
+    // LazyColumn 滚动到对应条目并短暂高亮；requestId 保证重复点同一
+    // 条目也能再次定位。
+    var pendingAnchorSection by remember { mutableStateOf<Int?>(null) }
+    var anchorRequestId by remember { mutableIntStateOf(0) }
+    var highlightedSection by remember { mutableStateOf<Int?>(null) }
+    // 首次开启每日提醒时触发通知权限申请（权限卡在提醒分区内）。
+    var reminderPermissionRequestSignal by remember { mutableIntStateOf(0) }
     EnsureDefaultConfig(viewModel)
     // v0.9.0 category navigation: null = category home; a category opens
     // its detail page (single pane) or fills the detail pane (wide).
@@ -212,14 +240,49 @@ fun SettingsScreen(
     var embeddingModelInput by remember { mutableStateOf(prefs.embeddingModel) }
     var imageModelInput by remember { mutableStateOf(prefs.imageModel) }
     val settingsScope = rememberCoroutineScope()
-
-    // v0.10.0：自定义 HTTP 工具
-    val customTools = remember(prefs.customToolsJson) {
-        CustomTools.parse(prefs.customToolsJson)
+    // v0.11.0 keyboard stability: text fields keep local state as the
+    // source of truth; prefs writes are debounced so per-keystroke
+    // prefs emissions cannot recompose the whole tree / reset IME.
+    LaunchedEffect(searchEndpointInput) {
+        delay(600)
+        if (searchEndpointInput != prefs.searchEndpoint) {
+            viewModel.updatePrefs { it.copy(searchEndpoint = searchEndpointInput) }
+        }
     }
+    LaunchedEffect(embeddingModelInput) {
+        delay(600)
+        if (embeddingModelInput.trim() != prefs.embeddingModel) {
+            viewModel.updatePrefs {
+                it.copy(embeddingModel = embeddingModelInput.trim())
+            }
+        }
+    }
+    LaunchedEffect(imageModelInput) {
+        delay(600)
+        if (imageModelInput.trim() != prefs.imageModel) {
+            viewModel.updatePrefs { it.copy(imageModel = imageModelInput.trim()) }
+        }
+    }
+
+    // 自定义 HTTP 工具。v0.11.0 包二：请求头值加密存储，内存里是
+    // 解密后的明文形（编辑/导出/测试用）；解密在 IO 线程异步完成，
+    // 不在组合/点击路径同步加解密。保存先乐观更新列表，再 IO 加密
+    // 写回（Mutex 串行化，避免快速连改时写回乱序）。
+    var customTools by remember { mutableStateOf<List<CustomToolDef>>(emptyList()) }
+    LaunchedEffect(prefs.customToolsJson) {
+        val stored = prefs.customToolsJson
+        customTools = withContext(Dispatchers.IO) {
+            CustomTools.decrypted(CustomTools.parse(stored))
+        }
+    }
+    val customToolsSaveMutex = remember { Mutex() }
     fun saveCustomTools(list: List<CustomToolDef>) {
-        viewModel.updatePrefs {
-            it.copy(customToolsJson = CustomTools.toJson(list))
+        customTools = list
+        settingsScope.launch {
+            customToolsSaveMutex.withLock {
+                val stored = CustomTools.toStoredJson(list)
+                viewModel.updatePrefs { it.copy(customToolsJson = stored) }
+            }
         }
     }
     var showToolEditor by remember { mutableStateOf(false) }
@@ -272,8 +335,11 @@ fun SettingsScreen(
                 if (imported.isEmpty()) {
                     toolsMessage = "没有读到可导入的工具，请确认文件是导出的工具 JSON。"
                 } else {
-                    val existingIds = customTools.map { it.id }.toMutableSet()
-                    val merged = customTools + imported.map { def ->
+                    val existing = CustomTools.decrypted(
+                        CustomTools.parse(prefs.customToolsJson),
+                    )
+                    val existingIds = existing.map { it.id }.toMutableSet()
+                    val merged = existing + imported.map { def ->
                         if (def.id in existingIds) {
                             def.copy(id = CustomTools.newId()).also {
                                 existingIds.add(it.id)
@@ -383,7 +449,7 @@ fun SettingsScreen(
             }"
         }
         SettingsCategory.DATA -> "资料库 · 导出 / 导入 / 清空"
-        SettingsCategory.ABOUT -> "PLENARA 0.10.2 · 新手引导"
+        SettingsCategory.ABOUT -> "PLENARA 0.11.0 · 新手引导"
     }
 
     @Composable
@@ -391,6 +457,7 @@ fun SettingsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 24.dp + bottomBarInset),
         ) {
@@ -569,6 +636,10 @@ fun SettingsScreen(
                             onClick = {
                                 categoryName = entry.category.name
                                 settingsQuery = ""
+                                pendingAnchorSection = entry.anchorSection
+                                if (entry.anchorSection != null) {
+                                    anchorRequestId++
+                                }
                             },
                         )
                         if (index < results.lastIndex) PHairline(indent = 62.dp)
@@ -598,7 +669,7 @@ fun SettingsScreen(
             }
         }
         // 成长
-        SettingsSection(title = "成长", glyph = "成", motionLevel = prefs.motionLevel) {
+        SettingsSection(title = "成长", icon = PIconKind.Growth, motionLevel = prefs.motionLevel) {
             GrowthCard(viewModel)
             Spacer(Modifier.height(16.dp))
             BadgesSection(viewModel)
@@ -610,13 +681,33 @@ fun SettingsScreen(
     fun SettingsDetail(cat: SettingsCategory, showBack: Boolean) {
         // v0.10.1: LazyColumn so only on-screen sections compose on
         // entry (the MODEL page alone is thousands of lines of UI).
+        val detailListState = rememberLazyListState()
+        // v0.11.0 包二：搜索锚点定位 + 短暂高亮。滚动动画克制
+        // （animateScrollToItem 自带短动画），高亮 1.2 秒后淡出；
+        // 全程不阻塞点击，内容立即可交互。item 0 是顶栏，分区 N
+        // 在索引 N+1。
+        LaunchedEffect(anchorRequestId, cat) {
+            val section = pendingAnchorSection ?: return@LaunchedEffect
+            if (anchorRequestId == 0) return@LaunchedEffect
+            pendingAnchorSection = null
+            highlightedSection = section
+            runCatching { detailListState.animateScrollToItem(section + 1) }
+            delay(1200)
+            if (highlightedSection == section) highlightedSection = null
+        }
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            state = detailListState,
+            // 键盘稳定性（v0.11.0）：设置详情容器是设置页唯一消费
+            // IME inset 的地方（Scaffold 只消费状态栏），聚焦输入框
+            // 时列表视口收缩、焦点项滚入可见区，不与 adjustResize
+            // 双重计算。条目 key/contentType 稳定，结构不随 prefs
+            // 发射增删，输入框组合不被重建。
+            modifier = Modifier.fillMaxSize().imePadding(),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(
                 bottom = 24.dp + bottomBarInset,
             ),
         ) {
-          item(key = "detail-topbar") {
+          item(key = "detail-topbar", contentType = "settings-topbar") {
             PTopBar(
                 title = cat.title,
                 subtitle = categorySummary(cat),
@@ -627,20 +718,31 @@ fun SettingsScreen(
                 },
             )
           }
-          item(key = "detail-section-0") {
+          item(key = "detail-section-0", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 0,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
         // 1. 模型配置（Operit 式配置预设，见 ModelConfigScreen.kt）
         if (cat == SettingsCategory.MODEL) {
             ModelConfigSection(viewModel = viewModel, prefs = prefs)
         }
 
-          }
-          item(key = "detail-section-1") {
+                    }
+}
+          item(key = "detail-section-1", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 1,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
         // 1.5 DeepSeek 全局项（当前配置为 DeepSeek 时显示；余额查询在
         // 上方模型配置的 DeepSeek 卡片里）
         if (cat == SettingsCategory.MODEL && activeIsDeepSeek && activeProfile != null) {
             SettingsSection(
                 title = "深度求索 DeepSeek",
-                glyph = "深",
+                icon = PIconKind.Spark,
                 collapsible = true,
                 initiallyExpanded = true,
                 motionLevel = prefs.motionLevel,
@@ -742,11 +844,17 @@ fun SettingsScreen(
             }
         }
 
-          }
-          item(key = "detail-section-2") {
+                    }
+}
+          item(key = "detail-section-2", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 2,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
         // 2. 外观
         if (cat == SettingsCategory.APPEARANCE) {
-        SettingsSection(title = "外观", glyph = "观", motionLevel = prefs.motionLevel) {
+        SettingsSection(title = "外观", icon = PIconKind.Appearance, motionLevel = prefs.motionLevel) {
             Text("动效强度", style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(8.dp))
             OptionChips(
@@ -1012,13 +1120,19 @@ fun SettingsScreen(
         }
 
         }
-          }
-          item(key = "detail-section-3") {
+                    }
+}
+          item(key = "detail-section-3", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 3,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
         // 3. 导师人格
         if (cat == SettingsCategory.LEARN) {
         SettingsSection(
             title = "导师人格",
-            glyph = "师",
+            icon = PIconKind.Tutor,
             collapsible = true,
             initiallyExpanded = true,
             motionLevel = prefs.motionLevel,
@@ -1110,13 +1224,19 @@ fun SettingsScreen(
         }
 
           }
-          }
-          item(key = "detail-section-4") {
+                    }
+}
+          item(key = "detail-section-4", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 4,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
         // 5. 快捷指令
         if (cat == SettingsCategory.LEARN) {
         SettingsSection(
             title = "快捷指令",
-            glyph = "捷",
+            icon = PIconKind.Send,
             collapsible = true,
             initiallyExpanded = true,
             motionLevel = prefs.motionLevel,
@@ -1139,8 +1259,7 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconChip(
-                        glyph = prompt.trim().firstOrNull()?.toString() ?: "令",
+                    PIconChip(kind = PIconKind.Send,
                         color = avatarColorFor(prompt),
                     )
                     Spacer(Modifier.width(10.dp))
@@ -1227,11 +1346,17 @@ fun SettingsScreen(
         }
 
         }
-          }
-          item(key = "detail-section-5") {
+                    }
+}
+          item(key = "detail-section-5", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 5,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
         // 6. 功能开关
         if (cat == SettingsCategory.LEARN) {
-        SettingsSection(title = "功能开关", glyph = "开", motionLevel = prefs.motionLevel) {
+        SettingsSection(title = "功能开关", icon = PIconKind.Toggle, motionLevel = prefs.motionLevel) {
             SwitchRow(
                 label = "流式输出",
                 description = "逐字显示回复，而不是等全部生成完",
@@ -1298,16 +1423,32 @@ fun SettingsScreen(
                     viewModel.updatePrefs { it.copy(ocrOnImport = checked) }
                 },
             )
+            SwitchRow(
+                label = "分享内容自动发送",
+                description = "从其他应用分享文本到 PLENARA 时直接发送；" +
+                    "关闭则先预填到学习页输入框，确认后再点发送" +
+                    "（分享图片始终先作附件）",
+                checked = prefs.shareAutoSend,
+                onCheckedChange = { checked ->
+                    viewModel.updatePrefs { it.copy(shareAutoSend = checked) }
+                },
+            )
         }
 
         }
-          }
-          item(key = "detail-section-6") {
+                    }
+}
+          item(key = "detail-section-6", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 6,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
         // 7. 多导师圆桌
         if (cat == SettingsCategory.LEARN) {
         SettingsSection(
             title = "多导师圆桌",
-            glyph = "桌",
+            icon = PIconKind.WidgetGrid,
             collapsible = true,
             initiallyExpanded = true,
             motionLevel = prefs.motionLevel,
@@ -1438,13 +1579,19 @@ fun SettingsScreen(
         }
 
         }
-          }
-          item(key = "detail-section-7") {
+                    }
+}
+          item(key = "detail-section-7", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 7,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
         // 9. 联网搜索
         if (cat == SettingsCategory.MODEL) {
         SettingsSection(
             title = "联网搜索",
-            glyph = "网",
+            icon = PIconKind.Globe,
             collapsible = true,
             initiallyExpanded = true,
             motionLevel = prefs.motionLevel,
@@ -1462,7 +1609,6 @@ fun SettingsScreen(
                 value = searchEndpointInput,
                 onValueChange = { text ->
                     searchEndpointInput = text
-                    viewModel.updatePrefs { it.copy(searchEndpoint = text) }
                 },
                 label = { Text("搜索接口地址") },
                 placeholder = { Text("https://api.tavily.com/search") },
@@ -1527,13 +1673,19 @@ fun SettingsScreen(
         }
 
         }
-          }
-          item(key = "detail-section-8") {
+                    }
+}
+          item(key = "detail-section-8", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 8,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
         // 9.5 Agent 工具（模型满血包）
         if (cat == SettingsCategory.MODEL) {
         SettingsSection(
             title = "Agent 工具",
-            glyph = "具",
+            icon = PIconKind.Agent,
             collapsible = true,
             initiallyExpanded = true,
             motionLevel = prefs.motionLevel,
@@ -1646,13 +1798,19 @@ fun SettingsScreen(
         }
 
         }
-          }
-          item(key = "detail-section-9") {
+                    }
+}
+          item(key = "detail-section-9", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 9,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
         // 9.6 向量与生图（v0.10.0）
         if (cat == SettingsCategory.MODEL) {
         SettingsSection(
             title = "向量与生图",
-            glyph = "向",
+            icon = PIconKind.Orbit,
             collapsible = true,
             initiallyExpanded = true,
             motionLevel = prefs.motionLevel,
@@ -1661,7 +1819,6 @@ fun SettingsScreen(
                 value = embeddingModelInput,
                 onValueChange = { text ->
                     embeddingModelInput = text
-                    viewModel.updatePrefs { it.copy(embeddingModel = text.trim()) }
                 },
                 label = { Text("向量（Embedding）模型名") },
                 placeholder = { Text("例如：text-embedding-3-small") },
@@ -1690,7 +1847,6 @@ fun SettingsScreen(
                 value = imageModelInput,
                 onValueChange = { text ->
                     imageModelInput = text
-                    viewModel.updatePrefs { it.copy(imageModel = text.trim()) }
                 },
                 label = { Text("生图模型名") },
                 placeholder = { Text("按服务商文档填写") },
@@ -1707,13 +1863,19 @@ fun SettingsScreen(
         }
 
         }
-          }
-          item(key = "detail-section-10") {
+                    }
+}
+          item(key = "detail-section-10", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 10,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
         // 9.7 自定义 HTTP 工具（v0.10.0）
         if (cat == SettingsCategory.MODEL) {
         SettingsSection(
             title = "自定义 HTTP 工具",
-            glyph = "订",
+            icon = PIconKind.Wrench,
             collapsible = true,
             initiallyExpanded = true,
             motionLevel = prefs.motionLevel,
@@ -1767,9 +1929,7 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        IconChip(
-                            glyph = tool.name.trim().firstOrNull()
-                                ?.toString() ?: "具",
+                        PIconChip(kind = PIconKind.Wrench,
                             color = avatarColorFor(tool.name.ifBlank { tool.id }),
                         )
                         Spacer(Modifier.width(10.dp))
@@ -1906,13 +2066,19 @@ fun SettingsScreen(
         }
 
         }
-          }
-          item(key = "detail-section-11") {
+                    }
+}
+          item(key = "detail-section-11", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 11,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
         // 10. 新手引导
         if (cat == SettingsCategory.ABOUT) {
         SettingsSection(
             title = "新手引导",
-            glyph = "引",
+            icon = PIconKind.Compass,
             collapsible = true,
             initiallyExpanded = true,
             motionLevel = prefs.motionLevel,
@@ -1947,13 +2113,19 @@ fun SettingsScreen(
                 )
             }
         }
-          }
-          item(key = "detail-section-12") {
+                    }
+}
+          item(key = "detail-section-12", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 12,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
         // 10.5 每日复习提醒 + 资料向量化状态（v0.10.0）
         if (cat == SettingsCategory.DATA) {
         SettingsSection(
             title = "每日复习提醒",
-            glyph = "醒",
+            icon = PIconKind.Bell,
             collapsible = true,
             initiallyExpanded = true,
             motionLevel = prefs.motionLevel,
@@ -1971,9 +2143,15 @@ fun SettingsScreen(
                         prefs.dailyReminderHour,
                         prefs.dailyReminderMinute,
                     )
+                    // 首次开启提醒时顺带申请通知权限（已授予则无动作）。
+                    if (checked) reminderPermissionRequestSignal++
                 },
             )
             Spacer(Modifier.height(8.dp))
+            ReminderPermissionCard(
+                requestSignal = reminderPermissionRequestSignal,
+            )
+            Spacer(Modifier.height(12.dp))
             ValueLabel(
                 "提醒时间",
                 "每天 " + prefs.dailyReminderHour.toString()
@@ -2055,8 +2233,8 @@ fun SettingsScreen(
                 ) { Text("＋") }
             }
             Text(
-                "分钟以 5 分钟为步进。提醒在后台到点发出，" +
-                    "可能需要在系统设置里允许 PLENARA 发送通知。",
+                "分钟以 5 分钟为步进。提醒在后台到点发出；" +
+                    "通知与精确闹钟权限状态见上方，可直接申请或去系统设置开启。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp),
@@ -2064,7 +2242,7 @@ fun SettingsScreen(
         }
         SettingsSection(
             title = "资料向量化",
-            glyph = "量",
+            icon = PIconKind.Chart,
             collapsible = true,
             initiallyExpanded = true,
             motionLevel = prefs.motionLevel,
@@ -2086,13 +2264,19 @@ fun SettingsScreen(
         }
 
         }
-          }
-          item(key = "detail-section-13") {
+                    }
+}
+          item(key = "detail-section-13", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 13,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
         // 11. 数据
         if (cat == SettingsCategory.DATA) {
         SettingsSection(
             title = "数据",
-            glyph = "数",
+            icon = PIconKind.Database,
             collapsible = true,
             initiallyExpanded = true,
             motionLevel = prefs.motionLevel,
@@ -2123,13 +2307,19 @@ fun SettingsScreen(
         }
 
         }
-          }
-          item(key = "detail-section-14") {
+                    }
+}
+          item(key = "detail-section-14", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 14,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
         // 12. 关于
         if (cat == SettingsCategory.ABOUT) {
         SettingsSection(
             title = "关于",
-            glyph = "关",
+            icon = PIconKind.About,
             collapsible = true,
             initiallyExpanded = true,
             motionLevel = prefs.motionLevel,
@@ -2141,7 +2331,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(top = 4.dp),
             )
             Text(
-                "版本 0.10.2",
+                "版本 0.11.0",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 8.dp),
             )
@@ -2159,7 +2349,166 @@ fun SettingsScreen(
             )
         }
         }
-          }
+                    }
+}
+          item(key = "detail-section-15", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 15,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
+        // 13. 学习闭环（v0.11.0）
+        if (cat == SettingsCategory.LEARN) {
+        SettingsSection(
+            title = "学习闭环",
+            icon = PIconKind.Repeat,
+            collapsible = true,
+            initiallyExpanded = true,
+            motionLevel = prefs.motionLevel,
+        ) {
+            Text("入门诊断", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "开始新主题前先测 5-8 道梯度题，摸清前置概念的掌握与空白，" +
+                    "再跳过已会、专补空白。掌握度由真实答题证据驱动校准。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
+            )
+            OptionChips(
+                options = listOf(
+                    "always" to "总是先测",
+                    "manual" to "手动",
+                    "off" to "关闭",
+                ),
+                selected = prefs.diagnosisMode,
+                onSelect = { value ->
+                    viewModel.updatePrefs { it.copy(diagnosisMode = value) }
+                },
+            )
+            SwitchRow(
+                label = "周一学习周报提示",
+                description = "周一在今日页突出上周学习周报（本地统计，可选模型点评）。",
+                checked = prefs.weeklyReportMondayHint,
+                onCheckedChange = { checked ->
+                    viewModel.updatePrefs {
+                        it.copy(weeklyReportMondayHint = checked)
+                    }
+                },
+            )
+        }
+        }
+                    }
+}
+          item(key = "detail-section-16", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 16,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
+        // 14. MCP 服务器（v0.11.0）
+        if (cat == SettingsCategory.MODEL) {
+        SettingsSection(
+            title = "MCP 服务器",
+            icon = PIconKind.Plug,
+            collapsible = true,
+            initiallyExpanded = true,
+            motionLevel = prefs.motionLevel,
+        ) {
+            val mcpTestStates by viewModel.mcpTestStates.collectAsState()
+            val mcpTools by viewModel.mcpToolsByServer.collectAsState()
+            val mcpDraft by viewModel.mcpEditingDraft.collectAsState()
+            McpSettingsSection(
+                servers = viewModel.mcpServers(),
+                masterEnabled = prefs.mcpEnabled,
+                onMasterEnabledChange = { viewModel.setMcpMasterEnabled(it) },
+                testStates = mcpTestStates,
+                toolsByServer = mcpTools,
+                editingDraft = mcpDraft,
+                onAddServer = { viewModel.addMcpServer() },
+                onEditServer = { viewModel.editMcpServer(it) },
+                onSaveServer = { viewModel.saveMcpServer(it) },
+                onDismissEditor = { viewModel.dismissMcpEditor() },
+                onDeleteServer = { viewModel.deleteMcpServer(it) },
+                onServerEnabledChange = { id, enabled ->
+                    viewModel.setMcpServerEnabled(id, enabled)
+                },
+                onTestServer = { viewModel.testMcpServer(it) },
+                onToolEnabledChange = { serverId, toolName, enabled ->
+                    viewModel.setMcpToolEnabled(serverId, toolName, enabled)
+                },
+            )
+        }
+        }
+                    }
+}
+          item(key = "detail-section-17", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 17,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
+        // 15. 检查更新（v0.11.0）
+        if (cat == SettingsCategory.ABOUT) {
+        SettingsSection(
+            title = "检查更新",
+            icon = PIconKind.Refresh,
+            collapsible = true,
+            initiallyExpanded = true,
+            motionLevel = prefs.motionLevel,
+        ) {
+            val updateState by viewModel.updateState.collectAsState()
+            val settingsContext = androidx.compose.ui.platform.LocalContext.current
+            var canInstall by remember {
+                mutableStateOf(
+                    com.plenara.app.net.UpdateChecker
+                        .canInstallPackages(settingsContext),
+                )
+            }
+            val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+            androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+                val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                        canInstall = com.plenara.app.net.UpdateChecker
+                            .canInstallPackages(settingsContext)
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+            UpdateSettingsSection(
+                currentVersion = com.plenara.app.net.UpdateChecker
+                    .currentVersionName(settingsContext),
+                autoCheckEnabled = prefs.updateCheckEnabled,
+                onAutoCheckChange = { checked ->
+                    viewModel.updatePrefs {
+                        it.copy(updateCheckEnabled = checked)
+                    }
+                },
+                state = updateState,
+                lastCheckedText = if (prefs.lastUpdateCheckAt > 0) {
+                    "上次检查：" + java.text.SimpleDateFormat(
+                        "MM-dd HH:mm", java.util.Locale.CHINA,
+                    ).format(java.util.Date(prefs.lastUpdateCheckAt))
+                } else {
+                    null
+                },
+                canInstall = canInstall,
+                onCheckNow = { viewModel.checkUpdate(manual = true) },
+                onDownloadAndInstall = { viewModel.downloadAndInstallUpdate() },
+                onInstallDownloaded = { viewModel.installDownloadedUpdate() },
+                onOpenFallback = {
+                    com.plenara.app.net.UpdateChecker
+                        .openFallbackInBrowser(settingsContext)
+                },
+                onOpenInstallPermission = {
+                    com.plenara.app.net.UpdateChecker
+                        .openInstallPermissionSettings(settingsContext)
+                },
+            )
+        }
+        }
+                    }
+}
         }
     }
 
@@ -2463,7 +2812,7 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        "请求头里若填了密钥，导出时请选「不含请求头值」。",
+                        "请求头值保存在本机时经系统密钥库加密；导出时请选「不含请求头值」。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp),
@@ -2714,7 +3063,7 @@ fun SettingsScreen(
 @Composable
 internal fun SettingsSection(
     title: String,
-    glyph: String = title.firstOrNull()?.toString() ?: "设",
+    icon: PIconKind = PIconKind.Sliders,
     collapsible: Boolean = false,
     initiallyExpanded: Boolean = true,
     motionLevel: String = "standard",
@@ -2737,7 +3086,7 @@ internal fun SettingsSection(
                 .padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconChip(glyph = glyph, color = avatarColorFor(title), size = 28.dp)
+            PIconChip(kind = icon, color = avatarColorFor(title), size = 28.dp)
             Spacer(Modifier.width(10.dp))
             Text(
                 text = title,
@@ -2876,5 +3225,41 @@ private fun ColorSliderRow(
             "${value.toInt()}",
             style = MaterialTheme.typography.bodyMedium,
         )
+    }
+}
+
+/**
+ * 搜索定位高亮（v0.11.0 包二）：被搜索命中的设置分区短暂铺一层
+ * 主色底，160ms 淡入淡出（动效关 = 0ms），不拦截点击。
+ */
+@Composable
+private fun SettingsAnchorHighlight(
+    section: Int,
+    highlightedSection: Int?,
+    motionLevel: String,
+    content: @Composable () -> Unit,
+) {
+    val highlighted = section == highlightedSection
+    val background by animateColorAsState(
+        targetValue = if (highlighted) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(
+            when (motionLevel) {
+                "off" -> 0
+                "light" -> 110
+                else -> 160
+            },
+        ),
+        label = "settingsAnchorHighlight",
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(background),
+    ) {
+        content()
     }
 }
