@@ -9,6 +9,7 @@ import com.plenara.app.agent.DeepSeek
 import com.plenara.app.agent.Fsrs
 import com.plenara.app.agent.Growth
 import com.plenara.app.agent.GrowthStats
+import com.plenara.app.agent.JsSandbox
 import com.plenara.app.agent.LearningTools
 import com.plenara.app.agent.MemoryParser
 import com.plenara.app.agent.QuizData
@@ -49,6 +50,7 @@ import com.plenara.app.net.ModelParams
 import com.plenara.app.net.RequestOptions
 import com.plenara.app.net.ToolCallData
 import com.plenara.app.net.UsageInfo
+import com.plenara.app.net.WebFetcher
 import com.plenara.app.net.SearchClient
 import java.io.File
 import java.util.UUID
@@ -58,6 +60,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -82,6 +86,22 @@ data class BalanceState(
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
+/** One executed tool call, shown in the expandable timeline UI. */
+data class ToolTimelineItem(
+    val name: String,
+    val label: String,
+    val argsSummary: String = "",
+    val resultSummary: String = "",
+    val ok: Boolean = true,
+    val durationMs: Long = 0,
+)
+
+/** Last request composition snapshot for the context inspector. */
+data class ContextSnapshot(
+    val text: String,
+    val capturedAt: Long,
+)
+
 class PlenaraViewModel(application: Application) : AndroidViewModel(application) {
 
     private val dao = PlenaraDatabase.get(application).dao()
@@ -237,6 +257,21 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     private val _streamingToolNames = MutableStateFlow<List<String>>(emptyList())
     val streamingToolNames: StateFlow<List<String>> =
         _streamingToolNames.asStateFlow()
+
+    /** v0.8.0: live tool timeline of the in-flight reply. */
+    private val _toolTimeline =
+        MutableStateFlow<List<ToolTimelineItem>>(emptyList())
+    val toolTimeline: StateFlow<List<ToolTimelineItem>> =
+        _toolTimeline.asStateFlow()
+
+    /** v0.8.0: last request composition for 本轮上下文 inspector. */
+    private val _contextSnapshot = MutableStateFlow<ContextSnapshot?>(null)
+    val contextSnapshot: StateFlow<ContextSnapshot?> =
+        _contextSnapshot.asStateFlow()
+
+    /** v0.8.0: answer verification pass in progress. */
+    private val _reviewing = MutableStateFlow(false)
+    val reviewing: StateFlow<Boolean> = _reviewing.asStateFlow()
 
     /**
      * v0.7.0 PERF: streaming UI batching. Token/reasoning deltas arrive on a
@@ -892,6 +927,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         streamBatcher.reset()
         _streamingSpeakerName.value = null
         _streamingToolNames.value = emptyList()
+        _toolTimeline.value = emptyList()
         var currentSpeaker: TutorProfile? = null
         try {
             var session = dao.sessionById(sessionId)
@@ -940,6 +976,12 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                     sessionId = sessionId,
                 )
                 persistAssistantReply(sessionId, reply, currentPrefs, null)
+                streamBatcher.reset()
+                maybeRepairBlocks(sessionId, config, currentPrefs, reply)
+                maybeVerifyAnswer(
+                    sessionId, config, currentPrefs, userText, reply,
+                    forcePro,
+                )
             } else {
                 val roster = currentPrefs.tutors.filter { it.enabled }
                     .ifEmpty { currentPrefs.tutors.take(2) }
@@ -1553,7 +1595,9 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /**
-     * One model+key attempt. With tools on, loops up to 3 rounds:
+     * One model+key attempt. With tools on, loops up to the
+     * configured agent rounds (default 8; final round withdraws
+     * tools to force an answer):
      * stream, collect tool calls, feed results back, and append the
      * synthesized plenara blocks to the final text so persistence
      * (cards / tasks / memory) works exactly like block mode.
@@ -1582,16 +1626,43 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         var usage = UsageInfo()
         var resultModel = model
         var finishReason = ""
-        val maxRounds = if (toolsEnabled) 3 else 1
+        val maxRounds = if (toolsEnabled) {
+            currentPrefs.agentToolRounds.coerceIn(1, 12)
+        } else {
+            1
+        }
+        val timeline = mutableListOf<ToolTimelineItem>()
+        var roundsExhausted = false
         for (round in 0 until maxRounds) {
+            val lastRound = round == maxRounds - 1
             val params = buildParams(
                 config, currentPrefs, model, forcePro,
-                toolsJson = if (toolsEnabled) {
-                    LearningTools.toolsJson()
+                toolsJson = if (toolsEnabled && !lastRound) {
+                    LearningTools.toolsJson(
+                        includeWebSearch = searchToolAvailable(currentPrefs),
+                        includeFetchUrl = currentPrefs.agentWebFetchEnabled,
+                        includeRunJs = currentPrefs.agentJsEnabled,
+                    )
+                } else if (toolsEnabled && maxRounds == 1) {
+                    // Single-round budget: still offer tools once; calls
+                    // execute and blocks render, no follow-up round.
+                    LearningTools.toolsJson(
+                        includeWebSearch = searchToolAvailable(currentPrefs),
+                        includeFetchUrl = currentPrefs.agentWebFetchEnabled,
+                        includeRunJs = currentPrefs.agentJsEnabled,
+                    )
                 } else {
+                    // Final round: tools withdrawn so the model must
+                    // produce the answer instead of calling forever.
                     null
                 },
             )
+            if (round == 0) {
+                captureContextSnapshot(
+                    config, currentPrefs, model, currentTurns, params,
+                    toolsEnabled,
+                )
+            }
             val result = try {
                 chatClient.streamCompletion(
                     settings = settings,
@@ -1612,12 +1683,9 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             } catch (e: Exception) {
-                // Error/stop: publish the complete tail immediately.
                 streamBatcher.flushNow()
                 throw e
             }
-            // Round finished (final answer or tool calls next): publish the
-            // complete text before tool chips / persistence proceed.
             streamBatcher.flushNow()
             textAll.append(result.text)
             reasoningAll.append(result.reasoning)
@@ -1631,9 +1699,21 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             allCalls += result.toolCalls
             _streamingToolNames.value =
                 allCalls.map { LearningTools.label(it.name) }
-            val roundBlocks = result.toolCalls.map { LearningTools.blockFor(it) }
-            blocks += roundBlocks.filterNotNull()
-            if (round == maxRounds - 1) break
+            // Execute: read tools (and fetch/search) in parallel,
+            // write tools + JS sequentially, preserving call order
+            // for the tool-result turns.
+            val outcomes = executeToolCalls(
+                result.toolCalls, config, currentPrefs,
+            )
+            outcomes.forEach { outcome ->
+                outcome.block?.let { blocks += it }
+                timeline += outcome.timeline
+            }
+            _toolTimeline.value = timeline.toList()
+            if (lastRound) {
+                roundsExhausted = true
+                break
+            }
             currentTurns = currentTurns + ChatTurn(
                 role = "assistant",
                 content = result.text,
@@ -1642,12 +1722,16 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             ) + result.toolCalls.mapIndexed { index, call ->
                 ChatTurn(
                     role = "tool",
-                    content = LearningTools.resultText(
-                        call, roundBlocks[index] != null,
-                    ),
+                    content = outcomes[index].resultText,
                     toolCallId = call.id,
                 )
             }
+        }
+        if (roundsExhausted && textAll.isBlank()) {
+            textAll.append(
+                "（已达到工具调用轮次上限，本轮先到这里。" +
+                    "可以在「我的 → Agent」调高轮次，或换个问法继续。）",
+            )
         }
         val finalText = buildString {
             append(textAll)
@@ -1663,7 +1747,745 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             model = resultModel,
             toolCalls = allCalls,
             finishReason = finishReason,
+            toolTimelineJson = timeline.takeIf { it.isNotEmpty() }
+                ?.let { items ->
+                    JSONArray().apply {
+                        items.forEach { item ->
+                            put(
+                                JSONObject().apply {
+                                    put("name", item.name)
+                                    put("label", item.label)
+                                    put("args", item.argsSummary)
+                                    put("result", item.resultSummary)
+                                    put("ok", item.ok)
+                                    put("ms", item.durationMs)
+                                },
+                            )
+                        }
+                    }.toString()
+                },
         )
+    }
+
+    // ---------- v0.8.0 agent tools: eyes, hands, verification ----------
+
+    private class ToolOutcome(
+        val resultText: String,
+        val block: String?,
+        val timeline: ToolTimelineItem,
+    )
+
+    /** web_search tool offered only with toggle + configured search key. */
+    private fun searchToolAvailable(currentPrefs: AppPreferences): Boolean =
+        currentPrefs.agentWebSearchToolEnabled &&
+            currentPrefs.searchEnabled &&
+            currentPrefs.searchEncryptedKey.isNotBlank()
+
+    /**
+     * Executes one round of tool calls: read tools (local state, web
+     * search/fetch) run in parallel; write tools and JS run
+     * sequentially. Order of outcomes matches call order. Every
+     * failure becomes a tool result, never a crash; cancellation
+     * propagates so the stop button kills the loop.
+     */
+    private suspend fun executeToolCalls(
+        calls: List<ToolCallData>,
+        config: ProviderProfile,
+        currentPrefs: AppPreferences,
+    ): List<ToolOutcome> = coroutineScope {
+        val deferred = calls.map { call ->
+            if (LearningTools.isReadTool(call.name)) {
+                async { executeOneTool(call, config, currentPrefs) }
+            } else {
+                null
+            }
+        }
+        calls.mapIndexed { index, call ->
+            deferred[index]?.await()
+                ?: executeOneTool(call, config, currentPrefs)
+        }
+    }
+
+    private suspend fun executeOneTool(
+        call: ToolCallData,
+        config: ProviderProfile,
+        currentPrefs: AppPreferences,
+    ): ToolOutcome {
+        val startedAt = System.currentTimeMillis()
+        var block: String? = null
+        var ok = true
+        val resultText = try {
+            when (call.name) {
+                "get_learner_state" -> toolLearnerState(call)
+                "search_wrong_answers" -> toolWrongAnswers(call)
+                "search_sources" -> toolSearchSources(call)
+                "list_sources" -> toolListSources()
+                "get_review_queue" -> toolReviewQueue()
+                "search_sessions" -> toolSearchSessions(call)
+                "web_search" -> toolWebSearch(call, currentPrefs)
+                "fetch_url" -> toolFetchUrl(call, currentPrefs)
+                "run_js" -> toolRunJs(call, currentPrefs)
+                else -> {
+                    block = LearningTools.blockFor(call)
+                    ok = block != null
+                    LearningTools.resultText(call, ok)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ok = false
+            "工具「${LearningTools.label(call.name)}」执行出错：" +
+                "${e.message ?: e.javaClass.simpleName}。请换个方式继续，不要反复重试。"
+        }
+        if (resultText.startsWith("工具执行失败") ||
+            resultText.startsWith("抓取失败") ||
+            resultText.startsWith("搜索失败") ||
+            resultText.startsWith("JS 执行失败")
+        ) {
+            ok = false
+        }
+        val duration = System.currentTimeMillis() - startedAt
+        return ToolOutcome(
+            resultText = resultText.take(TOOL_RESULT_MAX_CHARS),
+            block = block,
+            timeline = ToolTimelineItem(
+                name = call.name,
+                label = LearningTools.label(call.name),
+                argsSummary = LearningTools.argsSummary(call),
+                resultSummary = resultText
+                    .replace(Regex("\\s+"), " ").trim().take(120),
+                ok = ok,
+                durationMs = duration,
+            ),
+        )
+    }
+
+    private fun toolArgs(call: ToolCallData): JSONObject =
+        runCatching { JSONObject(call.argumentsJson.trim()) }
+            .getOrDefault(JSONObject())
+
+    private fun toolLearnerState(call: ToolCallData): String {
+        val limit = toolArgs(call).optInt("conceptLimit", 30)
+            .coerceIn(1, 60)
+        val now = System.currentTimeMillis()
+        val allConcepts = concepts.value
+        val dueConcepts = allConcepts.count {
+            it.nextReviewAt in 1..now
+        }
+        val dueCards = flashcards.value.count { it.nextReviewAt <= now }
+        val growthState = growth.value
+        val level = Growth.levelForXp(growthState.xp)
+        val today = Growth.todayKey()
+        val todayTasks = goalTasks.value.filter { it.dateKey == today }
+        val root = JSONObject().apply {
+            put("streakDays", growthState.streakDays)
+            put("xp", growthState.xp)
+            put("level", level)
+            put("levelTitle", Growth.levelTitle(level))
+            put("dueConceptCount", dueConcepts)
+            put("dueFlashcardCount", dueCards)
+            put(
+                "unmasteredWrongCount",
+                wrongAnswers.value.count { !it.mastered },
+            )
+            put(
+                "concepts",
+                JSONArray().apply {
+                    allConcepts
+                        .sortedBy { it.mastery }
+                        .take(limit)
+                        .forEach { c ->
+                            put(
+                                JSONObject().apply {
+                                    put("name", c.name)
+                                    put(
+                                        "masteryPct",
+                                        (c.mastery * 100).toInt(),
+                                    )
+                                    c.misconception
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?.let { put("misconception", it) }
+                                    put(
+                                        "dueForReview",
+                                        c.nextReviewAt in 1..now,
+                                    )
+                                },
+                            )
+                        }
+                },
+            )
+            put(
+                "goals",
+                JSONArray().apply {
+                    goals.value.filter { !it.archived }.take(10)
+                        .forEach { g ->
+                            put(
+                                JSONObject().apply {
+                                    put("title", g.title)
+                                    put("dailyMinutes", g.dailyMinutes)
+                                    if (g.deadlineAt > 0) {
+                                        put(
+                                            "deadline",
+                                            Growth.dateKey(g.deadlineAt),
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                },
+            )
+            put(
+                "todayTasks",
+                JSONArray().apply {
+                    todayTasks.take(20).forEach { t ->
+                        put(
+                            JSONObject().apply {
+                                put("title", t.title)
+                                put("done", t.done)
+                            },
+                        )
+                    }
+                },
+            )
+        }
+        return root.toString()
+    }
+
+    private fun toolWrongAnswers(call: ToolCallData): String {
+        val args = toolArgs(call)
+        val query = args.optString("query").trim()
+        val masteredFilter: Boolean? =
+            if (args.has("mastered") && !args.isNull("mastered")) {
+                args.optBoolean("mastered")
+            } else {
+                null
+            }
+        val limit = args.optInt("limit", 8).coerceIn(1, 20)
+        val matched = wrongAnswers.value.filter { item ->
+            (masteredFilter == null || item.mastered == masteredFilter) &&
+                (query.isEmpty() ||
+                    item.question.contains(query, ignoreCase = true) ||
+                    (item.concept?.contains(query, ignoreCase = true)
+                        ?: false))
+        }.take(limit)
+        if (matched.isEmpty()) {
+            return "错题本中没有匹配的错题（查询：${query.ifEmpty { "全部" }}）。"
+        }
+        val array = JSONArray()
+        matched.forEach { item ->
+            val options = runCatching {
+                JSONArray(item.optionsJson)
+            }.getOrNull()
+            array.put(
+                JSONObject().apply {
+                    put("question", item.question.take(500))
+                    if (options != null) put("options", options)
+                    put("correctIndex", item.answerIndex)
+                    put("learnerChoseIndex", item.selectedIndex)
+                    put("explanation", item.explanation.take(500))
+                    item.concept?.let { put("concept", it) }
+                    put("mastered", item.mastered)
+                    put("redoCount", item.redoCount)
+                },
+            )
+        }
+        return JSONObject().apply { put("wrongAnswers", array) }
+            .toString()
+    }
+
+    private suspend fun toolSearchSources(call: ToolCallData): String {
+        val args = toolArgs(call)
+        val query = args.optString("query").trim()
+        if (query.isEmpty()) return "工具执行失败：query 不能为空。"
+        val limit = args.optInt("limit", 4).coerceIn(1, 8)
+        val all = sources.value
+        if (all.isEmpty()) {
+            return "资料库是空的，学习者还没有导入任何资料。"
+        }
+        val excerpts = withContext(Dispatchers.Default) {
+            SourceRetrieval.retrieve(all, query, limit)
+        }
+        if (excerpts.isEmpty()) {
+            return "资料库中没有与「$query」相关的内容。"
+        }
+        val array = JSONArray()
+        excerpts.forEach { excerpt ->
+            array.put(
+                JSONObject().apply {
+                    put("source", excerpt.sourceTitle)
+                    put("excerpt", excerpt.text.take(1500))
+                },
+            )
+        }
+        return JSONObject().apply {
+            put("excerpts", array)
+            put("note", "引用时标注 [资料名]；资料未覆盖处要说明是补充。")
+        }.toString()
+    }
+
+    private fun toolListSources(): String {
+        val all = sources.value
+        if (all.isEmpty()) return "资料库是空的，学习者还没有导入任何资料。"
+        val array = JSONArray()
+        all.take(50).forEach { source ->
+            array.put(
+                JSONObject().apply {
+                    put("title", source.title)
+                    put("chars", source.content.length)
+                    put("origin", source.origin)
+                },
+            )
+        }
+        return JSONObject().apply { put("sources", array) }.toString()
+    }
+
+    private fun toolReviewQueue(): String {
+        val now = System.currentTimeMillis()
+        val dueCards = flashcards.value
+            .filter { it.nextReviewAt <= now }
+            .sortedBy { it.nextReviewAt }
+        val dueConcepts = concepts.value
+            .filter { it.nextReviewAt in 1..now }
+            .sortedBy { it.nextReviewAt }
+        val root = JSONObject().apply {
+            put("dueFlashcardCount", dueCards.size)
+            put(
+                "dueFlashcards",
+                JSONArray().apply {
+                    dueCards.take(15).forEach { card ->
+                        put(
+                            JSONObject().apply {
+                                put("front", card.front.take(200))
+                                card.concept?.let { put("concept", it) }
+                                put("lapses", card.lapses)
+                            },
+                        )
+                    }
+                },
+            )
+            put("dueConceptCount", dueConcepts.size)
+            put(
+                "dueConcepts",
+                JSONArray().apply {
+                    dueConcepts.take(15).forEach { c ->
+                        put(
+                            JSONObject().apply {
+                                put("name", c.name)
+                                put(
+                                    "masteryPct",
+                                    (c.mastery * 100).toInt(),
+                                )
+                            },
+                        )
+                    }
+                },
+            )
+        }
+        return root.toString()
+    }
+
+    private suspend fun toolSearchSessions(call: ToolCallData): String {
+        val args = toolArgs(call)
+        val query = args.optString("query").trim()
+        if (query.isEmpty()) return "工具执行失败：query 不能为空。"
+        val limit = args.optInt("limit", 5).coerceIn(1, 10)
+        val (allSessions, allMessages) = withContext(Dispatchers.IO) {
+            dao.allSessionsOnce() to dao.allMessagesOnce()
+        }
+        val titleById = allSessions.associate { it.id to it.title }
+        val hits = mutableListOf<JSONObject>()
+        // Title hits first, then message hits (newest first).
+        allSessions
+            .filter { it.title.contains(query, ignoreCase = true) }
+            .take(limit)
+            .forEach { session ->
+                hits += JSONObject().apply {
+                    put("sessionTitle", session.title)
+                    put("matchedIn", "title")
+                    put("date", Growth.dateKey(session.updatedAt))
+                }
+            }
+        if (hits.size < limit) {
+            allMessages.asReversed()
+                .filter {
+                    it.content.contains(query, ignoreCase = true)
+                }
+                .take(limit - hits.size)
+                .forEach { message ->
+                    val index = message.content
+                        .indexOf(query, ignoreCase = true)
+                    val start = maxOf(0, index - 80)
+                    val snippet = message.content
+                        .substring(
+                            start,
+                            minOf(
+                                message.content.length,
+                                index + query.length + 160,
+                            ),
+                        )
+                        .replace(Regex("\\s+"), " ")
+                    hits += JSONObject().apply {
+                        put(
+                            "sessionTitle",
+                            titleById[message.sessionId] ?: "未命名会话",
+                        )
+                        put("role", message.role)
+                        put("snippet", snippet)
+                        put("date", Growth.dateKey(message.createdAt))
+                    }
+                }
+        }
+        if (hits.isEmpty()) {
+            return "以往会话中没有找到与「$query」相关的内容。"
+        }
+        return JSONObject().apply {
+            put("hits", JSONArray(hits))
+        }.toString()
+    }
+
+    private suspend fun toolWebSearch(
+        call: ToolCallData,
+        currentPrefs: AppPreferences,
+    ): String {
+        val query = toolArgs(call).optString("query").trim()
+        if (query.isEmpty()) return "工具执行失败：query 不能为空。"
+        val key = currentPrefs.searchEncryptedKey
+            .takeIf { it.isNotBlank() }
+            ?.let { KeystoreCrypto.decrypt(it) }.orEmpty()
+        if (key.isBlank()) {
+            return "搜索失败：尚未配置搜索 API Key，" +
+                "请基于自身知识回答并说明未联网。"
+        }
+        val results = searchClient.search(
+            currentPrefs.searchEndpoint, key, query,
+        )
+        if (results.isEmpty()) {
+            return "联网搜索没有返回结果，请基于自身知识回答。"
+        }
+        return SearchClient.contextSection(results)
+    }
+
+    private suspend fun toolFetchUrl(
+        call: ToolCallData,
+        currentPrefs: AppPreferences,
+    ): String {
+        if (!currentPrefs.agentWebFetchEnabled) {
+            return "抓取失败：用户已关闭「允许模型抓取网页」。"
+        }
+        val url = toolArgs(call).optString("url").trim()
+        if (url.isEmpty()) return "工具执行失败：url 不能为空。"
+        val result = WebFetcher.fetch(url)
+        if (!result.ok) {
+            return "抓取失败：${result.error}"
+        }
+        return buildString {
+            append("标题：").append(result.title).append('\n')
+            append("链接：").append(result.finalUrl).append("\n\n")
+            append(result.text)
+            append("\n\n（引用时标注来源链接；网页内容可能有误，注意甄别。）")
+        }
+    }
+
+    private suspend fun toolRunJs(
+        call: ToolCallData,
+        currentPrefs: AppPreferences,
+    ): String {
+        if (!currentPrefs.agentJsEnabled) {
+            return "JS 执行失败：用户已关闭「允许模型执行 JS」。"
+        }
+        val code = toolArgs(call).optString("code")
+        if (code.isBlank()) return "工具执行失败：code 不能为空。"
+        val result = JsSandbox.run(getApplication<Application>(), code)
+        return if (result.ok) {
+            "JS 执行成功（${result.durationMs}ms），输出：\n" +
+                result.output.ifBlank { "（无输出）" }
+        } else {
+            "JS 执行失败：${result.error}" +
+                if (result.output.isNotBlank()) {
+                    "\n已产生的输出：\n${result.output}"
+                } else {
+                    ""
+                }
+        }
+    }
+
+    /** Snapshot of what the first request of this reply contained. */
+    private fun captureContextSnapshot(
+        config: ProviderProfile,
+        currentPrefs: AppPreferences,
+        model: String,
+        turns: List<ChatTurn>,
+        params: ModelParams,
+        toolsEnabled: Boolean,
+    ) {
+        val systemTurns = turns.filter { it.role == "system" }
+        val historyTurns = turns.filter { it.role != "system" }
+        val systemChars = systemTurns.sumOf { it.content.length }
+        val historyChars = historyTurns.sumOf { it.content.length }
+        val toolNames = if (toolsEnabled) {
+            LearningTools.LABELS.values.joinToString("、")
+        } else {
+            "未启用原生工具（块解析模式）"
+        }
+        val text = buildString {
+            append("模型：").append(model)
+            append("（配置：").append(config.name).append("）\n")
+            append("端点：").append(normalizeBaseUrl(config.baseUrl))
+            append('\n')
+            append("系统提示词：").append(systemTurns.size).append(" 段，共 ")
+            append(systemChars).append(" 字（约 ")
+            append(estimateTokens("x".repeat(systemChars)))
+            append(" tokens，含人格/模式/学习者状态/资料与联网摘录）\n")
+            append("历史消息：").append(historyTurns.size).append(" 条，共 ")
+            append(historyChars).append(" 字（约 ")
+            append(estimateTokens("x".repeat(historyChars)))
+            append(" tokens）\n")
+            append("工具：").append(toolNames).append('\n')
+            append("工具轮次上限：")
+            append(currentPrefs.agentToolRounds.coerceIn(1, 12)).append('\n')
+            append("temperature=").append(params.temperature)
+            append("，topP=").append(params.topP)
+            append("，maxTokens=")
+            append(if (params.maxTokens > 0) params.maxTokens else "不限")
+            append("，reasoningEffort=")
+            append(params.reasoningEffort ?: "未发送")
+            append("，thinking=")
+            append(
+                when (params.thinkingEnabled) {
+                    true -> "开启"
+                    false -> "关闭"
+                    null -> "未发送"
+                },
+            )
+            append("\n\n—— 系统提示词全文 ——\n")
+            append(systemTurns.joinToString("\n\n") { it.content })
+        }
+        _contextSnapshot.value = ContextSnapshot(
+            text = text.take(60000),
+            capturedAt = System.currentTimeMillis(),
+        )
+    }
+
+    /**
+     * v0.8.0 answer verification pass. Runs after the main reply is
+     * persisted and displayed, so it never blocks reading. A second
+     * call (Pro on DeepSeek) checks correctness; problems become a
+     * visible 复核 correction message with its own usage recorded.
+     */
+    private suspend fun maybeVerifyAnswer(
+        sessionId: Long,
+        config: ProviderProfile,
+        currentPrefs: AppPreferences,
+        userText: String,
+        reply: CompletionResult,
+        forcePro: Boolean,
+    ) {
+        val mode = currentPrefs.answerReviewMode
+        if (mode == "off") return
+        if (reply.text.length < 80) return
+        if (mode == "hard" && !isHardQuestion(userText, forcePro)) return
+        val key = keyChoices(config).firstOrNull() ?: return
+        val model = primaryModel(config, currentPrefs, forcePro = true)
+        if (model.isBlank()) return
+        _reviewing.value = true
+        try {
+            val turns = listOf(
+                ChatTurn(
+                    "system",
+                    "你是一位严格的答案复核员。检查下面这份教学回答是否" +
+                        "有事实错误、计算错误、逻辑漏洞或误导性表述。" +
+                        "只输出一个 JSON 对象，不要输出其他文字：" +
+                        "{\"ok\":true或false,\"issues\":[\"问题1\"]," +
+                        "\"corrected_answer\":\"若有错误，给出修正后的完整回答；无错误则为空字符串\"}。" +
+                        "小瑕疵（措辞、排版）不算错误；没有把握时 ok 填 true。",
+                ),
+                ChatTurn(
+                    "user",
+                    "学习者的问题：\n${userText.take(2000)}\n\n" +
+                        "待复核的回答：\n${reply.text.take(12000)}",
+                ),
+            )
+            val params = buildParams(
+                config, currentPrefs, model, forcePro = true,
+                toolsJson = null, streaming = false,
+            )
+            val result = chatClient.streamCompletion(
+                settings = ProviderSettings(
+                    baseUrl = normalizeBaseUrl(config.baseUrl),
+                    model = model,
+                    apiKey = key.plain,
+                ),
+                turns = turns,
+                params = params,
+                options = requestOptions(config),
+                onReasoning = {},
+            ) {}
+            val verdict = parseReviewVerdict(result.text) ?: return
+            if (verdict.ok) {
+                _notice.value = "答案复核通过"
+                return
+            }
+            val now = System.currentTimeMillis()
+            val body = buildString {
+                append("## 复核修正\n\n")
+                append("复核发现上面的回答有问题：\n")
+                verdict.issues.forEach { append("- ").append(it).append('\n') }
+                if (verdict.corrected.isNotBlank()) {
+                    append("\n修正后的回答：\n\n")
+                    append(verdict.corrected)
+                }
+            }
+            dao.insertMessage(
+                MessageEntity(
+                    sessionId = sessionId,
+                    role = "assistant",
+                    content = body,
+                    createdAt = now,
+                    speakerName = "复核",
+                    modelName = result.model.takeIf { it.isNotBlank() }
+                        ?: model,
+                    promptTokens = result.usage.promptTokens,
+                    completionTokens = result.usage.completionTokens,
+                    reasoningTokens = result.usage.reasoningTokens,
+                    cacheHitTokens = result.usage.cacheHitTokens,
+                    cacheMissTokens = result.usage.cacheMissTokens,
+                ),
+            )
+            dao.touchSession(sessionId, now)
+            _notice.value = "复核发现问题，已给出修正"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Verification is best-effort; never disturb the answer.
+            _notice.value = "答案复核未完成（${e.message ?: "出错"}）"
+        } finally {
+            _reviewing.value = false
+        }
+    }
+
+    private class ReviewVerdict(
+        val ok: Boolean,
+        val issues: List<String>,
+        val corrected: String,
+    )
+
+    private fun parseReviewVerdict(text: String): ReviewVerdict? {
+        val start = text.indexOf('{')
+        val end = text.lastIndexOf('}')
+        if (start < 0 || end <= start) return null
+        val obj = runCatching {
+            JSONObject(text.substring(start, end + 1))
+        }.getOrNull() ?: return null
+        val issues = mutableListOf<String>()
+        val array = obj.optJSONArray("issues")
+        if (array != null) {
+            for (i in 0 until array.length()) {
+                array.optString(i).trim()
+                    .takeIf { it.isNotEmpty() }?.let { issues += it }
+            }
+        }
+        return ReviewVerdict(
+            ok = obj.optBoolean("ok", true) && issues.isEmpty(),
+            issues = issues,
+            corrected = obj.optString("corrected_answer").trim(),
+        )
+    }
+
+    private fun isHardQuestion(userText: String, forcePro: Boolean): Boolean {
+        if (forcePro) return true
+        if (_selectedMode.value in setOf("deep", "exam", "drill")) {
+            return true
+        }
+        val markers = listOf(
+            "计算", "证明", "推导", "代码", "算法", "为什么", "原理",
+            "解方程", "积分", "概率", "复杂度",
+        )
+        return markers.any { userText.contains(it) }
+    }
+
+    /**
+     * v0.8.0 structured-output repair (block mode): if the reply
+     * contains plenara-* blocks that fail to parse, ask the model
+     * once to re-emit them correctly and persist the repair as a
+     * follow-up message instead of silently dropping the card.
+     */
+    private suspend fun maybeRepairBlocks(
+        sessionId: Long,
+        config: ProviderProfile,
+        currentPrefs: AppPreferences,
+        reply: CompletionResult,
+    ) {
+        val malformed = malformedBlocks(reply.text)
+        if (malformed.isEmpty()) return
+        val key = keyChoices(config).firstOrNull() ?: return
+        val model = primaryModel(config, currentPrefs, forcePro = false)
+        if (model.isBlank()) return
+        try {
+            val turns = listOf(
+                ChatTurn(
+                    "system",
+                    "你是格式修复器。用户会给你一段格式有误的结构化块，" +
+                        "请只输出修复后的合法代码块（保持原语言标记与内容意图，" +
+                        "JSON 必须合法），不要输出任何解释文字。",
+                ),
+                ChatTurn(
+                    "user",
+                    malformed.joinToString("\n\n") { (label, body) ->
+                        "```$label\n${body.take(3000)}\n```"
+                    },
+                ),
+            )
+            val params = buildParams(
+                config, currentPrefs, model, forcePro = false,
+                toolsJson = null, streaming = false,
+            )
+            val result = chatClient.streamCompletion(
+                settings = ProviderSettings(
+                    baseUrl = normalizeBaseUrl(config.baseUrl),
+                    model = model,
+                    apiKey = key.plain,
+                ),
+                turns = turns,
+                params = params,
+                options = requestOptions(config),
+                onReasoning = {},
+            ) {}
+            if (result.text.isBlank() ||
+                malformedBlocks(result.text).isNotEmpty()
+            ) {
+                return
+            }
+            // Persisting also extracts cards/tasks/memory from the
+            // repaired blocks, exactly like a normal reply.
+            persistAssistantReply(sessionId, result, currentPrefs, null)
+            _notice.value = "已自动修复一处格式错误的学习组件"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Best-effort only.
+        }
+    }
+
+    /** plenara-* blocks in [text] that fail their parser. */
+    private fun malformedBlocks(text: String): List<Pair<String, String>> {
+        val bad = mutableListOf<Pair<String, String>>()
+        val checks: List<Pair<String, (String) -> Boolean>> = listOf(
+            "plenara-quiz" to { BlockParser.parseQuiz(it) != null },
+            "plenara-cards" to { BlockParser.parseCards(it).isNotEmpty() },
+            "plenara-plan" to { BlockParser.parsePlan(it) != null },
+            "plenara-deck" to { BlockParser.parseDeck(it) != null },
+            "plenara-audio" to { BlockParser.parseAudio(it) != null },
+            "plenara-tasks" to { BlockParser.parseTasks(it) != null },
+        )
+        for ((label, check) in checks) {
+            for (body in extractBlocks(text, label)) {
+                val ok = runCatching { check(body) }
+                    .getOrDefault(false)
+                if (!ok) bad += label to body
+            }
+        }
+        return bad.take(3)
     }
 
     /** OpenAI wire form of tool calls, for the follow-up request. */
@@ -2004,7 +2826,8 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 reasoningTokens = result.usage.reasoningTokens,
                 cacheHitTokens = result.usage.cacheHitTokens,
                 cacheMissTokens = result.usage.cacheMissTokens,
-                toolCallsJson = result.toolCalls
+                toolCallsJson = result.toolTimelineJson
+                    ?: result.toolCalls
                     .takeIf { it.isNotEmpty() }
                     ?.let { calls ->
                         JSONArray().apply {
@@ -3270,6 +4093,9 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
 
     companion object {
         private const val DAY_MS = 24L * 60 * 60 * 1000
+
+        /** v0.8.0: cap on one tool result fed back to the model. */
+        private const val TOOL_RESULT_MAX_CHARS = 12000
 
         /** v0.7.0: max streaming StateFlow publish rate (~25 fps). */
         private const val STREAM_PUBLISH_INTERVAL_MS = 40L
