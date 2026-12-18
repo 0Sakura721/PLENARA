@@ -11,6 +11,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -55,6 +57,8 @@ import com.plenara.app.agent.QuizData
 import com.plenara.app.agent.TasksData
 import com.plenara.app.data.QuizAttemptEntity
 import java.io.ByteArrayInputStream
+import java.io.File
+import org.json.JSONArray
 import kotlinx.coroutines.delay
 
 private sealed interface Segment {
@@ -131,6 +135,10 @@ fun MessageContent(
     raw: String,
     modifier: Modifier = Modifier,
     messageId: Long = 0,
+    /** JSON array of {"name","label"} tool calls, if any. */
+    toolCallsJson: String? = null,
+    attachmentPath: String? = null,
+    attachmentKind: String? = null,
     widgetsEnabled: Boolean = true,
     quizAttempt: QuizAttemptEntity? = null,
     planChecked: Set<Int> = emptySet(),
@@ -142,6 +150,8 @@ fun MessageContent(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
+        ToolCallChips(toolCallsJson)
+        AttachmentIndicator(attachmentPath, attachmentKind)
         segments.forEach { segment ->
             when (segment) {
                 is Segment.Plain -> MarkdownText(
@@ -231,6 +241,76 @@ fun MessageContent(
                     }
                 }
             }
+        }
+    }
+}
+
+/** Chips for native tool calls made while producing this reply. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ToolCallChips(toolCallsJson: String?) {
+    val labels = remember(toolCallsJson) {
+        if (toolCallsJson.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching {
+                val array = JSONArray(toolCallsJson)
+                (0 until array.length()).mapNotNull { index ->
+                    val obj = array.optJSONObject(index) ?: return@mapNotNull null
+                    obj.optString("label").takeIf { it.isNotBlank() }
+                        ?: obj.optString("name").takeIf { it.isNotBlank() }
+                }
+            }.getOrDefault(emptyList())
+        }
+    }
+    if (labels.isEmpty()) return
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.padding(vertical = 4.dp),
+    ) {
+        labels.forEach { label ->
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        MaterialTheme.colorScheme.primaryContainer
+                            .copy(alpha = 0.65f),
+                    )
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = "工具 · $label",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+        }
+    }
+}
+
+/** Filename chip for an audio/video attachment on a message. */
+@Composable
+fun AttachmentIndicator(attachmentPath: String?, attachmentKind: String?) {
+    if (attachmentPath.isNullOrBlank() || attachmentKind.isNullOrBlank()) return
+    val label = if (attachmentKind == "audio") "音频附件" else "视频附件"
+    Row(
+        modifier = Modifier.padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                )
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+        ) {
+            Text(
+                text = "$label：${File(attachmentPath).name}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

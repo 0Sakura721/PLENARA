@@ -16,16 +16,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -39,7 +35,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,38 +46,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.plenara.app.PlenaraViewModel
 import com.plenara.app.agent.DeepSeek
 import com.plenara.app.agent.Growth
 import com.plenara.app.agent.SystemPrompt
-import com.plenara.app.data.ProviderProfile
+import com.plenara.app.data.modelList
 import com.plenara.app.data.TutorProfile
-import java.util.UUID
-
-private data class ProviderPreset(
-    val label: String,
-    val baseUrl: String,
-    val model: String,
-    val description: String = "",
-)
-
-private val providerPresets = listOf(
-    ProviderPreset(
-        "深度求索 Flash", DeepSeek.BASE_URL, DeepSeek.MODEL_FLASH,
-        "日常学习 · 快 · 便宜，支持思考模式",
-    ),
-    ProviderPreset(
-        "深度求索 Pro", DeepSeek.BASE_URL, DeepSeek.MODEL_PRO,
-        "难题 · 深度推理，家族最强",
-    ),
-    ProviderPreset("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
-    ProviderPreset("OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"),
-    ProviderPreset("Moonshot", "https://api.moonshot.cn/v1", "moonshot-v1-8k"),
-    ProviderPreset("自定义", "", ""),
-)
 
 private val accentPresets = listOf(
     "电报蓝" to 0xFF2AABEEL,
@@ -100,26 +71,12 @@ private val accentPresets = listOf(
 @Composable
 fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
     val prefs by viewModel.prefs.collectAsState()
-    val modelList by viewModel.modelList.collectAsState()
-    val connectionState by viewModel.connectionState.collectAsState()
     val growth by viewModel.growth.collectAsState()
-    val balanceState by viewModel.balanceState.collectAsState()
     val usageRows by viewModel.usageRows.collectAsState()
     val context = LocalContext.current
     val activeProfile = prefs.activeProfile()
     val activeIsDeepSeek = activeProfile != null &&
         DeepSeek.isDeepSeek(activeProfile.baseUrl)
-    val deepSeekThinkingOn = activeIsDeepSeek &&
-        DeepSeek.thinkingEnabled(prefs.deepSeekThinking)
-
-    // 档案编辑状态
-    var showProfileEditor by remember { mutableStateOf(false) }
-    var editingProfileId by remember { mutableStateOf("") }
-    var profileName by remember { mutableStateOf("") }
-    var profileBaseUrl by remember { mutableStateOf("") }
-    var profileModel by remember { mutableStateOf("") }
-    var profileApiKey by remember { mutableStateOf("") }
-    var deleteProfileTarget by remember { mutableStateOf<ProviderProfile?>(null) }
 
     // 自定义颜色状态
     var redValue by remember {
@@ -136,13 +93,6 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
     var customPromptInput by remember(prefs.customPrompt) {
         mutableStateOf(prefs.customPrompt)
     }
-    var maxTokensInput by remember { mutableStateOf(prefs.maxTokens.toString()) }
-    LaunchedEffect(prefs.maxTokens) {
-        if (maxTokensInput.toIntOrNull() != prefs.maxTokens) {
-            maxTokensInput = prefs.maxTokens.toString()
-        }
-    }
-
     // 快捷指令状态
     var newQuickPrompt by remember { mutableStateOf("") }
     var editQuickIndex by remember { mutableStateOf<Int?>(null) }
@@ -198,17 +148,6 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
         }
     }
 
-    fun buildEditingProfile(): ProviderProfile {
-        val existing = prefs.profiles.firstOrNull { it.id == editingProfileId }
-        return ProviderProfile(
-            id = editingProfileId,
-            name = profileName.trim(),
-            baseUrl = profileBaseUrl.trim(),
-            model = profileModel.trim(),
-            encryptedKey = existing?.encryptedKey ?: "",
-        )
-    }
-
     // Centered single column (max 680dp) on wide screens; Scaffold insets
     // are handled by PlenaraApp, so no status-bar padding here.
     val bottomBarInset = LocalBottomBarInset.current
@@ -262,8 +201,11 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                     modifier = Modifier.padding(top = 2.dp),
                 )
                 Text(
-                    prefs.activeProfile()?.let { "当前模型：${it.model}" }
-                        ?: "尚未配置模型服务商",
+                    prefs.activeProfile()?.let { profile ->
+                        "当前模型：" +
+                            (profile.modelList().firstOrNull()
+                                ?: profile.model)
+                    } ?: "尚未配置模型",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 2.dp),
@@ -278,302 +220,18 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
             BadgesSection(viewModel)
         }
 
-        // 1. 模型服务商
-        SettingsSection(title = "模型服务商") {
-            Text(
-                "PLENARA 使用你自己的密钥，连接任意兼容 OpenAI 接口的服务商。" +
-                    "密钥经系统密钥库加密，只保存在本机，只发送给你填写的接口地址。",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Spacer(Modifier.height(12.dp))
-            if (prefs.profiles.isEmpty()) {
-                Text(
-                    "还没有服务商档案，先添加一个吧。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(8.dp))
-            }
-            prefs.profiles.forEach { profile ->
-                val isActive = profile.id == prefs.activeProfileId
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { viewModel.setActiveProfile(profile.id) }
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(
-                        selected = isActive,
-                        onClick = { viewModel.setActiveProfile(profile.id) },
-                    )
-                    ChatAvatar(name = profile.name, size = 38.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(profile.name, style = MaterialTheme.typography.titleSmall)
-                            if (isActive) {
-                                Text(
-                                    "  使用中",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        }
-                        Text(
-                            "${profile.model} · ${profile.baseUrl}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            if (profile.hasKey) "已配置密钥" else "未填密钥",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (profile.hasKey) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.error
-                            },
-                        )
-                        if (DeepSeek.isDeepSeek(profile.baseUrl) &&
-                            DeepSeek.isRetiredModel(profile.model)
-                        ) {
-                            Text(
-                                "模型 ${profile.model} 已退役，请切换到新模型。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                            TextButton(
-                                onClick = {
-                                    viewModel.switchRetiredModel(profile.id)
-                                },
-                            ) {
-                                Text(
-                                    "一键切换到 " +
-                                        (DeepSeek.replacementFor(profile.model)
-                                            ?: DeepSeek.MODEL_FLASH),
-                                )
-                            }
-                        }
-                    }
-                    TextButton(
-                        onClick = {
-                            editingProfileId = profile.id
-                            profileName = profile.name
-                            profileBaseUrl = profile.baseUrl
-                            profileModel = profile.model
-                            profileApiKey = ""
-                            showProfileEditor = true
-                        },
-                    ) { Text("编辑") }
-                    TextButton(onClick = { deleteProfileTarget = profile }) {
-                        Text("删除")
-                    }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = {
-                    editingProfileId = UUID.randomUUID().toString()
-                    profileName = ""
-                    profileBaseUrl = ""
-                    profileModel = ""
-                    profileApiKey = ""
-                    showProfileEditor = true
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("添加档案") }
+        // 1. 模型配置（Operit 式配置预设，见 ModelConfigScreen.kt）
+        ModelConfigSection(viewModel = viewModel, prefs = prefs)
 
-            if (showProfileEditor) {
-                Spacer(Modifier.height(16.dp))
-                Text("编辑档案", style = MaterialTheme.typography.titleSmall)
-                Spacer(Modifier.height(8.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    providerPresets.forEach { preset ->
-                        FilterChip(
-                            selected = preset.baseUrl.isNotEmpty() &&
-                                profileBaseUrl == preset.baseUrl,
-                            onClick = {
-                                if (preset.baseUrl.isNotEmpty()) {
-                                    profileBaseUrl = preset.baseUrl
-                                    profileModel = preset.model
-                                    if (profileName.isBlank()) {
-                                        profileName = preset.label
-                                    }
-                                }
-                            },
-                            label = { Text(preset.label) },
-                        )
-                    }
-                }
-                providerPresets.firstOrNull {
-                    it.baseUrl.isNotEmpty() && profileBaseUrl == it.baseUrl &&
-                        profileModel == it.model
-                }?.description?.takeIf { it.isNotBlank() }?.let { description ->
-                    Text(
-                        description,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = profileName,
-                    onValueChange = { profileName = it },
-                    label = { Text("档案名称") },
-                    placeholder = { Text("例如：我的 DeepSeek") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = profileBaseUrl,
-                    onValueChange = { profileBaseUrl = it },
-                    label = { Text("接口地址（Base URL）") },
-                    placeholder = { Text("https://api.example.com/v1") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = profileModel,
-                    onValueChange = { profileModel = it },
-                    label = { Text("模型名称") },
-                    placeholder = { Text("model-name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(12.dp))
-                val editingHasKey = prefs.profiles
-                    .firstOrNull { it.id == editingProfileId }?.hasKey == true
-                OutlinedTextField(
-                    value = profileApiKey,
-                    onValueChange = { profileApiKey = it },
-                    label = {
-                        Text(
-                            if (editingHasKey) {
-                                "API 密钥（已保存，留空保持不变）"
-                            } else {
-                                "API 密钥"
-                            },
-                        )
-                    },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = {
-                            viewModel.saveProfile(buildEditingProfile(), profileApiKey)
-                            profileApiKey = ""
-                            showProfileEditor = false
-                        },
-                        enabled = profileName.isNotBlank() &&
-                            profileBaseUrl.isNotBlank() &&
-                            profileModel.isNotBlank(),
-                        modifier = Modifier.weight(1f),
-                    ) { Text("保存") }
-                    OutlinedButton(
-                        onClick = {
-                            viewModel.testConnection(buildEditingProfile(), profileApiKey)
-                        },
-                        enabled = profileBaseUrl.isNotBlank(),
-                        modifier = Modifier.weight(1f),
-                    ) { Text("测试连接") }
-                    OutlinedButton(
-                        onClick = {
-                            viewModel.fetchModels(buildEditingProfile(), profileApiKey)
-                        },
-                        enabled = profileBaseUrl.isNotBlank(),
-                        modifier = Modifier.weight(1f),
-                    ) { Text("拉取模型") }
-                }
-                TextButton(onClick = { showProfileEditor = false }) {
-                    Text("收起编辑")
-                }
-                connectionState?.let { state ->
-                    Text(
-                        state,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
-                if (modelList.isNotEmpty()) {
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        "可用模型（点按填入）",
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 240.dp)
-                            .padding(top = 4.dp),
-                    ) {
-                        items(modelList, key = { it }) { modelName ->
-                            TextButton(
-                                onClick = { profileModel = modelName },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(modelName, modifier = Modifier.fillMaxWidth())
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-
-        // 1.5 DeepSeek 全家桶（当前档案为 DeepSeek 时显示）
+        // 1.5 DeepSeek 全局项（当前配置为 DeepSeek 时显示；余额查询在
+        // 上方模型配置的 DeepSeek 卡片里）
         if (activeIsDeepSeek && activeProfile != null) {
             SettingsSection(title = "深度求索 DeepSeek") {
                 Text(
-                    "当前模型：${DeepSeek.displayName(activeProfile.model)}" +
+                    "当前模型：${DeepSeek.displayName(activeProfile.modelList().firstOrNull() ?: activeProfile.model)}" +
                         "（${activeProfile.model}）",
                     style = MaterialTheme.typography.bodyMedium,
                 )
-                Spacer(Modifier.height(8.dp))
-                DeepSeek.FAMILY.forEach { family ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                viewModel.saveProfile(
-                                    activeProfile.copy(model = family.id), "",
-                                )
-                            }
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(
-                            selected = activeProfile.model == family.id,
-                            onClick = {
-                                viewModel.saveProfile(
-                                    activeProfile.copy(model = family.id), "",
-                                )
-                            },
-                        )
-                        ChatAvatar(name = family.name, size = 38.dp)
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "${family.name} · ${family.tagline}",
-                                style = MaterialTheme.typography.titleSmall,
-                            )
-                            Text(
-                                family.strengths,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
                 Spacer(Modifier.height(12.dp))
                 Text("默认思考档位", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(8.dp))
@@ -585,7 +243,8 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                     },
                 )
                 Text(
-                    "学习页里也能随时切换。思考过程会以可折叠卡片显示在回答上方。",
+                    "学习页里也能随时切换；模型配置里的思考规则命中时以规则为准。" +
+                        "思考过程会以可折叠卡片显示在回答上方。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp),
@@ -613,59 +272,6 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                         viewModel.updatePrefs { it.copy(reasoningDisplay = value) }
                     },
                 )
-                Spacer(Modifier.height(16.dp))
-                Text("账户余额", style = MaterialTheme.typography.titleSmall)
-                Spacer(Modifier.height(8.dp))
-                val balance = balanceState
-                when {
-                    balance == null -> Text(
-                        "点下方按钮查询 DeepSeek 账户余额（只查询，不产生费用）。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    balance.loading -> Text(
-                        "正在查询余额…",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    balance.error != null -> Text(
-                        balance.error,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                    balance.info != null -> {
-                        val info: com.plenara.app.net.BalanceInfo =
-                            balance.info
-                        Text(
-                            "总余额 ${info.totalBalance} ${info.currency}" +
-                                "（赠送 ${info.grantedBalance} · " +
-                                "充值 ${info.toppedUpBalance}）",
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        if (!info.isAvailable) {
-                            Text(
-                                "账户当前不可用（可能余额不足），请到 DeepSeek " +
-                                    "开放平台充值后再继续。",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.padding(top = 4.dp),
-                            )
-                        } else if ((info.totalValue ?: 99.0) < 5.0) {
-                            Text(
-                                "余额偏低，建议提前充值，避免学习中途中断。",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.padding(top = 4.dp),
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = { viewModel.refreshBalance() },
-                    enabled = balanceState?.loading != true,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("查询余额") }
                 Spacer(Modifier.height(16.dp))
                 Text("用量统计", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(8.dp))
@@ -1052,92 +658,6 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
             )
         }
 
-        // 4. 模型参数
-        SettingsSection(title = "模型参数") {
-            if (deepSeekThinkingOn) {
-                Text(
-                    "DeepSeek 思考模式下温度与 Top P 不生效，PLENARA 不会发送" +
-                        "这两个参数（关掉思考后恢复）。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 8.dp),
-                )
-            }
-            ValueLabel(
-                "温度（越高越发散）",
-                String.format("%.2f", prefs.temperature),
-            )
-            Slider(
-                value = prefs.temperature,
-                onValueChange = { value ->
-                    viewModel.updatePrefs { it.copy(temperature = value) }
-                },
-                valueRange = 0f..2f,
-                enabled = !deepSeekThinkingOn,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            ValueLabel("Top P", String.format("%.2f", prefs.topP))
-            Slider(
-                value = prefs.topP,
-                onValueChange = { value ->
-                    viewModel.updatePrefs { it.copy(topP = value) }
-                },
-                valueRange = 0f..1f,
-                enabled = !deepSeekThinkingOn,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = maxTokensInput,
-                onValueChange = { text ->
-                    val filtered = text.filter { it.isDigit() }.take(7)
-                    maxTokensInput = filtered
-                    filtered.toIntOrNull()?.let { value ->
-                        viewModel.updatePrefs { it.copy(maxTokens = value) }
-                    }
-                },
-                label = { Text("最大输出长度（0 表示不限）") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (activeIsDeepSeek) {
-                Text(
-                    "思考 tokens 也计入最大输出长度；思考开启时 PLENARA 会把" +
-                        "过小的上限自动抬高，避免正文被截断。0 表示用服务商默认。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-            ValueLabel("上下文消息数", "${prefs.contextLimit} 条")
-            Slider(
-                value = prefs.contextLimit.toFloat(),
-                onValueChange = { value ->
-                    viewModel.updatePrefs { it.copy(contextLimit = value.toInt()) }
-                },
-                valueRange = 5f..300f,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (activeIsDeepSeek) {
-                Text(
-                    "DeepSeek 是长上下文模型：实际至少发送最近 120 条，" +
-                        "长会话也能保持连贯（缓存命中时费用更低）。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            SwitchRow(
-                label = "流式输出",
-                description = "逐字显示回复，而不是等全部生成完",
-                checked = prefs.streaming,
-                onCheckedChange = { checked ->
-                    viewModel.updatePrefs { it.copy(streaming = checked) }
-                },
-            )
-        }
-
         // 5. 快捷指令
         SettingsSection(title = "快捷指令") {
             Text(
@@ -1247,6 +767,14 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
 
         // 6. 功能开关
         SettingsSection(title = "功能开关") {
+            SwitchRow(
+                label = "流式输出",
+                description = "逐字显示回复，而不是等全部生成完",
+                checked = prefs.streaming,
+                onCheckedChange = { checked ->
+                    viewModel.updatePrefs { it.copy(streaming = checked) }
+                },
+            )
             SwitchRow(
                 label = "交互组件",
                 description = "允许回复中渲染可交互的小组件",
@@ -1416,43 +944,6 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
             }
         }
 
-        // 8. 深度思考
-        SettingsSection(title = "深度思考") {
-            if (activeIsDeepSeek) {
-                Text(
-                    "当前是 DeepSeek：思考档位在上方「深度求索 DeepSeek」里调" +
-                        "（关/低/高/最高），学习页也能切换。下面这组是给其他" +
-                        "服务商的 reasoning_effort 开关。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 8.dp),
-                )
-            }
-            SwitchRow(
-                label = "深度思考",
-                description = "发送 reasoning_effort 参数让模型先想后答；" +
-                    "部分服务商不支持，开启后可能报错，默认关闭。",
-                checked = prefs.reasoningEnabled,
-                onCheckedChange = { checked ->
-                    viewModel.updatePrefs { it.copy(reasoningEnabled = checked) }
-                },
-            )
-            Spacer(Modifier.height(8.dp))
-            Text("思考强度", style = MaterialTheme.typography.titleSmall)
-            Spacer(Modifier.height(8.dp))
-            OptionChips(
-                options = listOf(
-                    "low" to "低",
-                    "medium" to "中",
-                    "high" to "高",
-                ),
-                selected = prefs.reasoningEffort,
-                onSelect = { value ->
-                    viewModel.updatePrefs { it.copy(reasoningEffort = value) }
-                },
-            )
-        }
-
         // 9. 联网搜索
         SettingsSection(title = "联网搜索") {
             SwitchRow(
@@ -1584,7 +1075,7 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                 modifier = Modifier.padding(top = 4.dp),
             )
             Text(
-                "版本 0.5.0",
+                "版本 0.6.0",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 8.dp),
             )
@@ -1607,25 +1098,6 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
 
     // AlertDialogs are platform-centered and inset-safe; long content
     // (tutor editor) scrolls internally.
-    deleteProfileTarget?.let { profile ->
-        AlertDialog(
-            onDismissRequest = { deleteProfileTarget = null },
-            title = { Text("删除档案？") },
-            text = { Text("确定要删除服务商档案「${profile.name}」吗？保存的密钥也会一并删除。") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.deleteProfile(profile.id)
-                        deleteProfileTarget = null
-                    },
-                ) { Text("删除") }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteProfileTarget = null }) { Text("取消") }
-            },
-        )
-    }
-
     if (showTutorEditor) {
         AlertDialog(
             onDismissRequest = { showTutorEditor = false },
@@ -1815,7 +1287,7 @@ fun SettingsScreen(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
  * block (radius 18) holding the rows. Content keeps its own controls.
  */
 @Composable
-private fun SettingsSection(
+internal fun SettingsSection(
     title: String,
     content: @Composable () -> Unit,
 ) {
@@ -1838,7 +1310,7 @@ private fun SettingsSection(
 
 /** Slider/option label: title on the left, grey value on the right. */
 @Composable
-private fun ValueLabel(title: String, value: String) {
+internal fun ValueLabel(title: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -1858,11 +1330,12 @@ private fun ValueLabel(title: String, value: String) {
 }
 
 @Composable
-private fun SwitchRow(
+internal fun SwitchRow(
     label: String,
     description: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -1883,7 +1356,11 @@ private fun SwitchRow(
                 )
             }
             Spacer(Modifier.width(8.dp))
-            Switch(checked = checked, onCheckedChange = onCheckedChange)
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                enabled = enabled,
+            )
         }
         HairlineDivider(indent = 42.dp)
     }
@@ -1891,7 +1368,7 @@ private fun SwitchRow(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun OptionChips(
+internal fun OptionChips(
     options: List<Pair<String, String>>,
     selected: String,
     onSelect: (String) -> Unit,

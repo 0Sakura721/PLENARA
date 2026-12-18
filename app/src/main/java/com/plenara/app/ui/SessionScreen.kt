@@ -87,6 +87,7 @@ import com.plenara.app.agent.SystemPrompt
 import com.plenara.app.data.MessageEntity
 import com.plenara.app.data.QuizAttemptEntity
 import com.plenara.app.data.SessionEntity
+import com.plenara.app.data.modelList
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -101,6 +102,15 @@ private val exampleGoals = listOf(
 "帮我备考英语四级",
 "从零学 Python",
 "解释量子纠缠",
+)
+
+/** Attachment waiting on the capability/size gate dialog. */
+private data class PendingGate(
+    /** "image" / "audio" / "video". */
+    val kind: String,
+    val path: String,
+    val name: String,
+    val tooLarge: Boolean,
 )
 
 /** Max width of the conversation column on wide screens. */
@@ -141,7 +151,10 @@ val streamingSpeakerColor by viewModel.streamingSpeakerColor.collectAsState()
 val streamingReasoning by viewModel.streamingReasoning.collectAsState()
 val streamingModelName by viewModel.streamingModelName.collectAsState()
 val streamingStartedAt by viewModel.streamingStartedAt.collectAsState()
-val isDeepSeek = DeepSeek.isDeepSeek(settings.baseUrl)
+val selectedConfigId by viewModel.selectedConfigId.collectAsState()
+val queueWaiting by viewModel.queueWaiting.collectAsState()
+val streamingToolNames by viewModel.streamingToolNames.collectAsState()
+val summarizing by viewModel.summarizing.collectAsState()
 val bottomBarInset = LocalBottomBarInset.current
 
 val adaptive = LocalAdaptive.current
@@ -167,9 +180,25 @@ var editTarget by remember { mutableStateOf<MessageEntity?>(null)}
 var editText by remember { mutableStateOf("")}
 var showSourcesDialog by remember { mutableStateOf(false)}
 var showDrawingPad by remember { mutableStateOf(false)}
+var pendingMediaPath by remember { mutableStateOf<String?>(null)}
+var pendingMediaKind by remember { mutableStateOf<String?>(null)}
+var pendingMediaName by remember { mutableStateOf<String?>(null)}
+var gateTarget by remember { mutableStateOf<PendingGate?>(null)}
 
 val listState = rememberLazyListState()
 val currentSession = sessions.firstOrNull { it.id == currentSessionId}
+// Effective model config: session-bound, else selector, else default.
+val boundConfigId = currentSession?.configId ?: selectedConfigId
+val effectiveConfig = prefs.profiles.firstOrNull { it.id == boundConfigId }
+    ?: prefs.activeProfile()
+val effectiveModel = effectiveConfig?.modelList()?.firstOrNull() ?: ""
+val isDeepSeek = effectiveConfig?.let { DeepSeek.isDeepSeek(it.baseUrl) }
+    ?: DeepSeek.isDeepSeek(settings.baseUrl)
+val effectiveConfigured = effectiveConfig != null &&
+    effectiveConfig.baseUrl.isNotBlank() && effectiveModel.isNotBlank() &&
+    (effectiveConfig.encryptedKey.isNotBlank() ||
+        (effectiveConfig.advanced.keyPoolEnabled &&
+            effectiveConfig.keyPool.any { it.encryptedKey.isNotBlank() }))
 val lastUserMessageId = messages.lastOrNull { it.role == "user"}?.id
 val lastAssistantMessageId = messages.lastOrNull { it.role == "assistant"}?.id
 
@@ -177,8 +206,10 @@ LaunchedEffect(adaptive.shortHeight) {
 if (adaptive.shortHeight) showLearnSettings = false
 }
 
-LaunchedEffect(messages.size, streamingText.length, isStreaming) {
-val target = messages.size + if (isStreaming) 1 else 0
+val hasSummary = !currentSession?.summary.isNullOrBlank()
+LaunchedEffect(messages.size, streamingText.length, isStreaming, hasSummary) {
+val target = messages.size + (if (hasSummary) 1 else 0) +
+    if (isStreaming) 1 else 0
 if (target > 0) listState.animateScrollToItem(target - 1)
 }
 
@@ -210,24 +241,80 @@ lastSpokenId = lastAssistant.id
 }
 }
 
+// Attachment acceptance + capability gate (识图/音频解析/视频解析).
+fun acceptAttachment(kind: String, path: String, name: String) {
+    if (kind == "image") {
+        pendingImagePath = path
+    } else {
+        pendingMediaPath = path
+        pendingMediaKind = kind
+        pendingMediaName = name
+    }
+}
+
+fun onAttachmentPicked(kind: String, path: String, name: String, size: Long) {
+    val config = effectiveConfig
+    val enabled = when (kind) {
+        "image" -> config?.visionEnabled ?: true
+        "audio" -> config?.audioEnabled ?: true
+        else -> config?.videoEnabled ?: true
+    }
+    when {
+        !enabled -> gateTarget = PendingGate(kind, path, name, false)
+        kind != "image" && size > 10L * 1024 * 1024 ->
+            gateTarget = PendingGate(kind, path, name, true)
+        else -> acceptAttachment(kind, path, name)
+    }
+}
+
+fun copyPickedFile(uri: Uri, dirName: String): Triple<String, String, Long>? {
+    return try {
+        val displayName = queryDisplayName(context, uri) ?: "附件"
+        val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val dir = File(context.filesDir, dirName)
+        dir.mkdirs()
+        val file = File(dir, "${System.currentTimeMillis()}_$safeName")
+        context.contentResolver.openInputStream(uri)?.use { inputStream ->
+            file.outputStream().use { output -> inputStream.copyTo(output) }
+        }
+        if (file.exists() && file.length() > 0) {
+            Triple(file.absolutePath, displayName, file.length())
+        } else {
+            null
+        }
+    } catch (e: Exception) {
+        null
+    }
+}
+
 val imageLauncher = rememberLauncherForActivityResult(
 ActivityResultContracts.GetContent(),
 ) { uri: Uri? ->
-if (uri!= null) {
-try {
-val dir = File(context.filesDir, "images")
-dir.mkdirs()
-val file = File(dir, "${System.currentTimeMillis()}.jpg")
-context.contentResolver.openInputStream(uri)?.use { inputStream ->
-file.outputStream().use { output -> inputStream.copyTo(output)}
+    if (uri != null) {
+        copyPickedFile(uri, "images")?.let { (path, name, size) ->
+            onAttachmentPicked("image", path, name, size)
+        }
+    }
 }
-if (file.exists() && file.length() > 0) {
-pendingImagePath = file.absolutePath
+
+val audioLauncher = rememberLauncherForActivityResult(
+ActivityResultContracts.GetContent(),
+) { uri: Uri? ->
+    if (uri != null) {
+        copyPickedFile(uri, "attachments")?.let { (path, name, size) ->
+            onAttachmentPicked("audio", path, name, size)
+        }
+    }
 }
-} catch (e: Exception) {
-// 读取失败则忽略，用户可以重新选择
-}
-}
+
+val videoLauncher = rememberLauncherForActivityResult(
+ActivityResultContracts.GetContent(),
+) { uri: Uri? ->
+    if (uri != null) {
+        copyPickedFile(uri, "attachments")?.let { (path, name, size) ->
+            onAttachmentPicked("video", path, name, size)
+        }
+    }
 }
 
 val fileLauncher = rememberLauncherForActivityResult(
@@ -277,7 +364,9 @@ input = if (input.isBlank()) spoken else input + spoken
 
 fun doSend() {
 val body = input.trim()
-if (body.isEmpty() && pendingAttachmentText == null && pendingImagePath == null) return
+if (body.isEmpty() && pendingAttachmentText == null &&
+    pendingImagePath == null && pendingMediaPath == null
+) return
 val finalText = buildString {
 val attachmentText = pendingAttachmentText
 if (attachmentText!= null) {
@@ -290,11 +379,14 @@ append(body)
 if (prefs.hapticsEnabled) {
 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
 }
-viewModel.send(finalText, pendingImagePath)
+viewModel.send(finalText, pendingImagePath, pendingMediaPath, pendingMediaKind)
 input = ""
 pendingImagePath = null
 pendingAttachmentName = null
 pendingAttachmentText = null
+pendingMediaPath = null
+pendingMediaKind = null
+pendingMediaName = null
 }
 
 val filteredSessions = sessions.filter {
@@ -305,12 +397,13 @@ val modeName = SystemPrompt.MODES.firstOrNull { it.id == selectedMode}?.name
 val headerSubtitle = if (selectedRoundtable) {
 val names = prefs.tutors.filter { it.enabled}.joinToString("、") { it.name}
 if (names.isBlank()) "圆桌导师" else "圆桌 · $names"
- } else if (settings.isConfigured && settings.model.isNotBlank()) {
+ } else if (effectiveConfigured && effectiveConfig != null) {
+val configLabel = effectiveConfig.name.ifBlank { "模型配置" }
 if (isDeepSeek) {
-"$modeName · ${DeepSeek.displayName(settings.model)} · 思考${DeepSeek.thinkingLabel(prefs.deepSeekThinking)}" +
+"$modeName · $configLabel · ${DeepSeek.displayName(effectiveModel)} · 思考${DeepSeek.thinkingLabel(prefs.deepSeekThinking)}" +
 if (prefs.smartRouting) " · 智能路由" else ""
 } else {
-"$modeName · ${settings.model}"
+"$modeName · $configLabel · $effectiveModel"
 }
 } else {
 modeName
@@ -486,6 +579,14 @@ saveMarkdownLauncher.launch(name)
 },
 )
 DropdownMenuItem(
+text = { Text("立即总结此前对话")},
+enabled = currentSession!= null && !isStreaming && !summarizing,
+onClick = {
+headerMenuExpanded = false
+viewModel.summarizeNow()
+},
+)
+DropdownMenuItem(
 text = { Text("删除会话")},
 enabled = currentSession!= null,
 onClick = {
@@ -592,6 +693,46 @@ onClick = { viewModel.setWebSearchOn(!webSearchOn)},
 label = { Text("联网")},
 )
 }
+}
+LazyRow(
+modifier = centered.padding(horizontal = 12.dp),
+horizontalArrangement = Arrangement.spacedBy(8.dp),
+verticalAlignment = Alignment.CenterVertically,
+) {
+item {
+Text("模型配置", style = MaterialTheme.typography.labelLarge)
+}
+item {
+val activeName = prefs.activeProfile()?.name?.ifBlank { null }
+FilterChip(
+selected = boundConfigId == null,
+onClick = { viewModel.setSessionConfig(null) },
+label = {
+Text(
+if (activeName != null) {
+"跟随默认（$activeName）"
+} else {
+"跟随默认"
+},
+)
+},
+)
+}
+items(prefs.profiles, key = { it.id }) { profile ->
+FilterChip(
+selected = boundConfigId == profile.id,
+onClick = { viewModel.setSessionConfig(profile.id) },
+label = { Text(profile.name.ifBlank { "未命名配置" }) },
+)
+}
+}
+if (prefs.profiles.isEmpty()) {
+Text(
+"还没有模型配置，去「我的」里添加一个。",
+style = MaterialTheme.typography.bodySmall,
+color = MaterialTheme.colorScheme.onSurfaceVariant,
+modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
+)
 }
 if (isDeepSeek) {
 LazyRow(
@@ -738,12 +879,12 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text(message, style = MaterialTheme.typography.bodyMedium)
                         Row {
-                            if (settings.isConfigured && messages.isNotEmpty()) {
+                            if (effectiveConfigured && messages.isNotEmpty()) {
                                 TextButton(onClick = { viewModel.retryLast() }) {
                                     Text("重试")
                                 }
                             }
-                            if (!settings.isConfigured) {
+                            if (!effectiveConfigured) {
                                 TextButton(onClick = onOpenSettings) { Text("去设置") }
                             }
                             TextButton(onClick = { viewModel.dismissError() }) {
@@ -792,7 +933,7 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
                                 )
                             }
                         }
-                        if (!settings.isConfigured) {
+                        if (!effectiveConfigured) {
                             Button(
                                 onClick = onOpenSettings,
                                 modifier = Modifier.padding(top = 16.dp),
@@ -810,6 +951,20 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
                         contentPadding = PaddingValues(vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        currentSession?.summary
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { summary ->
+                                item(key = "summary") {
+                                    SummaryCard(
+                                        summary = summary,
+                                        summarizing = summarizing,
+                                        onSave = { viewModel.saveSummary(it) },
+                                        onRegenerate = {
+                                            viewModel.regenerateSummary()
+                                        },
+                                    )
+                                }
+                            }
                         items(messages, key = { it.id }) { message ->
                             MessageRow(
                                 viewModel = viewModel,
@@ -877,6 +1032,27 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
                 )
             }
 
+            // 排队 / 工具调用 / 总结状态
+            if (queueWaiting > 0 || streamingToolNames.isNotEmpty() ||
+                summarizing
+            ) {
+                FlowRow(
+                    modifier = centered.padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (queueWaiting > 0) {
+                        StatusChip("排队中 · 前面还有 $queueWaiting 个请求")
+                    }
+                    if (summarizing) {
+                        StatusChip("正在总结此前对话…")
+                    }
+                    streamingToolNames.forEach { label ->
+                        StatusChip("工具 · $label")
+                    }
+                }
+            }
+
             // 快捷动作与快捷指令
             LazyRow(
                 modifier = centered.padding(horizontal = 12.dp),
@@ -942,7 +1118,9 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
             }
 
             // 待发送附件预览
-            if (pendingImagePath != null || pendingAttachmentName != null) {
+            if (pendingImagePath != null || pendingAttachmentName != null ||
+                pendingMediaPath != null
+            ) {
                 Row(
                     modifier = centered.padding(horizontal = 12.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -971,6 +1149,26 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
                             Text("移除")
                         }
                     }
+                    pendingMediaName?.let { name ->
+                        Text(
+                            (if (pendingMediaKind == "audio") {
+                                "音频："
+                            } else {
+                                "视频："
+                            }) + name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        TextButton(
+                            onClick = {
+                                pendingMediaPath = null
+                                pendingMediaKind = null
+                                pendingMediaName = null
+                            },
+                        ) { Text("移除") }
+                    }
                     pendingAttachmentName?.let { name ->
                         Text(
                             "附件：$name",
@@ -996,47 +1194,67 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
                     .imePadding(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Row(
+                LazyRow(
                     modifier = centered.padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = { imageLauncher.launch("image/*") }) {
-                        Text("图片")
+                    item {
+                        TextButton(onClick = { imageLauncher.launch("image/*") }) {
+                            Text("图片")
+                        }
                     }
-                    TextButton(
-                        onClick = {
-                            fileLauncher.launch(
-                                arrayOf(
-                                    "text/plain",
-                                    "text/markdown",
-                                    "text/*",
-                                    "application/json",
-                                ),
-                            )
-                        },
-                    ) { Text("文件") }
-                    TextButton(
-                        onClick = {
-                            val intent = Intent(
-                                RecognizerIntent.ACTION_RECOGNIZE_SPEECH,
-                            ).apply {
-                                putExtra(
-                                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
+                    item {
+                        TextButton(
+                            onClick = {
+                                fileLauncher.launch(
+                                    arrayOf(
+                                        "text/plain",
+                                        "text/markdown",
+                                        "text/*",
+                                        "application/json",
+                                    ),
                                 )
-                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
-                                putExtra(RecognizerIntent.EXTRA_PROMPT, "请说话")
-                            }
-                            try {
-                                speechLauncher.launch(intent)
-                            } catch (e: ActivityNotFoundException) {
-                                // 设备没有语音识别服务时忽略
-                            }
-                        },
-                    ) { Text("语音") }
-                    Spacer(Modifier.weight(1f))
+                            },
+                        ) { Text("文件") }
+                    }
+                    item {
+                        TextButton(onClick = { audioLauncher.launch("audio/*") }) {
+                            Text("音频")
+                        }
+                    }
+                    item {
+                        TextButton(onClick = { videoLauncher.launch("video/*") }) {
+                            Text("视频")
+                        }
+                    }
+                    item {
+                        TextButton(
+                            onClick = {
+                                val intent = Intent(
+                                    RecognizerIntent.ACTION_RECOGNIZE_SPEECH,
+                                ).apply {
+                                    putExtra(
+                                        RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                        RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
+                                    )
+                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
+                                    putExtra(RecognizerIntent.EXTRA_PROMPT, "请说话")
+                                }
+                                try {
+                                    speechLauncher.launch(intent)
+                                } catch (e: ActivityNotFoundException) {
+                                    // 设备没有语音识别服务时忽略
+                                }
+                            },
+                        ) { Text("语音") }
+                    }
                     if (prefs.autoTts) {
-                        TextButton(onClick = { tts.stop() }) { Text("停止朗读") }
+                        item {
+                            TextButton(onClick = { tts.stop() }) {
+                                Text("停止朗读")
+                            }
+                        }
                     }
                 }
                 Row(
@@ -1073,12 +1291,83 @@ modifier = centered.padding(horizontal = 16.dp, vertical = 2.dp),
                             onClick = { doSend() },
                             enabled = input.isNotBlank() ||
                                 pendingAttachmentText != null ||
-                                pendingImagePath != null,
+                                pendingImagePath != null ||
+                                pendingMediaPath != null,
                         ) { Text("发送") }
                     }
                 }
             }
         }
+    }
+
+    // 附件能力/大小门控对话框
+    gateTarget?.let { gate ->
+        val capabilityLabel = when (gate.kind) {
+            "image" -> "识图"
+            "audio" -> "音频解析"
+            else -> "视频解析"
+        }
+        val kindLabel = when (gate.kind) {
+            "image" -> "图片"
+            "audio" -> "音频"
+            else -> "视频"
+        }
+        AlertDialog(
+            onDismissRequest = { gateTarget = null },
+            title = {
+                Text(
+                    if (gate.tooLarge) {
+                        "附件太大了"
+                    } else {
+                        "当前配置未启用$capabilityLabel"
+                    },
+                )
+            },
+            text = {
+                Text(
+                    if (gate.tooLarge) {
+                        "「${gate.name}」超过 10MB，无法发送给模型。" +
+                            "可以只把文件名作为备注发给模型，或取消后换个小一点的文件。"
+                    } else {
+                        "当前模型配置没有开启$capabilityLabel，模型看不到这个" +
+                            "${kindLabel}的内容。去「我的 → 模型配置」开启" +
+                            "$capabilityLabel 后再发送，或只把文件名作为备注发给模型。"
+                    },
+                )
+            },
+            confirmButton = {
+                Row {
+                    if (!gate.tooLarge) {
+                        TextButton(
+                            onClick = {
+                                acceptAttachment(gate.kind, gate.path, gate.name)
+                                gateTarget = null
+                                onOpenSettings()
+                            },
+                        ) { Text("去开启") }
+                    }
+                    TextButton(
+                        onClick = {
+                            val note = "【${kindLabel}附件：${gate.name}】"
+                            input = if (input.isBlank()) {
+                                note
+                            } else {
+                                input + "\n" + note
+                            }
+                            gateTarget = null
+                        },
+                    ) { Text("作为文件名备注发送") }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        runCatching { File(gate.path).delete() }
+                        gateTarget = null
+                    },
+                ) { Text("取消") }
+            },
+        )
     }
 
     // 资料选择对话框
@@ -1590,13 +1879,23 @@ private fun MessageRow(
                     )
                     Spacer(Modifier.height(6.dp))
                 }
-                if (message.content.isNotBlank()) {
+                if (isUser) {
+                    AttachmentIndicator(
+                        message.attachmentPath, message.attachmentKind,
+                    )
+                }
+                if (message.content.isNotBlank() ||
+                    (!isUser && !message.toolCallsJson.isNullOrBlank())
+                ) {
                     if (isUser) {
                         MarkdownText(text = message.content)
                     } else {
                         MessageContent(
                             raw = message.content,
                             messageId = message.id,
+                            toolCallsJson = message.toolCallsJson,
+                            attachmentPath = message.attachmentPath,
+                            attachmentKind = message.attachmentKind,
                             widgetsEnabled = widgetsEnabled,
                             quizAttempt = quizAttempt,
                             planChecked = planChecked,
@@ -1856,5 +2155,103 @@ private fun ReasoningCard(
                 modifier = Modifier.padding(top = 6.dp),
             )
         }
+    }
+}
+
+/** Small pill for queue / tool / summarizing status. */
+@Composable
+private fun StatusChip(text: String) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(
+                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f),
+            )
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+    }
+}
+
+/**
+ * Collapsible conversation-summary card shown above the messages.
+ * 查看/收起 toggles the text; 编辑 opens a dialog; 重新生成 re-summarizes
+ * from scratch.
+ */
+@Composable
+private fun SummaryCard(
+    summary: String,
+    summarizing: Boolean,
+    onSave: (String) -> Unit,
+    onRegenerate: () -> Unit,
+) {
+    var expanded by remember(summary) { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+    var editText by remember(summary) { mutableStateOf(summary) }
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant
+                .copy(alpha = 0.55f),
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "对话总结",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { expanded = !expanded }) {
+                    Text(if (expanded) "收起" else "查看")
+                }
+                TextButton(
+                    onClick = {
+                        editText = summary
+                        editing = true
+                    },
+                ) { Text("编辑") }
+                TextButton(
+                    onClick = onRegenerate,
+                    enabled = !summarizing,
+                ) { Text(if (summarizing) "总结中…" else "重新生成") }
+            }
+            if (expanded) {
+                MarkdownText(text = summary)
+            }
+        }
+    }
+    if (editing) {
+        AlertDialog(
+            onDismissRequest = { editing = false },
+            title = { Text("编辑对话总结") },
+            text = {
+                OutlinedTextField(
+                    value = editText,
+                    onValueChange = { editText = it },
+                    label = { Text("总结内容") },
+                    minLines = 5,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onSave(editText)
+                        editing = false
+                    },
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editing = false }) { Text("取消") }
+            },
+        )
     }
 }
