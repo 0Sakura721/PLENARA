@@ -3,14 +3,40 @@ package com.plenara.app.data
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** One OpenAI-compatible provider configuration. The key is stored encrypted. */
+/**
+ * One complete model configuration preset (Operit-style, v0.6.0): endpoint,
+ * model list, capability flags, context / summary / thinking rules,
+ * sampling parameters, custom headers and advanced queue / key-pool
+ * settings. Keys are stored Keystore-encrypted. See ModelConfig.kt.
+ */
 data class ProviderProfile(
     val id: String,
     val name: String,
     val baseUrl: String,
+    /** Model name, or several comma-separated models (see [modelList]). */
     val model: String,
     /** Keystore-encrypted API key; empty means none configured. */
     val encryptedKey: String = "",
+    /** Provider template id, see [ProviderTemplates]. */
+    val providerId: String = "deepseek",
+    /** With several models: "fallback" （故障切换） | "rotate" （轮询）. */
+    val multiModelMode: String = "fallback",
+    val visionEnabled: Boolean = true,
+    val audioEnabled: Boolean = false,
+    val videoEnabled: Boolean = false,
+    /** DeepSeek Responses-endpoint server-side web search. */
+    val deepSeekSearchEnabled: Boolean = false,
+    /** Native tool calling; off = built-in block parsing. */
+    val toolCallEnabled: Boolean = false,
+    /** Set when native tool calling failed and PLENARA fell back. */
+    val toolCallFallback: Boolean = false,
+    val context: ContextSettings = ContextSettings(),
+    val summary: SummarySettings = SummarySettings(),
+    val thinkingRules: List<ThinkingRule> = emptyList(),
+    val params: ModelParamSettings = ModelParamSettings(),
+    val customHeaders: List<HeaderEntry> = emptyList(),
+    val advanced: AdvancedSettings = AdvancedSettings(),
+    val keyPool: List<KeyEntry> = emptyList(),
 ) {
     val hasKey: Boolean get() = encryptedKey.isNotBlank()
 }
@@ -131,6 +157,9 @@ data class AppPreferences(
     val smartRouting: Boolean = false,
     /** Reasoning card default: "expanded" / "collapsed" / "hidden". */
     val reasoningDisplay: String = "collapsed",
+    // ---- v6 ----
+    /** Recently used API endpoints, most recent first, capped at 8. */
+    val endpointHistory: List<String> = emptyList(),
 ) {
     /** The active profile, falling back to the first one if the id is stale. */
     fun activeProfile(): ProviderProfile? =
@@ -177,17 +206,7 @@ fun AppPreferences.toJson(): String {
     root.put(
         "profiles",
         JSONArray().apply {
-            profiles.forEach { p ->
-                put(
-                    JSONObject().apply {
-                        put("id", p.id)
-                        put("name", p.name)
-                        put("baseUrl", p.baseUrl)
-                        put("model", p.model)
-                        put("encryptedKey", p.encryptedKey)
-                    },
-                )
-            }
+            profiles.forEach { p -> put(p.toStoredJson()) }
         },
     )
     root.put("activeProfileId", activeProfileId)
@@ -221,6 +240,7 @@ fun AppPreferences.toJson(): String {
     root.put("deepSeekThinking", deepSeekThinking)
     root.put("smartRouting", smartRouting)
     root.put("reasoningDisplay", reasoningDisplay)
+    root.put("endpointHistory", JSONArray(endpointHistory))
     return root.toString()
 }
 
@@ -253,24 +273,33 @@ fun appPreferencesFromJson(json: String): AppPreferences {
         }
     } ?: defaults.quickPrompts
 
+    // v0.5 -> v0.6 migration seeding: a profile without its own "params"
+    // inherits the old global temperature / topP / maxTokens; a profile
+    // without "providerId" gets it inferred from its endpoint host; a
+    // profile without "context" gets defaults (maxMessages 0 = follow the
+    // global contextLimit). Existing profiles convert losslessly.
+    val seedParams = ModelParamSettings(
+        temperature = float("temperature", defaults.temperature).toDouble(),
+        topP = float("topP", defaults.topP).toDouble(),
+        maxTokens = int("maxTokens", defaults.maxTokens).coerceAtLeast(0),
+    )
     val profiles = root.optJSONArray("profiles")?.let { array ->
         buildList {
             for (i in 0 until array.length()) {
                 val obj = array.optJSONObject(i) ?: continue
-                val id = obj.optString("id").trim()
-                if (id.isEmpty()) continue
-                add(
-                    ProviderProfile(
-                        id = id,
-                        name = obj.optString("name"),
-                        baseUrl = obj.optString("baseUrl"),
-                        model = obj.optString("model"),
-                        encryptedKey = obj.optString("encryptedKey"),
-                    ),
-                )
+                providerProfileFromStoredJson(obj, seedParams)?.let { add(it) }
             }
         }
     } ?: defaults.profiles
+
+    val endpointHistory = root.optJSONArray("endpointHistory")?.let { array ->
+        buildList {
+            for (i in 0 until array.length()) {
+                val item = array.optString(i).trim()
+                if (item.isNotEmpty() && item !in this) add(item)
+            }
+        }.take(8)
+    } ?: defaults.endpointHistory
 
     val tutors = root.optJSONArray("tutors")?.let { array ->
         buildList {
@@ -349,5 +378,6 @@ fun appPreferencesFromJson(json: String): AppPreferences {
         reasoningDisplay = str("reasoningDisplay", defaults.reasoningDisplay)
             .takeIf { it in setOf("expanded", "collapsed", "hidden") }
             ?: defaults.reasoningDisplay,
+        endpointHistory = endpointHistory,
     )
 }

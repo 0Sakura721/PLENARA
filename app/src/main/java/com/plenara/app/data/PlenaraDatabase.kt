@@ -21,7 +21,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         GoalTaskEntity::class,
         GrowthEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class PlenaraDatabase : RoomDatabase() {
@@ -131,6 +131,25 @@ abstract class PlenaraDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v4 -> v5: conversation summary + bound model config on
+         * sessions; tool-call record + audio/video attachment on
+         * messages. All v4 data is preserved.
+         */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE sessions ADD COLUMN summary TEXT")
+                db.execSQL(
+                    "ALTER TABLE sessions ADD COLUMN summaryUpToMessageId " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL("ALTER TABLE sessions ADD COLUMN configId TEXT")
+                db.execSQL("ALTER TABLE messages ADD COLUMN toolCallsJson TEXT")
+                db.execSQL("ALTER TABLE messages ADD COLUMN attachmentPath TEXT")
+                db.execSQL("ALTER TABLE messages ADD COLUMN attachmentKind TEXT")
+            }
+        }
+
         @Volatile
         private var instance: PlenaraDatabase? = null
 
@@ -140,9 +159,9 @@ abstract class PlenaraDatabase : RoomDatabase() {
                     context.applicationContext,
                     PlenaraDatabase::class.java,
                     "plenara.db",
-                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     // Last resort only (e.g. downgrade / unknown version):
-                    // the 2->3 and 3->4 paths above preserve all data.
+                    // the 2->3, 3->4 and 4->5 paths above preserve all data.
                     .fallbackToDestructiveMigration()
                     .build().also { instance = it }
             }

@@ -23,6 +23,12 @@ data class SessionEntity(
     @ColumnInfo(defaultValue = "'[]'") val sourceIdsJson: String = "[]",
     /** v3: web search grounding enabled for this session. */
     @ColumnInfo(defaultValue = "0") val webSearch: Boolean = false,
+    /** DB v5: rolling summary of older messages, null if none yet. */
+    val summary: String? = null,
+    /** DB v5: id of the last message folded into [summary] (0 = none). */
+    @ColumnInfo(defaultValue = "0") val summaryUpToMessageId: Long = 0,
+    /** DB v5: bound model-config (profile) id; null = follow the default. */
+    val configId: String? = null,
 )
 
 @Entity(
@@ -62,6 +68,12 @@ data class MessageEntity(
     @ColumnInfo(defaultValue = "0") val reasoningTokens: Int = 0,
     @ColumnInfo(defaultValue = "0") val cacheHitTokens: Int = 0,
     @ColumnInfo(defaultValue = "0") val cacheMissTokens: Int = 0,
+    /** DB v5: JSON array of {"name","label"} tool calls made for this reply. */
+    val toolCallsJson: String? = null,
+    /** DB v5: local file path of an attached audio/video file, if any. */
+    val attachmentPath: String? = null,
+    /** DB v5: "audio" / "video" for [attachmentPath]. */
+    val attachmentKind: String? = null,
 )
 
 /** One tracked concept in the local learner model. */

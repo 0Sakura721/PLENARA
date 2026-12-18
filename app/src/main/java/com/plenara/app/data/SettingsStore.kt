@@ -52,7 +52,7 @@ class SettingsStore(private val context: Context) {
             ?: return ProviderSettings(apiKey = "")
         return ProviderSettings(
             baseUrl = profile.baseUrl,
-            model = profile.model,
+            model = profile.modelList().firstOrNull() ?: profile.model,
             apiKey = profile.encryptedKey
                 .takeIf { it.isNotBlank() }
                 ?.let { KeystoreCrypto.decrypt(it) }
@@ -65,7 +65,28 @@ class SettingsStore(private val context: Context) {
      * for the same profile id. The first profile (or any save while no
      * profile is active) becomes the active one. Returns the saved profile.
      */
-    suspend fun saveProfile(profile: ProviderProfile, apiKey: String): ProviderProfile {
+    suspend fun saveProfile(profile: ProviderProfile, apiKey: String): ProviderProfile =
+        saveInternal(profile, apiKey, poolPlainKeys = null)
+
+    /**
+     * Like [saveProfile] for a full model configuration. A blank [apiKey]
+     * keeps the stored main key. [poolPlainKeys] runs parallel to
+     * profile.keyPool: a non-null, non-blank entry is encrypted and stored;
+     * a null or blank entry keeps that entry's encryptedKey as passed. The
+     * normalised endpoint is recorded in endpointHistory (distinct, most
+     * recent first, capped at 8). Returns the saved profile.
+     */
+    suspend fun saveConfig(
+        profile: ProviderProfile,
+        apiKey: String,
+        poolPlainKeys: List<String?>,
+    ): ProviderProfile = saveInternal(profile, apiKey, poolPlainKeys)
+
+    private suspend fun saveInternal(
+        profile: ProviderProfile,
+        apiKey: String,
+        poolPlainKeys: List<String?>?,
+    ): ProviderProfile {
         var saved = profile
         mutate { current ->
             val existing = current.profiles.firstOrNull { it.id == profile.id }
@@ -74,11 +95,24 @@ class SettingsStore(private val context: Context) {
                 existing != null -> existing.encryptedKey
                 else -> profile.encryptedKey
             }
+            val keyPool = if (poolPlainKeys == null) {
+                profile.keyPool
+            } else {
+                profile.keyPool.mapIndexed { index, entry ->
+                    val plain = poolPlainKeys.getOrNull(index)
+                    if (!plain.isNullOrBlank()) {
+                        entry.copy(encryptedKey = KeystoreCrypto.encrypt(plain.trim()))
+                    } else {
+                        entry
+                    }
+                }
+            }
             saved = profile.copy(
                 name = profile.name.trim(),
-                baseUrl = profile.baseUrl.trim(),
+                baseUrl = normalizeBaseUrl(profile.baseUrl),
                 model = profile.model.trim(),
                 encryptedKey = encryptedKey,
+                keyPool = keyPool,
             )
             val profiles = if (existing != null) {
                 current.profiles.map { if (it.id == profile.id) saved else it }
@@ -90,9 +124,40 @@ class SettingsStore(private val context: Context) {
             } else {
                 current.activeProfileId
             }
-            current.copy(profiles = profiles, activeProfileId = activeId)
+            val endpointHistory = if (poolPlainKeys != null &&
+                saved.baseUrl.isNotBlank()
+            ) {
+                (listOf(saved.baseUrl) +
+                    current.endpointHistory.filterNot { it == saved.baseUrl })
+                    .take(8)
+            } else {
+                current.endpointHistory
+            }
+            current.copy(
+                profiles = profiles,
+                activeProfileId = activeId,
+                endpointHistory = endpointHistory,
+            )
         }
         return saved
+    }
+
+    /** Applies [transform] to the stored profile with [id], if it exists. */
+    suspend fun updateProfile(
+        id: String,
+        transform: (ProviderProfile) -> ProviderProfile,
+    ) {
+        mutate { current ->
+            if (current.profiles.none { it.id == id }) {
+                current
+            } else {
+                current.copy(
+                    profiles = current.profiles.map { profile ->
+                        if (profile.id == id) transform(profile) else profile
+                    },
+                )
+            }
+        }
     }
 
     suspend fun deleteProfile(id: String) {
@@ -141,12 +206,14 @@ class SettingsStore(private val context: Context) {
         if (legacyBaseUrl == null && legacyModel == null && legacyKey == null) {
             return AppPreferences()
         }
+        val legacyUrl = legacyBaseUrl ?: ProviderSettings.DEFAULT_BASE_URL
         val profile = ProviderProfile(
             id = "default",
             name = "默认服务商",
-            baseUrl = legacyBaseUrl ?: ProviderSettings.DEFAULT_BASE_URL,
+            baseUrl = legacyUrl,
             model = legacyModel ?: ProviderSettings.DEFAULT_MODEL,
             encryptedKey = legacyKey ?: "",
+            providerId = ProviderTemplates.inferId(legacyUrl),
         )
         return AppPreferences(profiles = listOf(profile), activeProfileId = profile.id)
     }

@@ -147,6 +147,20 @@ interface PlenaraDao {
     @Query("UPDATE sessions SET webSearch = :webSearch WHERE id = :id")
     suspend fun setSessionWebSearch(id: Long, webSearch: Boolean)
 
+    // ---- DB v5: summary + bound model config ----
+
+    @Query("SELECT * FROM sessions WHERE id = :id")
+    suspend fun sessionById(id: Long): SessionEntity?
+
+    @Query(
+        "UPDATE sessions SET summary = :summary, " +
+            "summaryUpToMessageId = :upToId WHERE id = :id",
+    )
+    suspend fun updateSessionSummary(id: Long, summary: String?, upToId: Long)
+
+    @Query("UPDATE sessions SET configId = :configId WHERE id = :id")
+    suspend fun setSessionConfig(id: Long, configId: String?)
+
     // ---- v3: sources （资料库） ----
 
     @Query("SELECT * FROM sources ORDER BY updatedAt DESC")
