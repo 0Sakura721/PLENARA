@@ -10,6 +10,10 @@ that restriction ("可以参考任何东西，但必须是原创，可大改"): 
 any product may inspire PLENARA, but code, UI, and prompts must remain
 original — nothing copied from OpenMAIC or anywhere else.
 
+## v0.11.0（2026-12-18）：闭环
+
+三包全都要 + 图标 + 键盘根治 + 全面修 bug。学习闭环（诊断/证据校准/变式四状态/周报，Room v6→v7 加法迁移）；打磨补漏（权限申请、请求头加密、搜索定位高亮、分享预填、小部件聚焦）；MCP Streamable HTTP 客户端 + 应用内更新检查；单字色块全换线条图标；键盘闪烁根治（见性能红线第 8 条）；系统性审计修复（工具 allowlist、生成防重入、导入校验/导出补齐、路径白名单、XP 锁、提醒回写、小部件直查、溢出/下标/备份等）。
+
 ## v0.10.2（2026-12-18）：亮色状态栏修复 + 视觉增彩
 
 - 状态栏根因：裸 enableEdgeToEdge() 按系统 uiMode 定图标色，应用内亮色主题在深色系统上仍白图标。改为 PlenaraTheme SideEffect 用 WindowInsetsControllerCompat 按应用内 dark 实时设置 isAppearanceLightStatusBars/NavigationBars + 透明栏 + decorView 背景同步；values/values-night 启动背景与 windowLight 标志按系统主题匹配（应用内主题与系统不一致时首帧可能闪一下，进入 Compose 后立即纠正）。
@@ -222,3 +226,11 @@ remember 缓存。无 DB/Preferences 变更。
    不可见页的无限动画必须停（LocalPageVisible 门控）。
 7. 新页面/新组件合并前自查：跑 scripts/perf-check.sh，逐项核对
    上面 1–6；发现反模式先修再合。
+8. 键盘稳定性（v0.11.0，录屏 bug 根治）：输入框所在 Lazy item
+   稳定 key、输入状态 hoist 到 item 外或 rememberSaveable、条件
+   分支不增删含焦点 item；ime insets 只消费一处（禁止多层
+   imePadding 叠加、禁止 Scaffold 与 adjustResize 双重计算）；
+   底栏隐藏用位移/透明常驻组合，不增删组合、不改变内容高度，
+   经典底栏冻结 windowInsets 高度；文本字段本地状态为源，
+   写 prefs/DataStore 防抖，回流不覆盖编辑中状态；隐藏保活页
+   不得抢焦点/弹键盘。
