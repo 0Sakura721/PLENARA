@@ -20,8 +20,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         GoalEntity::class,
         GoalTaskEntity::class,
         GrowthEntity::class,
+        SourceEmbeddingEntity::class,
+        LongMemoryEntity::class,
+        ConceptEvidenceEntity::class,
+        ReminderEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class PlenaraDatabase : RoomDatabase() {
@@ -150,6 +154,50 @@ abstract class PlenaraDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v5 -> v6: source_embeddings (hybrid retrieval vectors),
+         * long_memory, concept_evidence and reminders tables.
+         * Purely additive; all v5 data is preserved.
+         */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS source_embeddings (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "sourceId INTEGER NOT NULL, chunkIndex INTEGER NOT NULL, " +
+                        "chunkText TEXT NOT NULL, vectorJson TEXT NOT NULL, " +
+                        "model TEXT NOT NULL, createdAt INTEGER NOT NULL)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_source_embeddings_sourceId " +
+                        "ON source_embeddings (sourceId)",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS long_memory (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "text TEXT NOT NULL, kind TEXT NOT NULL, " +
+                        "createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL)",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS concept_evidence (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "concept TEXT NOT NULL, evidence TEXT NOT NULL, " +
+                        "confidence REAL NOT NULL, masteryAfter REAL NOT NULL, " +
+                        "createdAt INTEGER NOT NULL)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_concept_evidence_concept " +
+                        "ON concept_evidence (concept)",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS reminders (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "title TEXT NOT NULL, triggerAt INTEGER NOT NULL, " +
+                        "done INTEGER NOT NULL, createdAt INTEGER NOT NULL)",
+                )
+            }
+        }
+
         @Volatile
         private var instance: PlenaraDatabase? = null
 
@@ -159,9 +207,9 @@ abstract class PlenaraDatabase : RoomDatabase() {
                     context.applicationContext,
                     PlenaraDatabase::class.java,
                     "plenara.db",
-                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     // Last resort only (e.g. downgrade / unknown version):
-                    // the 2->3, 3->4 and 4->5 paths above preserve all data.
+                    // the 2->3, 3->4, 4->5 and 5->6 paths above preserve all data.
                     .fallbackToDestructiveMigration()
                     .build().also { instance = it }
             }

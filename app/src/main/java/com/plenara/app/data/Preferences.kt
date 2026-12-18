@@ -174,6 +174,20 @@ data class AppPreferences(
     val agentJsEnabled: Boolean = true,
     /** Answer verification: "off" / "hard" （难题自动） / "always". */
     val answerReviewMode: String = "off",
+    // ---- v1.0: full-power ----
+    val embeddingModel: String = "",
+    val imageGenEnabled: Boolean = false,
+    val imageModel: String = "",
+    val customToolsJson: String = "[]",
+    val customToolsEnabled: Boolean = false,
+    val allowIntranetTools: Boolean = false,
+    val dailyReminderEnabled: Boolean = false,
+    val dailyReminderHour: Int = 20,
+    val dailyReminderMinute: Int = 0,
+    val autoLongMemory: Boolean = true,
+    val ocrOnImport: Boolean = false,
+    val delegateEnabled: Boolean = true,
+    val askUserEnabled: Boolean = true,
 ) {
     /** The active profile, falling back to the first one if the id is stale. */
     fun activeProfile(): ProviderProfile? =
@@ -267,6 +281,19 @@ fun AppPreferences.toJson(): String {
         "answerReviewMode",
         answerReviewMode.takeIf { it in setOf("off", "hard", "always") } ?: "off",
     )
+    root.put("embeddingModel", embeddingModel)
+    root.put("imageGenEnabled", imageGenEnabled)
+    root.put("imageModel", imageModel)
+    root.put("customToolsJson", customToolsJson)
+    root.put("customToolsEnabled", customToolsEnabled)
+    root.put("allowIntranetTools", allowIntranetTools)
+    root.put("dailyReminderEnabled", dailyReminderEnabled)
+    root.put("dailyReminderHour", dailyReminderHour.coerceIn(0, 23))
+    root.put("dailyReminderMinute", dailyReminderMinute.coerceIn(0, 59))
+    root.put("autoLongMemory", autoLongMemory)
+    root.put("ocrOnImport", ocrOnImport)
+    root.put("delegateEnabled", delegateEnabled)
+    root.put("askUserEnabled", askUserEnabled)
     return root.toString()
 }
 
@@ -420,5 +447,18 @@ fun appPreferencesFromJson(json: String): AppPreferences {
         answerReviewMode = str("answerReviewMode", defaults.answerReviewMode)
             .takeIf { it in setOf("off", "hard", "always") }
             ?: defaults.answerReviewMode,
+        embeddingModel = str("embeddingModel", defaults.embeddingModel),
+        imageGenEnabled = bool("imageGenEnabled", defaults.imageGenEnabled),
+        imageModel = str("imageModel", defaults.imageModel),
+        customToolsJson = str("customToolsJson", defaults.customToolsJson),
+        customToolsEnabled = bool("customToolsEnabled", defaults.customToolsEnabled),
+        allowIntranetTools = bool("allowIntranetTools", defaults.allowIntranetTools),
+        dailyReminderEnabled = bool("dailyReminderEnabled", defaults.dailyReminderEnabled),
+        dailyReminderHour = int("dailyReminderHour", defaults.dailyReminderHour).coerceIn(0, 23),
+        dailyReminderMinute = int("dailyReminderMinute", defaults.dailyReminderMinute).coerceIn(0, 59),
+        autoLongMemory = bool("autoLongMemory", defaults.autoLongMemory),
+        ocrOnImport = bool("ocrOnImport", defaults.ocrOnImport),
+        delegateEnabled = bool("delegateEnabled", defaults.delegateEnabled),
+        askUserEnabled = bool("askUserEnabled", defaults.askUserEnabled),
     )
 }

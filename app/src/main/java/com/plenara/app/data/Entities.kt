@@ -202,3 +202,64 @@ data class GrowthEntity(
     val totalReviews: Int = 0,
     val totalTasksDone: Int = 0,
 )
+
+/**
+ * DB v6: one embedded chunk of a source document, for hybrid
+ * (vector + keyword) retrieval. [vectorJson] is a JSON float array.
+ */
+@Entity(
+    tableName = "source_embeddings",
+    indices = [Index("sourceId")],
+)
+data class SourceEmbeddingEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sourceId: Long,
+    val chunkIndex: Int,
+    val chunkText: String,
+    /** JSON array of floats, e.g. "[0.12,-0.03,...]". */
+    val vectorJson: String,
+    /** Embedding model id that produced [vectorJson]. */
+    val model: String,
+    val createdAt: Long,
+)
+
+/** DB v6: one long-term memory note about the learner. */
+@Entity(tableName = "long_memory")
+data class LongMemoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val text: String,
+    /** Memory kind, e.g. "preference" / "goal" / "fact" (free-form). */
+    val kind: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+/**
+ * DB v6: one piece of evidence behind a concept's mastery estimate
+ * (what the learner did, how confident it is, mastery after applying it).
+ */
+@Entity(
+    tableName = "concept_evidence",
+    indices = [Index("concept")],
+)
+data class ConceptEvidenceEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val concept: String,
+    val evidence: String,
+    /** Confidence of this evidence, 0.0..1.0. */
+    val confidence: Double,
+    /** Concept mastery (0.0..1.0) after this evidence was applied. */
+    val masteryAfter: Double,
+    val createdAt: Long,
+)
+
+/** DB v6: one user/model-created reminder. */
+@Entity(tableName = "reminders")
+data class ReminderEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    /** Trigger time, epoch millis. */
+    val triggerAt: Long,
+    val done: Boolean = false,
+    val createdAt: Long,
+)

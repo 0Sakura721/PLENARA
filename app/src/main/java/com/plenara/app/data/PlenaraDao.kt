@@ -256,6 +256,75 @@ interface PlenaraDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertGrowth(growth: GrowthEntity)
 
+    // ---- DB v6: long-term memory ----
+
+    @Query("SELECT * FROM long_memory ORDER BY updatedAt DESC, id DESC")
+    fun observeLongMemory(): Flow<List<LongMemoryEntity>>
+
+    @Insert
+    suspend fun insertLongMemory(e: LongMemoryEntity): Long
+
+    @Query("DELETE FROM long_memory WHERE id = :id")
+    suspend fun deleteLongMemory(id: Long)
+
+    @Query("UPDATE long_memory SET text = :text, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateLongMemoryText(id: Long, text: String, updatedAt: Long)
+
+    // ---- DB v6: concept evidence ----
+
+    @Insert
+    suspend fun insertEvidence(e: ConceptEvidenceEntity): Long
+
+    @Query("SELECT * FROM concept_evidence WHERE concept = :concept ORDER BY createdAt DESC, id DESC")
+    fun observeEvidence(concept: String): Flow<List<ConceptEvidenceEntity>>
+
+    /** Chronological evidence trail for one concept (oldest first). */
+    @Query("SELECT * FROM concept_evidence WHERE concept = :concept ORDER BY createdAt ASC, id ASC")
+    suspend fun evidenceFor(concept: String): List<ConceptEvidenceEntity>
+
+    // ---- DB v6: reminders ----
+
+    @Insert
+    suspend fun insertReminder(e: ReminderEntity): Long
+
+    @Query("SELECT * FROM reminders ORDER BY done ASC, triggerAt ASC, id ASC")
+    fun observeReminders(): Flow<List<ReminderEntity>>
+
+    @Query(
+        "SELECT * FROM reminders WHERE done = 0 AND triggerAt <= :now " +
+            "ORDER BY triggerAt ASC, id ASC",
+    )
+    suspend fun pendingReminders(now: Long): List<ReminderEntity>
+
+    @Query(
+        "SELECT * FROM reminders WHERE done = 0 AND triggerAt > :now " +
+            "ORDER BY triggerAt ASC",
+    )
+    suspend fun futureReminders(now: Long): List<ReminderEntity>
+
+    @Query("UPDATE reminders SET done = 1 WHERE id = :id")
+    suspend fun markReminderDone(id: Long)
+
+    @Query("DELETE FROM reminders WHERE id = :id")
+    suspend fun deleteReminder(id: Long)
+
+    // ---- DB v6: source embeddings ----
+
+    @Insert
+    suspend fun insertEmbeddings(list: List<SourceEmbeddingEntity>): List<Long>
+
+    @Query("DELETE FROM source_embeddings WHERE sourceId = :sourceId")
+    suspend fun deleteEmbeddingsForSource(sourceId: Long)
+
+    @Query(
+        "SELECT * FROM source_embeddings WHERE sourceId IN (:ids) " +
+            "ORDER BY sourceId ASC, chunkIndex ASC",
+    )
+    suspend fun embeddingsForSources(ids: List<Long>): List<SourceEmbeddingEntity>
+
+    @Query("SELECT COUNT(*) FROM source_embeddings")
+    suspend fun countEmbeddings(): Int
+
     // ---- Clear all ----
 
     @Query("DELETE FROM sessions")
@@ -290,6 +359,18 @@ interface PlenaraDao {
 
     @Query("DELETE FROM growth")
     suspend fun deleteAllGrowth()
+
+    @Query("DELETE FROM source_embeddings")
+    suspend fun deleteAllEmbeddings()
+
+    @Query("DELETE FROM long_memory")
+    suspend fun deleteAllLongMemory()
+
+    @Query("DELETE FROM concept_evidence")
+    suspend fun deleteAllEvidence()
+
+    @Query("DELETE FROM reminders")
+    suspend fun deleteAllReminders()
 }
 
 /** v5: one assistant reply's token usage (Room POJO for aggregate stats). */
