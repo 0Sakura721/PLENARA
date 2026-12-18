@@ -225,16 +225,18 @@ fun HomeScreen(
                                 modifier = Modifier.size(76.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
+                                val ringTrack = MaterialTheme.colorScheme.outlineVariant
+                                val ringFill = MaterialTheme.colorScheme.onSurface
                                 Canvas(modifier = Modifier.size(76.dp)) {
                                     drawArc(
-                                        color = MaterialTheme.colorScheme.outlineVariant,
+                                        color = ringTrack,
                                         startAngle = -90f,
                                         sweepAngle = 360f,
                                         useCenter = false,
                                         style = Stroke(width = 7.dp.toPx()),
                                     )
                                     drawArc(
-                                        color = MaterialTheme.colorScheme.onSurface,
+                                        color = ringFill,
                                         startAngle = -90f,
                                         sweepAngle = 360f * levelProgress,
                                         useCenter = false,
