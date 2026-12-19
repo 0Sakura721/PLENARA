@@ -9,6 +9,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * McpServers 纯 JVM 部分：请求头行解析/工具命名/URL 形状校验/截断。
@@ -16,6 +19,8 @@ import org.junit.Test
  * parse/toJson/toToolSchema 的有效 JSON 路径走 org.json stub，均跳过；
  * 只断言畸形输入容错（真机亦然）。
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class McpClientTest {
 
     private fun config(

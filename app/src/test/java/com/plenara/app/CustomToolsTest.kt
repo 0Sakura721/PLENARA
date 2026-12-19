@@ -6,6 +6,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * CustomTools 纯 JVM 部分：工具命名/id/畸形输入容错。
@@ -13,6 +16,8 @@ import org.junit.Test
  * parse/toJson/toToolSchema/sampleArgs 的有效 JSON 路径走 org.json stub，
  * 故只断言畸形/空输入的容错结果（真机亦然）。
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class CustomToolsTest {
 
     private fun def(name: String, id: String = "ct_1", url: String = "") =

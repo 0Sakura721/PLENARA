@@ -15,6 +15,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * WeeklyReports 聚合/周界/报告文本（纯 JVM）。
@@ -22,6 +25,8 @@ import org.junit.Test
  * 日期用本地 Calendar 构造，与实现同为本地时区口径，时区无关。
  * 2026-12-14 周一、12-16 周三、12-20 周日。
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class WeeklyReportTest {
 
     private fun local(day: Int, hour: Int = 12, minute: Int = 0): Long =
