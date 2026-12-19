@@ -16,7 +16,7 @@ class CoursePlayerTest {
         note: String = "",
     ) = SlideData(
         title = "标题",
-        body = "第一段。\n\n第二段 $x^2$。",
+        body = "第一段。\n\n第二段 \$x^2\$。",
         note = note,
         script = script,
     )
@@ -24,7 +24,7 @@ class CoursePlayerTest {
     @Test
     fun elementsTitleThenParagraphs() {
         assertEquals(
-            listOf("标题", "第一段。", "第二段 $x^2$。"),
+            listOf("标题", "第一段。", "第二段 \$x^2\$。"),
             CoursePlayer.elementsOf(slide()),
         )
         assertEquals(
