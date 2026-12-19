@@ -5,6 +5,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Ignore
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * BlockParser parses JSON via org.json. On the JVM unit-test classpath
@@ -14,6 +17,8 @@ import org.junit.Test
  * everywhere, while the valid-JSON tests are @Ignore'd until a real
  * org.json is added as a test dependency (then just remove @Ignore).
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class BlockParserTest {
 
     // ---- malformed input tolerance (runs on JVM stub and device alike) ----

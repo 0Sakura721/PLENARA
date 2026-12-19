@@ -156,17 +156,14 @@ class SourceRetrievalTest {
     }
 
     @Test
-    fun retrieveFallsBackToOpeningChunkWhenNothingMatches() {
+    fun retrieveReturnsEmptyWhenNothingMatches() {
         val sources = listOf(
             source(1, "甲", "第一段内容\n\n第二段内容"),
             source(2, "乙", ""),
         )
         val results = SourceRetrieval.retrieve(sources, "zzzz")
-        // empty-content source contributes nothing
-        assertEquals(1, results.size)
-        assertEquals("甲", results[0].sourceTitle)
-        assertEquals("第一段内容\n\n第二段内容", results[0].text)
-        assertEquals(0.0, results[0].score, 1e-9)
+        // v0.11.5: no match injects nothing (no opening-chunk noise)
+        assertEquals(0, results.size)
     }
 
     // ---- contextSection ----
