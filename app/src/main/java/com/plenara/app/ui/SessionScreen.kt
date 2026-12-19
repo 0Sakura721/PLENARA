@@ -73,6 +73,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -306,6 +307,10 @@ var showHistory by remember { mutableStateOf(false)}
     androidx.activity.compose.BackHandler(showHistory) { showHistory = false }
 var showControlSheet by remember { mutableStateOf(false)}
 var showAttachSheet by remember { mutableStateOf(false)}
+var showWholeLessonForm by remember { mutableStateOf(false)}
+var wholeLessonTopic by remember { mutableStateOf("")}
+var wholeLessonMinutes by remember { mutableIntStateOf(30)}
+var wholeLessonDepth by remember { mutableIntStateOf(1)}
     var showVoiceChat by remember { mutableStateOf(false) }
 var showSetupWizard by remember { mutableStateOf(false)}
 EnsureDefaultConfig(viewModel)
@@ -548,7 +553,9 @@ ActivityResultContracts.CreateDocument("text/markdown"),
 ) { uri: Uri? ->
 if (uri!= null) {
 ioScope.launch(Dispatchers.IO) {
-val markdown = viewModel.currentSessionMarkdown()?: ""
+val markdown = renderPlenaraBlocksForExport(
+viewModel.currentSessionMarkdown()?: "",
+)
 try {
 context.contentResolver.openOutputStream(uri)?.use { output ->
 output.write(markdown.toByteArray(Charsets.UTF_8))
@@ -799,19 +806,23 @@ text = { Text("导出 Markdown（分享）")},
 enabled = currentSession!= null,
 onClick = {
 headerMenuExpanded = false
-val markdown = viewModel.currentSessionMarkdown()
+val shareTitle = currentSession?.title?: "PLENARA 学习记录"
+// 块渲染（JSON 解析）放后台线程，点击不卡；分享面板回主线程打开。
+ioScope.launch {
+val markdown = withContext(Dispatchers.Default) {
+viewModel.currentSessionMarkdown()
+?.let { renderPlenaraBlocksForExport(it) }
+}
 if (markdown!= null) {
 val shareIntent = Intent(Intent.ACTION_SEND).apply {
 type = "text/plain"
-putExtra(
-Intent.EXTRA_SUBJECT,
-currentSession?.title?: "PLENARA 学习记录",
-)
+putExtra(Intent.EXTRA_SUBJECT, shareTitle)
 putExtra(Intent.EXTRA_TEXT, markdown)
 }
 context.startActivity(
 Intent.createChooser(shareIntent, "分享会话"),
 )
+}
 }
 },
 )
@@ -2167,6 +2178,20 @@ border = assistBorder,
                 }
                 SheetSectionTitle("生成")
                 AttachSheetRow(
+                    PIconKind.Target,
+                    "生成整课",
+                    "一轮产出讲义、测验、闪卡和音频讲解",
+                    enabled = !isStreaming,
+                ) {
+                    showAttachSheet = false
+                    wholeLessonTopic = input.trim()
+                    wholeLessonDepth = selectedDepth.coerceIn(
+                        0,
+                        depthLabels.lastIndex,
+                    )
+                    showWholeLessonForm = true
+                }
+                AttachSheetRow(
                     PIconKind.Book,
                     "生成讲义",
                     "把正在聊的主题整理成讲义",
@@ -2203,6 +2228,119 @@ border = assistBorder,
                     AttachSheetRow(PIconKind.Check, "停止朗读", "停止当前自动朗读") {
                         showAttachSheet = false
                         tts.stop()
+                    }
+                }
+            }
+        }
+    }
+
+    // 生成整课表单：主题预填当前输入，选时长与深度后发编排提示词，
+    // 模型在一轮内依次产出 deck、quiz、cards、audio（见
+    // wholeLessonPrompt）。不自动聚焦输入框，避免键盘反复弹起。
+    if (showWholeLessonForm) {
+        ModalBottomSheet(
+            onDismissRequest = { showWholeLessonForm = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column {
+                    Text(
+                        "生成整课",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "一轮依次生成讲义、测验、闪卡和音频讲解，内容互相呼应。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                OutlinedTextField(
+                    value = wholeLessonTopic,
+                    onValueChange = { wholeLessonTopic = it },
+                    label = { Text("主题") },
+                    placeholder = { Text("例如：傅里叶变换的直观理解") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 1,
+                    maxLines = 3,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "预计学习时长",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(15, 30, 45, 60).forEach { minutes ->
+                            FilterChip(
+                                selected = wholeLessonMinutes == minutes,
+                                onClick = { wholeLessonMinutes = minutes },
+                                label = { Text("$minutes 分钟") },
+                            )
+                        }
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "深度",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        depthLabels.forEachIndexed { depth, label ->
+                            FilterChip(
+                                selected = wholeLessonDepth == depth,
+                                onClick = { wholeLessonDepth = depth },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { showWholeLessonForm = false },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("取消")
+                    }
+                    Button(
+                        onClick = {
+                            val topic = wholeLessonTopic.trim()
+                            if (topic.isNotEmpty() && !isStreaming) {
+                                showWholeLessonForm = false
+                                if (topic == input.trim()) updateInput("")
+                                viewModel.send(
+                                    wholeLessonPrompt(
+                                        topic = topic,
+                                        minutes = wholeLessonMinutes,
+                                        depthLabel = depthLabels.getOrElse(
+                                            wholeLessonDepth,
+                                        ) { "基础" },
+                                    ),
+                                )
+                            }
+                        },
+                        enabled = wholeLessonTopic.isNotBlank() && !isStreaming,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("开始生成")
                     }
                 }
             }
@@ -3378,6 +3516,84 @@ private fun SpeakerLabel(name: String, colorArgb: Long) {
         fontWeight = FontWeight.SemiBold,
         color = color,
     )
+}
+
+/**
+ * 编排提示词（原创）：要求模型在一轮回复里依次产出讲义、测验、闪卡、
+ * 音频讲解四部分，复用现有 plenara-* 块协议；当前配置有生成工具时
+ * 改为按同样顺序调用对应工具（与系统提示的工具模式约定一致）。
+ * 篇幅随所选时长缩放，深度决定讲法。
+ */
+private fun wholeLessonPrompt(
+    topic: String,
+    minutes: Int,
+    depthLabel: String,
+): String {
+    val slides = when (minutes) {
+        in 0..15 -> "5-6"
+        in 16..30 -> "7-9"
+        in 31..45 -> "9-11"
+        else -> "11-14"
+    }
+    val quizCount = when (minutes) {
+        in 0..15 -> 3
+        in 16..30 -> 4
+        in 31..45 -> 5
+        else -> 6
+    }
+    val cardCount = when (minutes) {
+        in 0..15 -> 6
+        in 16..30 -> 8
+        in 31..45 -> 10
+        else -> 12
+    }
+    val depthGuide = when (depthLabel) {
+        "入门" -> "多用生活类比，术语第一次出现就用大白话解释，不跳步"
+        "基础" -> "概念讲清来龙去脉，配一两个典型例子"
+        "进阶" -> "讲清原理与边界条件，例子带一点变化和陷阱"
+        "深入" -> "推导关键结论，讨论适用范围与常见误解"
+        else -> "按专业标准展开，指出前沿争议与取舍"
+    }
+    return buildString {
+        appendLine("请为我生成一整节课，不要只给提纲，也不要等我追问。")
+        appendLine("主题：$topic")
+        appendLine("预计学习时长：约 $minutes 分钟；深度：$depthLabel（$depthGuide）。")
+        appendLine()
+        appendLine("请在这一轮回复里按下面顺序把四部分全部做完，内容互相呼应：")
+        appendLine(
+            "1. 讲义：用 plenara-deck 代码块输出（title 和 slides，每页含 " +
+                "title、body、note），共 $slides 页，每页只讲一个核心要点；" +
+                "body 用 Markdown，适合对比的内容用表格，公式用 LaTeX；" +
+                "note 写成可以直接照着朗读的讲授词，因为我会按页朗读它。",
+        )
+        appendLine(
+            "2. 测验：紧接着出 $quizCount 道选择题，每题一个 plenara-quiz " +
+                "代码块（question、options、answerIndex、explanation、concept），" +
+                "只考讲义里讲过的内容，覆盖关键概念与易错点，难度逐步上升，" +
+                "解析要说明正确项为什么对、干扰项错在哪。",
+        )
+        appendLine(
+            "3. 闪卡：用一个 plenara-cards 代码块给出 $cardCount 张闪卡" +
+                "（每张含 front、back、concept），正面是能自测的问题，" +
+                "背面是简洁准确的答案，挑讲义里最值得记住的事实与方法。",
+        )
+        appendLine(
+            "4. 音频讲解：最后用 plenara-audio 代码块（title 和 lines，每行含 " +
+                "speaker、text）把整节课按讲义顺序串成一段口语化讲解，" +
+                "像老师对着我讲，不要 Markdown 标记，结尾提醒我先做测验、" +
+                "再用闪卡复习。",
+        )
+        appendLine()
+        appendLine(
+            "如果当前可用生成工具，就按讲义、测验、闪卡、音频讲解的顺序" +
+                "依次调用对应的生成工具，不要输出代码块；没有生成工具时" +
+                "才依次输出上面的代码块。JSON 必须合法，块里不要加注释。",
+        )
+        append(
+            "开头用一两句话说明这节课的路线，四部分之间不要重复粘贴同一段" +
+                "文字充数，结尾给一句具体的学习建议。",
+        )
+    }
 }
 
 private fun cleanForSpeech(content: String): String {

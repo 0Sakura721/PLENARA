@@ -2,6 +2,13 @@ package com.plenara.app.ui
 
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.print.PrintManager
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -35,10 +42,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,16 +61,33 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.plenara.app.agent.DeckData
 import com.plenara.app.agent.SlideData
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Slide-deck card: title, page count and a first-page preview, with a
- * full-screen viewer and Markdown export through the system share sheet.
+ * full-screen viewer (synchronized narration), Markdown share, .md file
+ * save, and PDF export through the system print dialog.
  */
 @Composable
 fun DeckCard(deck: DeckData, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     var showViewer by remember { mutableStateOf(false) }
     val firstSlide = deck.slides.firstOrNull()
+    val ioScope = rememberCoroutineScope()
+    val saveMarkdownLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/markdown"),
+    ) { uri ->
+        if (uri != null) {
+            val markdown = deckToMarkdown(deck)
+            ioScope.launch {
+                runCatching {
+                    withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { it.write(markdown.toByteArray(Charsets.UTF_8)) } }
+                }
+            }
+        }
+    }
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -152,7 +178,25 @@ fun DeckCard(deck: DeckData, modifier: Modifier = Modifier) {
                     onClick = { shareDeckMarkdown(context, deck) },
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("导出 Markdown")
+                    Text("分享 Markdown")
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = { printDeckPdf(context, deck) },
+                    enabled = deck.slides.isNotEmpty(),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("导出 PDF")
+                }
+                OutlinedButton(
+                    onClick = {
+                        saveMarkdownLauncher.launch(deckFileName(deck, "md"))
+                    },
+                    enabled = deck.slides.isNotEmpty(),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("保存 .md 文件")
                 }
             }
         }
@@ -163,20 +207,91 @@ fun DeckCard(deck: DeckData, modifier: Modifier = Modifier) {
     }
 }
 
+private enum class DeckNarration { Idle, Playing, Paused, Finished, Failed }
+
 /**
  * Full-screen slide viewer: swipe or buttons to page, optional speaker
- * notes. The slide column is centered and width-capped on wide screens;
- * in landscape with notes on, notes sit beside the slide. As a full-screen
- * dialog it applies its own system-bar insets.
+ * notes, and synchronized narration (note first, body as fallback; the
+ * page turns when its narration finishes). The slide column is centered
+ * and width-capped on wide screens; in landscape with notes on, notes sit
+ * beside the slide. As a full-screen dialog it applies its own
+ * system-bar insets. Leaving the viewer stops narration.
  */
 @Composable
 private fun DeckViewerDialog(deck: DeckData, onDismiss: () -> Unit) {
     var index by remember(deck) { mutableStateOf(0) }
     var showNote by remember(deck) { mutableStateOf(false) }
+    var narration by remember(deck) { mutableStateOf(DeckNarration.Idle) }
     val lastIndex = deck.slides.lastIndex
     val slide = deck.slides[index.coerceIn(0, lastIndex)]
     val adaptive = LocalAdaptive.current
     val sideBySideNotes = showNote && adaptive.isLandscape && adaptive.isWide
+
+    // Own speaker for the viewer: disposing it (leaving the page) shuts
+    // the engine down, so narration can never outlive the viewer.
+    val speaker = rememberTtsSpeaker()
+    DisposableEffect(speaker) {
+        onDispose { speaker.stop() }
+    }
+
+    // Speak one page, then turn to the next speakable page. Blank pages
+    // are skipped. The completion callback is invalidated by stop(), so
+    // pause/stop/manual paging cannot be overridden by a late callback.
+    lateinit var speakPage: (Int) -> Unit
+    speakPage = { fromPage ->
+        var target = fromPage
+        while (target <= lastIndex &&
+            narrationTextFor(deck.slides[target]).isBlank()
+        ) {
+            target++
+        }
+        if (target > lastIndex) {
+            narration = DeckNarration.Finished
+        } else {
+            index = target
+            narration = DeckNarration.Playing
+            val page = target
+            speaker.speakTracked(narrationTextFor(deck.slides[page])) { success ->
+                if (narration != DeckNarration.Playing) return@speakTracked
+                when {
+                    !success && speaker.engineFailed ->
+                        narration = DeckNarration.Failed
+                    page >= lastIndex -> narration = DeckNarration.Finished
+                    else -> speakPage(page + 1)
+                }
+            }
+        }
+    }
+
+    fun playNarration() {
+        // Resume re-reads the current page from its start (Android TTS
+        // has no true pause); after finishing, play restarts at page 1.
+        speakPage(if (narration == DeckNarration.Finished) 0 else index)
+    }
+
+    fun pauseNarration() {
+        narration = DeckNarration.Paused
+        speaker.stop()
+    }
+
+    fun stopNarration() {
+        narration = DeckNarration.Idle
+        speaker.stop()
+    }
+
+    fun goToPage(target: Int) {
+        val clamped = target.coerceIn(0, lastIndex)
+        if (clamped == index) return
+        index = clamped
+        when (narration) {
+            // Keep voice and page in sync when paging mid-narration.
+            DeckNarration.Playing -> speakPage(clamped)
+            DeckNarration.Finished, DeckNarration.Failed ->
+                narration = DeckNarration.Idle
+            // Paused stays paused; resume reads the newly shown page.
+            DeckNarration.Idle, DeckNarration.Paused -> Unit
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -221,8 +336,10 @@ private fun DeckViewerDialog(deck: DeckData, onDismiss: () -> Unit) {
                                     onDragStart = { totalDrag = 0f },
                                     onDragEnd = {
                                         when {
-                                            totalDrag <= -60f && index < lastIndex -> index++
-                                            totalDrag >= 60f && index > 0 -> index--
+                                            totalDrag <= -60f && index < lastIndex ->
+                                                goToPage(index + 1)
+                                            totalDrag >= 60f && index > 0 ->
+                                                goToPage(index - 1)
                                         }
                                         totalDrag = 0f
                                     },
@@ -285,6 +402,53 @@ private fun DeckViewerDialog(deck: DeckData, onDismiss: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "朗读讲义",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = when (narration) {
+                                    DeckNarration.Idle -> "优先朗读备注，没有备注时读正文"
+                                    DeckNarration.Playing ->
+                                        "正在朗读第 ${index + 1} 页，读完自动翻页"
+                                    DeckNarration.Paused -> "已暂停，继续将重读本页"
+                                    DeckNarration.Finished -> "朗读完成"
+                                    DeckNarration.Failed -> "语音引擎不可用"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (narration == DeckNarration.Playing) {
+                            OutlinedButton(onClick = { pauseNarration() }) {
+                                Text("暂停")
+                            }
+                        } else {
+                            Button(onClick = { playNarration() }) {
+                                Text(
+                                    when (narration) {
+                                        DeckNarration.Paused -> "继续"
+                                        DeckNarration.Finished -> "重新播放"
+                                        else -> "播放"
+                                    },
+                                )
+                            }
+                        }
+                        TextButton(
+                            onClick = { stopNarration() },
+                            enabled = narration == DeckNarration.Playing ||
+                                narration == DeckNarration.Paused,
+                        ) {
+                            Text("停止")
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Text(
                             text = "讲者备注",
                             style = MaterialTheme.typography.bodyMedium,
@@ -325,7 +489,7 @@ private fun DeckViewerDialog(deck: DeckData, onDismiss: () -> Unit) {
                                                     .copy(alpha = 0.3f)
                                             },
                                         )
-                                        .clickable { index = dotIndex },
+                                        .clickable { goToPage(dotIndex) },
                                 )
                             }
                         }
@@ -336,7 +500,7 @@ private fun DeckViewerDialog(deck: DeckData, onDismiss: () -> Unit) {
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         OutlinedButton(
-                            onClick = { if (index > 0) index-- },
+                            onClick = { goToPage(index - 1) },
                             enabled = index > 0,
                             modifier = Modifier.weight(1f),
                         ) {
@@ -356,7 +520,7 @@ private fun DeckViewerDialog(deck: DeckData, onDismiss: () -> Unit) {
                             }
                         } else {
                             Button(
-                                onClick = { index++ },
+                                onClick = { goToPage(index + 1) },
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Text("下一页")
@@ -445,4 +609,355 @@ private fun shareDeckMarkdown(context: Context, deck: DeckData) {
     runCatching {
         context.startActivity(Intent.createChooser(intent, "导出 Markdown"))
     }
+}
+
+/**
+ * Narration text for one slide: the speaker note when present, otherwise
+ * the body, prefixed with the slide title so the listener can follow page
+ * turns. Blank when the slide has nothing speakable.
+ */
+private fun narrationTextFor(slide: SlideData): String {
+    val main = slide.note.trim().ifBlank { slide.body.trim() }
+    val title = slide.title.trim()
+    return when {
+        main.isBlank() -> title
+        title.isBlank() -> main
+        else -> "$title。$main"
+    }
+}
+
+private fun deckFileName(deck: DeckData, extension: String): String {
+    val base = deck.title.trim()
+        .replace(Regex("[\\\\/:*?\"<>|\\s]+"), "-")
+        .trim('-')
+        .ifBlank { "讲义" }
+    return "$base.$extension"
+}
+
+/**
+ * Keeps the print WebView alive while the system print dialog is open.
+ * It is destroyed once the print job reaches a terminal state (polled
+ * every few seconds, capped), or replaced by the next print job, so the
+ * activity context it holds cannot leak indefinitely.
+ */
+private object DeckPrintHolder {
+    var webView: WebView? = null
+}
+
+/**
+ * Exports the deck as PDF through the system print dialog (the user picks
+ * "Save as PDF" or a printer): deck -> self-contained HTML -> off-screen
+ * WebView -> PrintManager. JavaScript stays off; the HTML is generated
+ * locally with all slide text escaped.
+ */
+private fun printDeckPdf(context: Context, deck: DeckData) {
+    val title = deck.title.takeIf { it.isNotBlank() } ?: "未命名讲义"
+    runCatching {
+        DeckPrintHolder.webView?.destroy()
+        val webView = WebView(context)
+        DeckPrintHolder.webView = webView
+        webView.settings.javaScriptEnabled = false
+        var printStarted = false
+        webView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                if (printStarted || view == null) return
+                printStarted = true
+                runCatching {
+                    val printManager = context.getSystemService(
+                        Context.PRINT_SERVICE,
+                    ) as? PrintManager
+                    val job = printManager?.print(
+                        title,
+                        view.createPrintDocumentAdapter(title),
+                        null,
+                    )
+                    if (job != null) {
+                        val handler = Handler(Looper.getMainLooper())
+                        var checks = 0
+                        lateinit var cleanup: Runnable
+                        cleanup = Runnable {
+                            checks++
+                            val done = job.isCompleted || job.isCancelled ||
+                                job.isFailed
+                            if (done || checks >= 200) {
+                                if (DeckPrintHolder.webView === view) {
+                                    DeckPrintHolder.webView = null
+                                    view.destroy()
+                                }
+                            } else {
+                                handler.postDelayed(cleanup, 3000)
+                            }
+                        }
+                        handler.postDelayed(cleanup, 3000)
+                    }
+                }
+            }
+        }
+        webView.loadDataWithBaseURL(
+            null,
+            deckToHtml(deck),
+            "text/html",
+            "UTF-8",
+            null,
+        )
+    }
+}
+
+/** Self-contained printable HTML: one slide per printed page. */
+private fun deckToHtml(deck: DeckData): String {
+    val title = deck.title.takeIf { it.isNotBlank() } ?: "未命名讲义"
+    return buildString {
+        appendLine("<!DOCTYPE html>")
+        appendLine("<html lang=\"zh-CN\"><head><meta charset=\"utf-8\">")
+        appendLine("<title>${escapeHtml(title)}</title>")
+        appendLine(
+            "<style>" +
+                "@page { margin: 18mm 16mm; }" +
+                "body { font-family: sans-serif; color: #111; " +
+                "font-size: 15px; line-height: 1.7; margin: 0; }" +
+                "h1 { font-size: 26px; margin: 0 0 8px; }" +
+                ".meta { color: #666; font-size: 13px; margin-bottom: 24px; }" +
+                "section.slide { page-break-after: always; }" +
+                "section.slide:last-of-type { page-break-after: auto; }" +
+                "h2 { font-size: 21px; margin: 0 0 12px; }" +
+                "h3 { font-size: 17px; } h4, h5, h6 { font-size: 15px; }" +
+                "p { margin: 8px 0; } ul, ol { margin: 8px 0; padding-left: 24px; }" +
+                "blockquote { margin: 8px 0; padding: 4px 12px; color: #444; " +
+                "border-left: 3px solid #bbb; }" +
+                "code { font-family: monospace; background: #f2f2f2; " +
+                "padding: 1px 4px; border-radius: 3px; }" +
+                "pre { background: #f2f2f2; padding: 10px 12px; " +
+                "white-space: pre-wrap; word-break: break-word; }" +
+                "pre code { background: none; padding: 0; }" +
+                "table { border-collapse: collapse; margin: 10px 0; " +
+                "width: 100%; }" +
+                "th, td { border: 1px solid #bbb; padding: 6px 8px; " +
+                "text-align: left; vertical-align: top; }" +
+                "th { background: #f2f2f2; }" +
+                ".formula { font-family: serif; font-style: italic; " +
+                "background: #f7f7f7; padding: 1px 4px; }" +
+                "div.formula { display: block; text-align: center; " +
+                "padding: 10px 12px; margin: 10px 0; }" +
+                ".note { margin-top: 18px; padding: 10px 12px; " +
+                "background: #f5f5f5; border-left: 3px solid #999; }" +
+                ".note-title { font-weight: bold; font-size: 13px; " +
+                "color: #555; margin-bottom: 4px; }" +
+                "hr { border: none; border-top: 1px solid #ccc; }" +
+                "</style>",
+        )
+        appendLine("</head><body>")
+        appendLine("<h1>${escapeHtml(title)}</h1>")
+        appendLine("<div class=\"meta\">共 ${deck.slides.size} 页 · PLENARA 讲义</div>")
+        deck.slides.forEachIndexed { slideIndex, slide ->
+            appendLine("<section class=\"slide\">")
+            appendLine(
+                "<h2>${slideIndex + 1}. " +
+                    escapeHtml(
+                        slide.title.takeIf { it.isNotBlank() } ?: "未命名页面",
+                    ) +
+                    "</h2>",
+            )
+            if (slide.body.isNotBlank()) {
+                appendLine(markdownToHtml(slide.body))
+            }
+            if (slide.note.isNotBlank()) {
+                appendLine("<div class=\"note\">")
+                appendLine("<div class=\"note-title\">讲者备注</div>")
+                appendLine(markdownToHtml(slide.note))
+                appendLine("</div>")
+            }
+            appendLine("</section>")
+        }
+        appendLine("</body></html>")
+    }
+}
+
+private fun escapeHtml(text: String): String = text
+    .replace("&", "&amp;")
+    .replace("<", "&lt;")
+    .replace(">", "&gt;")
+    .replace("\"", "&quot;")
+
+/**
+ * Inline Markdown to HTML. Text is escaped first, so slide content can
+ * never inject markup; formulas keep their LaTeX source as readable text.
+ */
+private fun inlineHtml(text: String): String {
+    var html = escapeHtml(text)
+    html = Regex("`([^`]+)`").replace(html) { "<code>${it.groupValues[1]}</code>" }
+    html = Regex("\\$\\$([^$]+)\\$\\$").replace(html) {
+        "<span class=\"formula\">$$${it.groupValues[1]}$$</span>"
+    }
+    html = Regex("\\$([^$\\n]+)\\$").replace(html) {
+        "<span class=\"formula\">$${it.groupValues[1]}$</span>"
+    }
+    html = Regex("\\*\\*([^*]+)\\*\\*").replace(html) {
+        "<strong>${it.groupValues[1]}</strong>"
+    }
+    html = Regex("(?<!\\*)\\*([^*\\n]+)\\*(?!\\*)").replace(html) {
+        "<em>${it.groupValues[1]}</em>"
+    }
+    html = Regex("!\\[([^]]*)]\\(([^)]+)\\)").replace(html) {
+        it.groupValues[1].ifBlank { "图片" }
+    }
+    html = Regex("\\[([^]]+)]\\((https?://[^)\\s]+)\\)").replace(html) {
+        "<a href=\"${it.groupValues[2]}\">${it.groupValues[1]}</a>"
+    }
+    html = Regex("\\[([^]]+)]\\([^)]+\\)").replace(html) { it.groupValues[1] }
+    return html
+}
+
+/**
+ * Small block-level Markdown to HTML for print: headings, paragraphs,
+ * flat lists, blockquotes, code fences, tables and display formulas.
+ * Anything unrecognised stays readable paragraph text.
+ */
+private fun markdownToHtml(markdown: String): String {
+    val lines = markdown.replace("\r\n", "\n").split('\n')
+    val out = StringBuilder()
+    var i = 0
+
+    fun isTableRow(line: String): Boolean = line.contains('|')
+
+    fun isTableSeparator(line: String): Boolean =
+        line.contains('|') && line.contains('-') &&
+            line.all { it in "|-: " }
+
+    fun tableCells(line: String): List<String> =
+        line.trim().removePrefix("|").removeSuffix("|")
+            .split('|').map { it.trim() }
+
+    while (i < lines.size) {
+        val line = lines[i]
+        val trimmed = line.trim()
+        when {
+            trimmed.isEmpty() -> i++
+
+            trimmed.startsWith("```") -> {
+                val code = StringBuilder()
+                i++
+                while (i < lines.size && !lines[i].trim().startsWith("```")) {
+                    code.appendLine(lines[i])
+                    i++
+                }
+                if (i < lines.size) i++
+                out.appendLine(
+                    "<pre><code>${escapeHtml(code.toString().trimEnd())}</code></pre>",
+                )
+            }
+
+            trimmed.startsWith("$$") -> {
+                val formula = StringBuilder(trimmed)
+                i++
+                if (!trimmed.endsWith("$$") || trimmed.length < 4) {
+                    while (i < lines.size) {
+                        formula.append('\n').append(lines[i].trim())
+                        val closed = lines[i].trim().endsWith("$$")
+                        i++
+                        if (closed) break
+                    }
+                }
+                out.appendLine(
+                    "<div class=\"formula\">${escapeHtml(formula.toString())}</div>",
+                )
+            }
+
+            isTableRow(line) && i + 1 < lines.size &&
+                isTableSeparator(lines[i + 1]) -> {
+                val header = tableCells(line)
+                i += 2
+                out.appendLine("<table><thead><tr>")
+                header.forEach { out.appendLine("<th>${inlineHtml(it)}</th>") }
+                out.appendLine("</tr></thead><tbody>")
+                while (i < lines.size && isTableRow(lines[i])) {
+                    out.appendLine("<tr>")
+                    tableCells(lines[i]).forEach { cell ->
+                        out.appendLine("<td>${inlineHtml(cell)}</td>")
+                    }
+                    out.appendLine("</tr>")
+                    i++
+                }
+                out.appendLine("</tbody></table>")
+            }
+
+            Regex("#{1,6}\\s+.*").matches(trimmed) -> {
+                val level = trimmed.takeWhile { it == '#' }.length
+                val headingLevel = (level + 1).coerceIn(3, 6)
+                val text = trimmed.drop(level).trim()
+                out.appendLine(
+                    "<h$headingLevel>${inlineHtml(text)}</h$headingLevel>",
+                )
+                i++
+            }
+
+            trimmed.matches(Regex("(-{3,}|\\*{3,}|_{3,})")) -> {
+                out.appendLine("<hr>")
+                i++
+            }
+
+            trimmed.startsWith(">") -> {
+                val quote = mutableListOf<String>()
+                while (i < lines.size && lines[i].trim().startsWith(">")) {
+                    quote += lines[i].trim().removePrefix(">").trim()
+                    i++
+                }
+                out.appendLine(
+                    "<blockquote>${inlineHtml(quote.joinToString(" "))}</blockquote>",
+                )
+            }
+
+            trimmed.matches(Regex("[-*+]\\s+.*")) -> {
+                out.appendLine("<ul>")
+                while (i < lines.size &&
+                    lines[i].trim().matches(Regex("[-*+]\\s+.*"))
+                ) {
+                    val item = lines[i].trim().replace(Regex("^[-*+]\\s+"), "")
+                    out.appendLine("<li>${inlineHtml(item)}</li>")
+                    i++
+                }
+                out.appendLine("</ul>")
+            }
+
+            trimmed.matches(Regex("\\d{1,3}[.)]\\s+.*")) -> {
+                out.appendLine("<ol>")
+                while (i < lines.size &&
+                    lines[i].trim().matches(Regex("\\d{1,3}[.)]\\s+.*"))
+                ) {
+                    val item = lines[i].trim()
+                        .replace(Regex("^\\d{1,3}[.)]\\s+"), "")
+                    out.appendLine("<li>${inlineHtml(item)}</li>")
+                    i++
+                }
+                out.appendLine("</ol>")
+            }
+
+            else -> {
+                val paragraph = mutableListOf<String>()
+                while (i < lines.size) {
+                    val current = lines[i].trim()
+                    if (current.isEmpty() ||
+                        current.startsWith("```") ||
+                        current.startsWith("$$") ||
+                        current.startsWith(">") ||
+                        current.matches(Regex("#{1,6}\\s+.*")) ||
+                        current.matches(Regex("[-*+]\\s+.*")) ||
+                        current.matches(Regex("\\d{1,3}[.)]\\s+.*")) ||
+                        current.matches(Regex("(-{3,}|\\*{3,}|_{3,})")) ||
+                        (isTableRow(lines[i]) && i + 1 < lines.size &&
+                            isTableSeparator(lines[i + 1]))
+                    ) {
+                        break
+                    }
+                    paragraph += current
+                    i++
+                }
+                if (paragraph.isNotEmpty()) {
+                    out.appendLine(
+                        "<p>${paragraph.joinToString("<br>") { inlineHtml(it) }}</p>",
+                    )
+                }
+            }
+        }
+    }
+    return out.toString().trimEnd()
 }
