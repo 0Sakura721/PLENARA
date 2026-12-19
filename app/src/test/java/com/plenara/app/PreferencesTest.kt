@@ -1,7 +1,9 @@
 package com.plenara.app
 
 import com.plenara.app.data.AppPreferences
+import com.plenara.app.data.ModelSlot
 import com.plenara.app.data.ProviderProfile
+import com.plenara.app.data.SourceFolder
 import com.plenara.app.data.TutorProfile
 import com.plenara.app.data.appPreferencesFromJson
 import org.junit.Assert.assertEquals
@@ -98,5 +100,51 @@ class PreferencesTest {
         assertEquals(8, prefs.agentToolRounds)
         // 其余字段保持默认。
         assertEquals(prefs.copy(themeMode = "dark", agentToolRounds = 3), changed)
+    }
+
+    @Test
+    fun modelSlots_defaultFollowActiveAndResolve() {
+        val prefs = AppPreferences(
+            profiles = listOf(profile("a"), profile("b")),
+            activeProfileId = "a",
+        )
+        // 默认四槽位皆空 = 跟随当前配置。
+        for (slot in ModelSlot.entries) {
+            assertEquals("", prefs.modelSlotProfileId(slot))
+            assertEquals("a", prefs.profileForSlot(slot)!!.id)
+        }
+        val slotted = prefs
+            .withModelSlot(ModelSlot.OUTLINE, "b")
+            .withModelSlot(ModelSlot.QUIZ, " 已删除 ")
+        assertEquals("b", slotted.profileForSlot(ModelSlot.OUTLINE)!!.id)
+        // 槽位指向已删除配置时回退当前配置，不返回 null。
+        assertEquals("a", slotted.profileForSlot(ModelSlot.QUIZ)!!.id)
+        assertEquals("a", slotted.profileForSlot(ModelSlot.TTS)!!.id)
+        // 清空槽位恢复跟随。
+        assertEquals(
+            "a",
+            slotted.withModelSlot(ModelSlot.OUTLINE, "")
+                .profileForSlot(ModelSlot.OUTLINE)!!.id,
+        )
+        assertEquals(
+            listOf("outline", "content", "quiz", "tts"),
+            ModelSlot.entries.map { it.key },
+        )
+    }
+
+    @Test
+    fun sourceFolders_assignMoveAndRemove() {
+        val folder = SourceFolder(id = "f1", name = "生物")
+        val prefs = AppPreferences(sourceFolders = listOf(folder))
+        assertNull(prefs.sourceFolderOf(7L))
+        val assigned = prefs.withSourceInFolder(7L, "f1")
+        assertEquals(folder, assigned.sourceFolderOf(7L))
+        // 未知文件夹 / null 都回到未分组。
+        assertNull(assigned.withSourceInFolder(7L, "不存在").sourceFolderOf(7L))
+        assertNull(assigned.withSourceInFolder(7L, null).sourceFolderOf(7L))
+        // 删文件夹后资料变未分组，文件夹列表同步移除。
+        val removed = assigned.withoutSourceFolder("f1")
+        assertTrue(removed.sourceFolders.isEmpty())
+        assertTrue(removed.sourceFolderBySourceId.isEmpty())
     }
 }
