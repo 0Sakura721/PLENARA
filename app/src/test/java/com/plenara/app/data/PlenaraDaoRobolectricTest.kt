@@ -60,7 +60,11 @@ class PlenaraDaoRobolectricTest {
      * idle 并设上限，超时只挂当前用例且报错可定位。
      */
     private fun <T> Flow<T>.firstPumped(): T {
-        val result = AtomicReference<T?>()
+        // 哨兵区分「尚未发射」与「发射了 null」：旧写法用
+        // AtomicReference<T?> + ?.let，null 发射会被当成未发射
+        // 一直等到超时，掩盖真实值。
+        val pending = Any()
+        val result = AtomicReference<Any?>(pending)
         val error = AtomicReference<Throwable?>()
         val job = CoroutineScope(Dispatchers.Default).launch {
             try {
@@ -74,12 +78,20 @@ class PlenaraDaoRobolectricTest {
             while (System.currentTimeMillis() < deadline) {
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
                 error.get()?.let { throw it }
-                result.get()?.let { return it }
+                val value = result.get()
+                if (value !== pending) {
+                    @Suppress("UNCHECKED_CAST")
+                    return value as T
+                }
                 Thread.sleep(10)
             }
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             error.get()?.let { throw it }
-            result.get()?.let { return it }
+            val value = result.get()
+            if (value !== pending) {
+                @Suppress("UNCHECKED_CAST")
+                return value as T
+            }
             fail("等待 observe Flow 首个发射超时（15s）")
             error("unreachable")
         } finally {
