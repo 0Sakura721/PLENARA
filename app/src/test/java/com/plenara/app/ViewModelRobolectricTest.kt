@@ -3,18 +3,21 @@ package com.plenara.app
 import android.app.Application
 import android.content.Context
 import android.os.Looper
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import com.plenara.app.data.PlenaraDao
 import com.plenara.app.data.PlenaraDatabase
 import com.plenara.app.data.SessionEntity
 import com.plenara.app.data.SettingsStore
 import java.time.Duration
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -52,8 +55,20 @@ class ViewModelRobolectricTest {
         store.resetAll()
     }
 
+    /** 本类建的 VM；@After 取消其 scope，防 widget 循环/Eagerly 流
+     *  收集泄漏进共享 sandbox 拖慢/污染后续测试类。 */
+    private val viewModels = mutableListOf<PlenaraViewModel>()
+
+    @After
+    fun tearDown() {
+        viewModels.forEach { it.viewModelScope.cancel() }
+        viewModels.clear()
+    }
+
     private fun newViewModel(): PlenaraViewModel =
-        PlenaraViewModel(ApplicationProvider.getApplicationContext<Application>())
+        PlenaraViewModel(
+            ApplicationProvider.getApplicationContext<Application>(),
+        ).also { viewModels += it }
 
     private fun idleMain() {
         Shadows.shadowOf(Looper.getMainLooper()).idle()

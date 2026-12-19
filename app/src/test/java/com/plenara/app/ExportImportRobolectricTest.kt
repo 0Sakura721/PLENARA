@@ -493,7 +493,10 @@ class ExportImportRobolectricTest {
         val viewModel = newViewModel()
 
         import(viewModel, "{这不是 JSON")
-        assertTrue(viewModel.dataStatus.value!!.startsWith("导入失败"))
+        assertTrue(
+            "dataStatus=${viewModel.dataStatus.value}",
+            viewModel.dataStatus.value?.startsWith("导入失败") == true,
+        )
         assertEquals(listOf("原有会话"), dao.allSessionsOnce().map { it.title })
     }
 
@@ -526,7 +529,10 @@ class ExportImportRobolectricTest {
         }.toString()
 
         import(viewModel, broken)
-        assertTrue(viewModel.dataStatus.value!!.startsWith("导入失败"))
+        assertTrue(
+            "dataStatus=${viewModel.dataStatus.value}",
+            viewModel.dataStatus.value?.startsWith("导入失败") == true,
+        )
         // FK 闭包校验在删表前：原有数据完好。
         assertEquals(listOf("原有会话"), dao.allSessionsOnce().map { it.title })
         assertTrue(dao.allMessagesOnce().isEmpty())

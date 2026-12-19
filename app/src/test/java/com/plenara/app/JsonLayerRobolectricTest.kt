@@ -594,7 +594,9 @@ class JsonLayerRobolectricTest {
         }
         assertTrue(malformed.isFailure)
         assertTrue(
-            malformed.exceptionOrNull()!!.message!!.contains("地址格式不正确"),
+            "malformed=$malformed",
+            malformed.exceptionOrNull()?.message
+                ?.contains("地址格式不正确") == true,
         )
 
         val intranet = withTimeout(15_000) {
@@ -607,7 +609,10 @@ class JsonLayerRobolectricTest {
             ).probe()
         }
         assertTrue(intranet.isFailure)
-        assertTrue(intranet.exceptionOrNull()!!.message!!.contains("内网"))
+        assertTrue(
+            "intranet=$intranet",
+            intranet.exceptionOrNull()?.message?.contains("内网") == true,
+        )
 
         val callBlocked = withTimeout(15_000) {
             McpClient(
