@@ -46,7 +46,7 @@ private fun previewPrefs(dark: Boolean) =
     AppPreferences(themeMode = if (dark) "dark" else "light")
 
 @Composable
-private fun PreviewFrame(dark: Boolean, content: @Composable () -> Unit) {
+private fun PreviewFrame(dark: Boolean, content: @Composable ColumnScope.() -> Unit) {
     PlenaraTheme(previewPrefs(dark)) {
         Surface(
             modifier = Modifier.fillMaxSize(),

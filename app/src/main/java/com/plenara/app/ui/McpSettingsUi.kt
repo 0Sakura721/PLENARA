@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,9 +38,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.plenara.app.agent.McpOAuthStatus
 import com.plenara.app.agent.McpServerConfig
 import com.plenara.app.agent.McpServers
 import com.plenara.app.agent.McpToolInfo
+import com.plenara.app.agent.status
 
 /**
  * MCP server management UI (v0.11.0), purely parameter/callback driven:
@@ -68,10 +71,10 @@ data class McpServerDraft(
 
 /**
  * One-tap server preset (v0.11.3): pre-fills the editor draft; the user
- * still reviews, adds credentials and saves. [authHint] is shown in the
- * picker and again in the editor, because hosted servers need an
- * OAuth-issued token pasted as an Authorization header — PLENARA does
- * not run the OAuth browser flow itself.
+ * still reviews and saves. [authHint] is shown in the editor for a new
+ * server: hosted servers are authorized either by the browser OAuth
+ * flow (「浏览器授权登录」on the saved card) or by a manually pasted
+ * Authorization token — one of the two, not both.
  */
 data class McpServerPreset(
     val name: String,
@@ -88,9 +91,10 @@ val McpServerPresets: List<McpServerPreset> = listOf(
         name = "Notion",
         url = "https://mcp.notion.com/mcp",
         description = "Notion 官方托管 MCP：搜索、读取与编辑你的页面和数据库",
-        authHint = "官方托管服务，需授权后才能访问你的工作区：在请求头里填 " +
-            "Authorization: Bearer <令牌>（令牌经 Notion OAuth 授权获得）。" +
-            "PLENARA 不代跑 OAuth 浏览器流程；没有令牌时测试连接会返回未授权。",
+        authHint = "官方托管服务，需授权后才能访问你的工作区。保存后点" +
+            "卡片上的「浏览器授权登录」，在浏览器登录 Notion 并授权即可；" +
+            "也可以在下方请求头手动填 Authorization: Bearer <令牌> " +
+            "作为备选，二选一。",
         icon = PIconKind.Note,
     ),
     McpServerPreset(
@@ -98,7 +102,9 @@ val McpServerPresets: List<McpServerPreset> = listOf(
         url = "https://api.githubcopilot.com/mcp/",
         description = "GitHub 官方远程 MCP：仓库、Issue、PR 与代码搜索",
         authHint = "在请求头里填 Authorization: Bearer <GitHub 个人访问令牌>，" +
-            "令牌权限决定模型能触达的仓库范围，请只给必要权限。",
+            "令牌权限决定模型能触达的仓库范围，请只给必要权限。保存后" +
+            "也可以试「浏览器授权登录」，但 GitHub 远程 MCP 未必支持" +
+            "动态注册，不支持时请用令牌。",
         icon = PIconKind.Code,
     ),
 )
@@ -136,6 +142,10 @@ fun McpSettingsSection(
     onServerEnabledChange: (String, Boolean) -> Unit,
     onTestServer: (String) -> Unit,
     onToolEnabledChange: (String, String, Boolean) -> Unit,
+    onStartOAuth: (String) -> Unit,
+    onClearOAuth: (String) -> Unit,
+    /** Servers preparing a browser authorization (button busy state). */
+    oauthStartingIds: Set<String> = emptySet(),
     modifier: Modifier = Modifier,
 ) {
     var expandedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -238,6 +248,9 @@ fun McpSettingsSection(
                 onToolEnabledChange = { toolName, checked ->
                     onToolEnabledChange(server.id, toolName, checked)
                 },
+                oauthStarting = server.id in oauthStartingIds,
+                onStartOAuth = { onStartOAuth(server.id) },
+                onClearOAuth = { onClearOAuth(server.id) },
             )
             }
             Spacer(Modifier.height(PDim.gapM))
@@ -262,8 +275,19 @@ fun McpSettingsSection(
     }
 
     editingDraft?.let { draft ->
+        val editingServer = draft.id?.let { id ->
+            servers.firstOrNull { it.id == id }
+        }
         McpServerEditorDialogContent(
             isNew = draft.id == null,
+            oauthStatus = (editingServer?.oauth).status(),
+            oauthStarting = draft.id != null &&
+                draft.id in oauthStartingIds,
+            oauthUrlChanged = editingServer != null &&
+                editUrl.trim().trimEnd('/') !=
+                editingServer.url.trim().trimEnd('/'),
+            onStartOAuth = draft.id?.let { id -> { onStartOAuth(id) } },
+            onClearOAuth = draft.id?.let { id -> { onClearOAuth(id) } },
             name = editName,
             onNameChange = { editName = it },
             url = editUrl,
@@ -330,8 +354,12 @@ private fun McpServerCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onToolEnabledChange: (String, Boolean) -> Unit,
+    oauthStarting: Boolean,
+    onStartOAuth: () -> Unit,
+    onClearOAuth: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val oauthStatus = server.oauth.status()
     PCard(modifier = Modifier.fillMaxWidth()) {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -367,9 +395,9 @@ private fun McpServerCard(
                 )
             }
             Spacer(Modifier.height(PDim.gapS))
-            Row(
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(PDim.gapS),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(PDim.gapS),
             ) {
                 PBadge(
                     text = if (server.enabled) "已启用" else "已停用",
@@ -388,7 +416,15 @@ private fun McpServerCard(
                         color = scheme.infoColor,
                     )
                 }
+                McpOAuthBadge(oauthStatus)
             }
+            Spacer(Modifier.height(PDim.gapS))
+            McpOAuthCardButtons(
+                status = oauthStatus,
+                starting = oauthStarting,
+                onStartOAuth = onStartOAuth,
+                onClearOAuth = onClearOAuth,
+            )
 
             when (testState) {
                 is McpTestState.Running -> {
@@ -507,6 +543,121 @@ private fun McpServerCard(
     }
 }
 
+
+/** Primary browser-authorization button label per status. */
+private fun mcpOAuthPrimaryLabel(
+    status: McpOAuthStatus,
+    starting: Boolean,
+): String = when {
+    starting -> "正在打开浏览器…"
+    status == McpOAuthStatus.AUTHORIZED -> "重新授权"
+    status == McpOAuthStatus.PENDING -> "继续授权"
+    else -> "浏览器授权登录"
+}
+
+/** Authorization status badge shown on the card and in the editor. */
+@Composable
+private fun McpOAuthBadge(status: McpOAuthStatus) {
+    val scheme = MaterialTheme.colorScheme
+    val (text, color) = when (status) {
+        McpOAuthStatus.AUTHORIZED -> "浏览器已授权" to scheme.successColor
+        McpOAuthStatus.EXPIRED -> "授权过期" to scheme.warningColor
+        McpOAuthStatus.PENDING -> "等待授权" to scheme.infoColor
+        McpOAuthStatus.NONE -> "未授权" to scheme.onSurfaceVariant
+    }
+    PBadge(text = text, color = color)
+}
+
+/**
+ * Card authorization actions: 未授权/过期 → 浏览器授权登录，
+ * 等待中 → 继续授权，已授权 → 重新授权 + 解除授权. Taps report
+ * immediately; the ViewModel does IO and flips [starting] / the
+ * persisted status, which recomposes this row.
+ */
+@Composable
+private fun McpOAuthCardButtons(
+    status: McpOAuthStatus,
+    starting: Boolean,
+    onStartOAuth: () -> Unit,
+    onClearOAuth: () -> Unit,
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(PDim.gapS),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        PGhostButton(
+            text = mcpOAuthPrimaryLabel(status, starting),
+            onClick = onStartOAuth,
+            enabled = !starting,
+            modifier = Modifier.weight(1f),
+        )
+        if (status == McpOAuthStatus.AUTHORIZED) {
+            PGhostButton(
+                text = "解除授权",
+                onClick = onClearOAuth,
+                danger = true,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+/**
+ * Compact editor authorization row for an existing server: status
+ * badge plus the same actions as the card. When the URL field was
+ * edited, authorization (bound to the saved address) is disabled
+ * until the user saves.
+ */
+@Composable
+private fun McpOAuthEditorRow(
+    status: McpOAuthStatus,
+    starting: Boolean,
+    urlChanged: Boolean,
+    onStartOAuth: () -> Unit,
+    onClearOAuth: (() -> Unit)?,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PIcon(
+                kind = PIconKind.Key,
+                color = if (status == McpOAuthStatus.AUTHORIZED) {
+                    scheme.successColor
+                } else {
+                    scheme.onSurfaceVariant
+                },
+                size = 18.dp,
+            )
+            Spacer(Modifier.width(8.dp))
+            McpOAuthBadge(status)
+            Spacer(Modifier.weight(1f))
+            TextButton(
+                onClick = onStartOAuth,
+                enabled = !starting && !urlChanged,
+            ) {
+                Text(mcpOAuthPrimaryLabel(status, starting))
+            }
+            if (status == McpOAuthStatus.AUTHORIZED &&
+                onClearOAuth != null
+            ) {
+                TextButton(
+                    onClick = onClearOAuth,
+                    enabled = !urlChanged,
+                ) {
+                    Text("解除授权", color = scheme.error)
+                }
+            }
+        }
+        if (urlChanged) {
+            Text(
+                "地址已修改，先保存再授权（授权绑定服务器地址）。",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.warningColor,
+            )
+        }
+    }
+}
+
 @Composable
 private fun McpToolRow(
     tool: McpToolInfo,
@@ -574,6 +725,10 @@ fun McpServerEditorDialog(
     draft: McpServerDraft,
     onSave: (McpServerDraft) -> Unit,
     onDismiss: () -> Unit,
+    oauthStatus: McpOAuthStatus = McpOAuthStatus.NONE,
+    oauthStarting: Boolean = false,
+    onStartOAuth: (() -> Unit)? = null,
+    onClearOAuth: (() -> Unit)? = null,
 ) {
     var name by rememberSaveable { mutableStateOf(draft.name) }
     var url by rememberSaveable { mutableStateOf(draft.url) }
@@ -593,6 +748,11 @@ fun McpServerEditorDialog(
     }
     McpServerEditorDialogContent(
         isNew = draft.id == null,
+        oauthStatus = oauthStatus,
+        oauthStarting = oauthStarting,
+        oauthUrlChanged = false,
+        onStartOAuth = onStartOAuth,
+        onClearOAuth = onClearOAuth,
         name = name,
         onNameChange = { name = it },
         url = url,
@@ -626,6 +786,11 @@ fun McpServerEditorDialog(
 @Composable
 private fun McpServerEditorDialogContent(
     isNew: Boolean,
+    oauthStatus: McpOAuthStatus = McpOAuthStatus.NONE,
+    oauthStarting: Boolean = false,
+    oauthUrlChanged: Boolean = false,
+    onStartOAuth: (() -> Unit)? = null,
+    onClearOAuth: (() -> Unit)? = null,
     name: String,
     onNameChange: (String) -> Unit,
     url: String,
@@ -663,15 +828,29 @@ private fun McpServerEditorDialogContent(
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
                 )
-                val presetHint = McpServerPresets.firstOrNull {
-                    it.url.trimEnd('/') == url.trim().trimEnd('/')
-                }?.authHint
-                if (presetHint != null) {
+                if (isNew) {
+                    // New server (preset or custom): authorize after
+                    // saving, in the browser or by manual token.
+                    val presetHint = McpServerPresets.firstOrNull {
+                        it.url.trimEnd('/') == url.trim().trimEnd('/')
+                    }?.authHint
                     Spacer(Modifier.height(PDim.gapS))
                     Text(
-                        presetHint,
+                        presetHint
+                            ?: "保存后点卡片上的「浏览器授权登录」，在" +
+                            "浏览器登录并授权即可；或在下方请求头手动填 " +
+                            "Authorization 令牌。二选一，不必都填。",
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.warningColor,
+                    )
+                } else if (onStartOAuth != null) {
+                    Spacer(Modifier.height(PDim.gapS))
+                    McpOAuthEditorRow(
+                        status = oauthStatus,
+                        starting = oauthStarting,
+                        urlChanged = oauthUrlChanged,
+                        onStartOAuth = onStartOAuth,
+                        onClearOAuth = onClearOAuth,
                     )
                 }
                 Spacer(Modifier.height(PDim.gapM))

@@ -474,7 +474,7 @@ fun SettingsScreen(
                 "资料库 · $backup · 存储用量"
             }
         }
-        SettingsCategory.ABOUT -> "PLENARA 0.11.3 · 新手引导"
+        SettingsCategory.ABOUT -> "PLENARA 0.11.4 · 新手引导"
     }
 
     @Composable
@@ -2362,7 +2362,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(top = 4.dp),
             )
             Text(
-                "版本 0.11.3",
+                "版本 0.11.4",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 8.dp),
             )
@@ -2448,6 +2448,7 @@ fun SettingsScreen(
             val mcpTestStates by viewModel.mcpTestStates.collectAsState()
             val mcpTools by viewModel.mcpToolsByServer.collectAsState()
             val mcpDraft by viewModel.mcpEditingDraft.collectAsState()
+            val mcpOAuthStarting by viewModel.mcpOAuthStartingIds.collectAsState()
             McpSettingsSection(
                 servers = viewModel.mcpServers(),
                 masterEnabled = prefs.mcpEnabled,
@@ -2467,6 +2468,9 @@ fun SettingsScreen(
                 onToolEnabledChange = { serverId, toolName, enabled ->
                     viewModel.setMcpToolEnabled(serverId, toolName, enabled)
                 },
+                onStartOAuth = { viewModel.startMcpOAuth(it) },
+                onClearOAuth = { viewModel.clearMcpOAuth(it) },
+                oauthStartingIds = mcpOAuthStarting,
             )
         }
         }

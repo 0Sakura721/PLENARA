@@ -137,6 +137,12 @@ data class PlenaraLaunchRequest(
     val initialSharedImageUri: String? = null,
     val quickAsk: Boolean = false,
     val openTab: String? = null,
+    // MCP OAuth browser callback (plenara://mcp-oauth): exactly one of
+    // code/error is normally present; error may be "" for a bare
+    // callback with no params, which the ViewModel prompts about.
+    val mcpOAuthCode: String? = null,
+    val mcpOAuthState: String? = null,
+    val mcpOAuthError: String? = null,
 )
 
 @Composable
@@ -348,6 +354,21 @@ private fun PlenaraAppContent(
         val sharedImageUri = request.initialSharedImageUri
         try {
             when {
+                request.mcpOAuthCode != null ||
+                    request.mcpOAuthState != null ||
+                    request.mcpOAuthError != null -> {
+                    // Browser OAuth callback: land on 我的 (the MCP
+                    // section state is keep-alive, so a hot start
+                    // returns to the card the user left) and hand the
+                    // params to the ViewModel exactly once — the
+                    // finally below clears the request.
+                    goTo(Tab.SETTINGS)
+                    viewModel.handleMcpOAuthCallback(
+                        code = request.mcpOAuthCode,
+                        state = request.mcpOAuthState,
+                        error = request.mcpOAuthError,
+                    )
+                }
                 sharedImageUri != null -> {
                     goTo(Tab.SESSION)
                     val imagePath = withContext(Dispatchers.IO) {
