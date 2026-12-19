@@ -1074,7 +1074,7 @@ fun HomeScreen(
                                 ) + "（思考 " + DeepSeek.formatTokens(
                                     usageRows.sumOf { it.reasoningTokens },
                                 ) + "）tokens" +
-                                    (hitRate?.let { " · 缓存命中 $it" } ?: ""),
+                                    " · 缓存命中 ${hitRate ?: "—"}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 4.dp),

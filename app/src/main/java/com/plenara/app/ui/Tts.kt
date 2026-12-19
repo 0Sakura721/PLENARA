@@ -51,6 +51,16 @@ class TtsSpeaker(context: Context) {
     @Volatile
     var onSpeakingChanged: ((Boolean) -> Unit)? = null
 
+    /** Playback speed multiplier (course player); applied live. */
+    @Volatile
+    var speechRate: Float = 1f
+        private set
+
+    fun setSpeechRate(rate: Float) {
+        speechRate = rate.coerceIn(0.5f, 2f)
+        if (ready) tts?.setSpeechRate(speechRate)
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
 
     // Guarded by synchronized(this): every live utterance id, the subset
@@ -67,6 +77,7 @@ class TtsSpeaker(context: Context) {
         if (status == TextToSpeech.SUCCESS) {
             val engine = tts
             if (engine != null) {
+                engine.setSpeechRate(speechRate)
                 val result = engine.setLanguage(Locale.CHINA)
                 if (result == TextToSpeech.LANG_MISSING_DATA ||
                     result == TextToSpeech.LANG_NOT_SUPPORTED

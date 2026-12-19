@@ -68,7 +68,7 @@ fun MarkdownText(
     modifier: Modifier = Modifier,
     baseStyle: TextStyle = MaterialTheme.typography.bodyLarge,
 ) {
-    val blocks = remember(text) { parseBlocksCached(text) }
+    val blocks = remember(text) { parseBlocksCached(wrapBareLatex(text)) }
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -816,4 +816,14 @@ private fun TableBlock(table: MdBlock.Table) {
             }
         }
     }
+}
+
+
+/** Wrap bare a_{n+1} / x^2 style latex (no $) so it typesets. */
+internal fun wrapBareLatex(text: String): String {
+    if (text.contains('$') || text.contains("```")) return text
+    val pattern = Regex(
+        """(?<![A-Za-z0-9_\\])([A-Za-z](?:_\{[^}]{1,24}\}|_[A-Za-z0-9]|\^\{[^}]{1,24}\}|\^[A-Za-z0-9])+)""",
+    )
+    return pattern.replace(text) { "\$" + it.value + "\$" }
 }

@@ -131,7 +131,7 @@ private val settingsSearchIndex = listOf(
     SettingsSearchEntry("讲义库", SettingsCategory.LEARN, "讲义库 讲义 课件 pptx html 导出讲义", 23),
     SettingsSearchEntry("项目式学习", SettingsCategory.LEARN, "项目式学习 pbl 项目 里程碑 动手 复盘", 23),
     SettingsSearchEntry("AI 同学", SettingsCategory.LEARN, "ai同学 同学 圆桌 小满", 6),
-    SettingsSearchEntry("深度求索 DeepSeek", SettingsCategory.MODEL, "deepseek 深度求索 思考 余额 智能路由 用量", 0),
+    SettingsSearchEntry("深度求索 DeepSeek", SettingsCategory.MODEL, "deepseek 深度求索 思考 思考展示 流式渐显 余额 智能路由 用量", 0),
     SettingsSearchEntry("Agent 工具", SettingsCategory.MODEL, "agent 工具 轮次 抓取 js 执行 复核 toolcall 子代理 委派 提问", 8),
     SettingsSearchEntry("联网搜索", SettingsCategory.MODEL, "联网 搜索 tavily 搜索密钥", 7),
     SettingsSearchEntry("向量检索模型", SettingsCategory.MODEL, "向量 embedding 嵌入 资料检索 语义", 9),
@@ -482,7 +482,7 @@ fun SettingsScreen(
                 "资料库 · $backup · 存储用量"
             }
         }
-        SettingsCategory.ABOUT -> "PLENARA 0.12.0 · 新手引导"
+        SettingsCategory.ABOUT -> "PLENARA 0.12.2 · 新手引导"
     }
 
     @Composable
@@ -867,7 +867,7 @@ fun SettingsScreen(
                 )
                 Text(
                     "学习页里也能随时切换；模型配置里的思考规则命中时以规则为准。" +
-                        "思考过程会以可折叠卡片显示在回答上方。",
+                        "思考展示：流式渐显（DeepSeek 式，完成后折叠）/卡片折叠/隐藏。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp),
@@ -886,8 +886,8 @@ fun SettingsScreen(
                 Spacer(Modifier.height(8.dp))
                 OptionChips(
                     options = listOf(
-                        "collapsed" to "折叠",
-                        "expanded" to "展开",
+                        "stream" to "流式渐显",
+                        "collapsed" to "卡片折叠",
                         "hidden" to "隐藏",
                     ),
                     selected = prefs.reasoningDisplay,
@@ -924,7 +924,7 @@ fun SettingsScreen(
                             "（思考 " +
                             DeepSeek.formatTokens(rows.sumOf { it.reasoningTokens }) +
                             "）tokens" +
-                            (rate?.let { " · 缓存命中 $it" } ?: "")
+                            " · 缓存命中 ${rate ?: "—"}"
                     }
                     Text(
                         usageLine("今日", todayRows),
@@ -2445,7 +2445,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(top = 4.dp),
             )
             Text(
-                "版本 0.12.0",
+                "版本 0.12.2",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 8.dp),
             )

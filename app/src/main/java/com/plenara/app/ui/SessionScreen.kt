@@ -111,6 +111,9 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -121,6 +124,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.plenara.app.PlenaraViewModel
+import com.plenara.app.agent.ThinkTags
 import com.plenara.app.agent.BackgroundTaskStatus
 import com.plenara.app.agent.DeepSeek
 import com.plenara.app.agent.MemoryParser
@@ -1340,7 +1344,7 @@ color = MaterialTheme.colorScheme.primary,
                 Text(
                     "本会话用量：输入 ${DeepSeek.formatTokens(sessionPrompt)} · " +
                         "输出 ${DeepSeek.formatTokens(sessionCompletion)} tokens" +
-                        (hitRate?.let { " · 缓存命中 $it" } ?: ""),
+                        " · 缓存命中 ${hitRate ?: "—"}",
                     style = MaterialTheme.typography.labelSmall
                         .copy(fontSize = 10.5.sp, lineHeight = 14.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1666,39 +1670,40 @@ color = MaterialTheme.colorScheme.primary,
                         }
                 }
                 if (followups.isNotEmpty()) {
-                    Row(
+                    Column(
                         modifier = centered.padding(
                             horizontal = 12.dp, vertical = 4.dp,
                         ),
-                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        LazyRow(
-                            modifier = Modifier.weight(1f),
+                        FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            items(
-                                followups,
-                                key = { it },
-                                contentType = { "followup" },
-                            ) { suggestion ->
+                            followups.forEach { suggestion ->
                                 AssistChip(
                                     onClick = { viewModel.send(suggestion) },
                                     label = {
                                         Text(
                                             suggestion,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                            maxLines = 3,
+                                            overflow = TextOverflow.Visible,
                                         )
                                     },
                                 )
                             }
                         }
-                        TextButton(
-                            onClick = {
-                                followupsDismissedFor =
-                                    lastAssistantForFollowups.id
-                            },
-                        ) { Text("关闭") }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    followupsDismissedFor =
+                                        lastAssistantForFollowups.id
+                                },
+                            ) { Text("关闭") }
+                        }
                     }
                 }
             }
@@ -3412,6 +3417,9 @@ private fun StreamingBubble(
     showAvatar: Boolean,
     motionLevel: String = "standard",
 ) {
+    val (visibleText, thinkText) = remember(text) { ThinkTags.split(text) }
+    val shownReasoning = listOf(reasoning, thinkText)
+        .filter { it.isNotBlank() }.joinToString("\n")
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Top,
@@ -3441,17 +3449,18 @@ private fun StreamingBubble(
                 SpeakerLabel(name = name, colorArgb = speakerColor)
                 Spacer(Modifier.height(4.dp))
             }
-            if (reasoning.isNotBlank() && reasoningDisplay != "hidden") {
+            if (shownReasoning.isNotBlank() && reasoningDisplay != "hidden") {
                 ReasoningCard(
-                    reasoning = reasoning,
-                    streaming = text.isBlank(),
+                    reasoning = shownReasoning,
+                    streaming = visibleText.isBlank(),
                     startedAt = startedAt,
-                    defaultExpanded = reasoningDisplay == "expanded" ||
-                        text.isBlank(),
+                    defaultExpanded = visibleText.isBlank(),
+                    style = reasoningDisplay,
+                    motionLevel = motionLevel,
                 )
                 Spacer(Modifier.height(6.dp))
             }
-            if (text.isBlank()) {
+            if (visibleText.isBlank()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(vertical = 3.dp),
@@ -3459,7 +3468,7 @@ private fun StreamingBubble(
                     TypingDots(motionLevel = motionLevel)
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        if (reasoning.isNotBlank()) {
+                        if (shownReasoning.isNotBlank()) {
                             "正在思考…"
                         } else {
                             "思考中…"
@@ -3478,7 +3487,7 @@ private fun StreamingBubble(
                     }
                 }
             } else {
-                MarkdownText(text = MemoryParser.stripForDisplay(text))
+                MarkdownText(text = MemoryParser.stripForDisplay(visibleText))
             }
         }
     }
@@ -3659,8 +3668,10 @@ private fun MessageRow(
                         reasoning = message.reasoning,
                         streaming = false,
                         startedAt = 0L,
-                        defaultExpanded = reasoningDisplay == "expanded",
+                        defaultExpanded = false,
                         reasoningTokens = message.reasoningTokens,
+                        style = reasoningDisplay,
+                        motionLevel = motionLevel,
                     )
                     Spacer(Modifier.height(6.dp))
                 }
@@ -3779,7 +3790,7 @@ private fun MessageRow(
                                 append("）")
                             }
                             append(" tokens")
-                            hitRate?.let { append(" · 缓存命中 $it") }
+                            append(" · 缓存命中 ${hitRate ?: "—"}")
                         }
                     }
                     Text(
@@ -3986,10 +3997,10 @@ private fun queryDisplayName(context: Context, uri: Uri): String? {
 }
 
 /**
- * Collapsible chain-of-thought card (DeepSeek reasoning_content).
- * While streaming it shows a live elapsed timer and stays expanded;
- * once the answer starts / for history it follows the user's
- * reasoningDisplay preference and can be tapped to expand.
+ * Chain-of-thought display (v0.12.1).
+ * style=stream: DeepSeek-style dot + 正在思考, streaming text with a
+ * bright tail fading into dimmer older text, auto-collapses to
+ * 已思考（用时 X 秒）› when done. style=collapsed: old card.
  */
 @Composable
 private fun ReasoningCard(
@@ -3998,61 +4009,137 @@ private fun ReasoningCard(
     startedAt: Long,
     defaultExpanded: Boolean,
     reasoningTokens: Int = 0,
+    style: String = "stream",
+    motionLevel: String = "standard",
 ) {
-    var expanded by remember(reasoning.length == 0, defaultExpanded) {
-        mutableStateOf(defaultExpanded)
-    }
-    // Auto-collapse when the answer starts arriving.
+    var expanded by remember(defaultExpanded) { mutableStateOf(defaultExpanded) }
+    var finishedSeconds by remember { mutableLongStateOf(0L) }
     LaunchedEffect(streaming) {
-        if (!streaming && !defaultExpanded) expanded = false
-        if (streaming) expanded = true
+        if (streaming) {
+            expanded = true
+        } else {
+            if (startedAt > 0L) {
+                finishedSeconds =
+                    ((System.currentTimeMillis() - startedAt) / 1000)
+                        .coerceAtLeast(1)
+            }
+            if (!defaultExpanded) expanded = false
+        }
     }
     var elapsedSeconds by remember(startedAt) { mutableLongStateOf(0L) }
     LaunchedEffect(streaming, startedAt) {
         if (streaming && startedAt > 0L) {
             while (true) {
                 elapsedSeconds =
-                    ((System.currentTimeMillis() - startedAt) / 1000).coerceAtLeast(0)
+                    ((System.currentTimeMillis() - startedAt) / 1000)
+                        .coerceAtLeast(0)
                 delay(500)
             }
         }
     }
-    val header = buildString {
-        append(if (streaming) "正在思考" else "思考过程")
-        if (streaming && elapsedSeconds > 0) append(" · ${elapsedSeconds}s")
-        if (!streaming && reasoningTokens > 0) {
-            append(" · ${DeepSeek.formatTokens(reasoningTokens)} tokens")
-        }
-        append(if (expanded) "  ▾" else "  ▸")
+    val header = when {
+        streaming -> "正在思考" +
+            if (elapsedSeconds > 0) " · ${elapsedSeconds}s" else ""
+        finishedSeconds > 0 -> "已思考（用时 ${finishedSeconds} 秒）"
+        reasoningTokens > 0 ->
+            "已思考 · ${DeepSeek.formatTokens(reasoningTokens)} tokens"
+        else -> "已思考"
     }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(
-                MaterialTheme.colorScheme.surfaceContainerHigh
-                    .copy(alpha = 0.52f),
-            )
-            .border(
-                0.8.dp,
-                MaterialTheme.colorScheme.outline.copy(alpha = 0.30f),
-                RoundedCornerShape(14.dp),
-            )
-            .clickable { expanded = !expanded }
-            .padding(horizontal = 11.dp, vertical = 9.dp),
-    ) {
-        Text(
-            text = header,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
-        )
-        if (expanded) {
+    if (style == "collapsed") {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                        .copy(alpha = 0.52f),
+                )
+                .border(
+                    0.8.dp,
+                    MaterialTheme.colorScheme.outline.copy(alpha = 0.30f),
+                    RoundedCornerShape(14.dp),
+                )
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 11.dp, vertical = 9.dp),
+        ) {
             Text(
-                text = reasoning.trim(),
-                style = MaterialTheme.typography.bodySmall,
+                text = header + if (expanded) "  ▾" else "  ▸",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
+            )
+            if (expanded) {
+                Text(
+                    text = reasoning.trim(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+        }
+        return
+    }
+    // Stream style: no card, dot + header, fading tail while streaming.
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { expanded = !expanded }
+                .padding(vertical = 2.dp, horizontal = 2.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(
+                        MaterialTheme.colorScheme.primary.copy(
+                            alpha = if (streaming) 1f else 0.45f,
+                        ),
+                    ),
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text = header + if (expanded) "  ▾" else "  ›",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+        if (expanded) {
+            val base = MaterialTheme.colorScheme.onSurfaceVariant
+            val text = reasoning.trim()
+            val annotated = remember(text, streaming, motionLevel) {
+                if (!streaming || motionLevel == "off" || text.length < 80) {
+                    AnnotatedString(text)
+                } else {
+                    // Bright tail: last chars near full alpha, older dim.
+                    buildAnnotatedString {
+                        val tailStart = (text.length - 160).coerceAtLeast(0)
+                        withStyle(SpanStyle(color = base.copy(alpha = 0.55f))) {
+                            append(text.substring(0, tailStart))
+                        }
+                        val tail = text.substring(tailStart)
+                        val step = (tail.length / 8).coerceAtLeast(1)
+                        var i = 0
+                        var band = 0
+                        while (i < tail.length) {
+                            val end = minOf(i + step, tail.length)
+                            val alpha = 0.6f + 0.4f * (band / 7f)
+                            withStyle(
+                                SpanStyle(color = base.copy(alpha = alpha)),
+                            ) { append(tail.substring(i, end)) }
+                            i = end
+                            band++
+                        }
+                    }
+                }
+            }
+            Text(
+                text = annotated,
+                style = MaterialTheme.typography.bodySmall,
+                color = base,
+                modifier = Modifier.padding(start = 14.dp, top = 4.dp),
             )
         }
     }

@@ -41,6 +41,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Slider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -68,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.plenara.app.agent.CoursePlayer
 import com.plenara.app.agent.DeckData
 import com.plenara.app.agent.DeckExport
 import com.plenara.app.agent.SlideData
@@ -94,6 +97,8 @@ fun DeckCard(
 ) {
     val context = LocalContext.current
     var showViewer by remember { mutableStateOf(false) }
+    // Course-player resume point (page step), kept across ask-and-return.
+    var savedStep by remember(deck) { mutableStateOf(0) }
     val firstSlide = deck.slides.firstOrNull()
     val ioScope = rememberCoroutineScope()
     val saveMarkdownLauncher = rememberLauncherForActivityResult(
@@ -224,7 +229,7 @@ fun DeckCard(
                     enabled = deck.slides.isNotEmpty(),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("全屏讲义")
+                    Text(if (savedStep > 0) "继续播放课程" else "播放课程")
                 }
                 OutlinedButton(
                     onClick = { shareDeckMarkdown(context, deck) },
@@ -288,6 +293,8 @@ fun DeckCard(
     if (showViewer && deck.slides.isNotEmpty()) {
         DeckViewerDialog(
             deck = deck,
+            initialStep = savedStep,
+            onPositionSaved = { savedStep = it },
             onDismiss = { showViewer = false },
             onAskAbout = onAskAbout?.let { ask ->
                 { text: String ->
@@ -302,79 +309,82 @@ fun DeckCard(
 private enum class DeckNarration { Idle, Playing, Paused, Finished, Failed }
 
 /**
- * Full-screen slide viewer: swipe or buttons to page, optional speaker
- * notes, and synchronized narration (note first, body as fallback; the
- * page turns when its narration finishes). The slide column is centered
- * and width-capped on wide screens; in landscape with notes on, notes sit
- * beside the slide. As a full-screen dialog it applies its own
- * system-bar insets. Leaving the viewer stops narration.
+ * Full-screen course player (v0.12.2): walks the deck as a timeline of
+ * focus steps — spotlight one element (rest dim, laser dot + underline),
+ * speak its narration segment, auto-advance through the whole lesson.
+ * Play/pause, prev/next step and page, seek bar, speed chips, tap an
+ * element to jump to its segment, ask-about pauses and saves the
+ * position so playback resumes after the answer. Completion page at
+ * the end. Leaving stops narration cleanly.
  */
 @Composable
 private fun DeckViewerDialog(
     deck: DeckData,
     onDismiss: () -> Unit,
     onAskAbout: ((String) -> Unit)? = null,
+    initialStep: Int = 0,
+    onPositionSaved: (Int) -> Unit = {},
 ) {
-    var index by remember(deck) { mutableStateOf(0) }
+    val steps = remember(deck) { CoursePlayer.timeline(deck) }
+    var stepIndex by remember(deck) {
+        mutableStateOf(initialStep.coerceIn(0, (steps.size - 1).coerceAtLeast(0)))
+    }
     var showNote by remember(deck) { mutableStateOf(false) }
     var narration by remember(deck) { mutableStateOf(DeckNarration.Idle) }
-    // Spotlight （聚光/激光指引）: one slide element is lit, the rest dim;
-    // tapping an element moves the laser pointer to it.
-    var spotlight by remember(deck) { mutableStateOf(false) }
-    var selectedElement by remember(deck) { mutableStateOf(0) }
+    var spotlight by remember(deck) { mutableStateOf(true) }
+    var speed by remember(deck) { mutableStateOf(1f) }
     val lastIndex = deck.slides.lastIndex
+    val currentStep = steps.getOrNull(stepIndex)
+    val index = currentStep?.page ?: 0
     val slide = deck.slides[index.coerceIn(0, lastIndex)]
     val elements = remember(slide) { deckSlideElements(slide) }
+    val selectedElement = currentStep?.focus ?: 0
     val adaptive = LocalAdaptive.current
     val sideBySideNotes = showNote && adaptive.isLandscape && adaptive.isWide
 
-    // A new page starts its spotlight on the first element.
-    LaunchedEffect(index) { selectedElement = 0 }
-
-    // Own speaker for the viewer: disposing it (leaving the page) shuts
-    // the engine down, so narration can never outlive the viewer.
     val speaker = rememberTtsSpeaker()
     DisposableEffect(speaker) {
-        onDispose { speaker.stop() }
-    }
-
-    // Speak one page, then turn to the next speakable page. Blank pages
-    // are skipped. The completion callback is invalidated by stop(), so
-    // pause/stop/manual paging cannot be overridden by a late callback.
-    lateinit var speakPage: (Int) -> Unit
-    speakPage = { fromPage ->
-        var target = fromPage
-        while (target <= lastIndex &&
-            narrationTextFor(deck.slides[target]).isBlank()
-        ) {
-            target++
+        onDispose {
+            onPositionSaved(stepIndex)
+            speaker.stop()
         }
-        if (target > lastIndex) {
+    }
+    LaunchedEffect(speed) { speaker.setSpeechRate(speed) }
+
+    lateinit var speakStep: (Int) -> Unit
+    speakStep = { target ->
+        val step = steps.getOrNull(target)
+        if (step == null) {
             narration = DeckNarration.Finished
+            onPositionSaved(0)
         } else {
-            index = target
+            stepIndex = target
             narration = DeckNarration.Playing
-            val page = target
-            speaker.speakTracked(narrationTextFor(deck.slides[page])) { success ->
+            speaker.speakTracked(step.say) { success ->
                 if (narration != DeckNarration.Playing) return@speakTracked
                 when {
                     !success && speaker.engineFailed ->
                         narration = DeckNarration.Failed
-                    page >= lastIndex -> narration = DeckNarration.Finished
-                    else -> speakPage(page + 1)
+                    target >= steps.lastIndex -> {
+                        narration = DeckNarration.Finished
+                        onPositionSaved(0)
+                    }
+                    else -> speakStep(target + 1)
                 }
             }
         }
     }
 
     fun playNarration() {
-        // Resume re-reads the current page from its start (Android TTS
-        // has no true pause); after finishing, play restarts at page 1.
-        speakPage(if (narration == DeckNarration.Finished) 0 else index)
+        spotlight = true
+        speakStep(
+            if (narration == DeckNarration.Finished) 0 else stepIndex,
+        )
     }
 
     fun pauseNarration() {
         narration = DeckNarration.Paused
+        onPositionSaved(stepIndex)
         speaker.stop()
     }
 
@@ -383,18 +393,27 @@ private fun DeckViewerDialog(
         speaker.stop()
     }
 
-    fun goToPage(target: Int) {
-        val clamped = target.coerceIn(0, lastIndex)
-        if (clamped == index) return
-        index = clamped
+    fun goToStep(target: Int) {
+        val clamped = target.coerceIn(0, (steps.size - 1).coerceAtLeast(0))
+        stepIndex = clamped
+        onPositionSaved(clamped)
         when (narration) {
-            // Keep voice and page in sync when paging mid-narration.
-            DeckNarration.Playing -> speakPage(clamped)
+            DeckNarration.Playing -> speakStep(clamped)
             DeckNarration.Finished, DeckNarration.Failed ->
                 narration = DeckNarration.Idle
-            // Paused stays paused; resume reads the newly shown page.
             DeckNarration.Idle, DeckNarration.Paused -> Unit
         }
+    }
+
+    fun goToPage(target: Int) {
+        val page = target.coerceIn(0, lastIndex)
+        val step = CoursePlayer.firstStepOfPage(steps, page)
+        if (step >= 0) goToStep(step)
+    }
+
+    fun selectElement(element: Int) {
+        val step = CoursePlayer.stepForElement(steps, index, element)
+        if (step >= 0) goToStep(step)
     }
 
     Dialog(
@@ -471,9 +490,7 @@ private fun DeckViewerDialog(
                                             index = index,
                                             spotlight = spotlight,
                                             selectedElement = selectedElement,
-                                            onSelectElement = {
-                                                selectedElement = it
-                                            },
+                                            onSelectElement = { selectElement(it) },
                                         )
                                     }
                                     Spacer(Modifier.width(16.dp))
@@ -501,9 +518,7 @@ private fun DeckViewerDialog(
                                         index = index,
                                         spotlight = spotlight,
                                         selectedElement = selectedElement,
-                                        onSelectElement = {
-                                            selectedElement = it
-                                        },
+                                        onSelectElement = { selectElement(it) },
                                     )
                                     if (showNote) {
                                         HorizontalDivider(
@@ -518,23 +533,128 @@ private fun DeckViewerDialog(
                         }
                     }
 
+                    if (narration == DeckNarration.Finished) {
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme
+                                    .primaryContainer,
+                            ),
+                            elevation = CardDefaults.cardElevation(
+                                defaultElevation = 0.dp,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "课程完成",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = "接下来做测验检验、或用闪卡复习；" +
+                                        "也可以重播整课、就本课提问。",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Row(
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Button(onClick = { playNarration() }) {
+                                        Text("重播整课")
+                                    }
+                                    if (onAskAbout != null) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                onAskAbout?.invoke(
+                                                    deck.title.ifBlank { "本课" },
+                                                )
+                                            },
+                                        ) {
+                                            Text("就本课提问")
+                                        }
+                                    }
+                                    TextButton(onClick = onDismiss) {
+                                        Text("完成")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (steps.isNotEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "${stepIndex + 1}/${steps.size} 段",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Slider(
+                                value = stepIndex.toFloat(),
+                                onValueChange = { goToStep(it.toInt()) },
+                                valueRange = 0f..steps.lastIndex.toFloat()
+                                    .coerceAtLeast(1f),
+                                steps = (steps.size - 2).coerceAtLeast(0),
+                                modifier = Modifier.weight(1f),
+                            )
+                            listOf(0.75f, 1f, 1.25f, 1.5f).forEach { rate ->
+                                TextButton(
+                                    onClick = { speed = rate },
+                                    contentPadding =
+                                        androidx.compose.foundation.layout
+                                            .PaddingValues(horizontal = 4.dp),
+                                ) {
+                                    Text(
+                                        text = "${rate}x",
+                                        style = MaterialTheme.typography
+                                            .labelMedium,
+                                        fontWeight = if (speed == rate) {
+                                            FontWeight.Bold
+                                        } else {
+                                            FontWeight.Normal
+                                        },
+                                        color = if (speed == rate) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme
+                                                .onSurfaceVariant
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        LinearProgressIndicator(
+                            progress = {
+                                CoursePlayer.progress(stepIndex, steps.size)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "朗读讲义",
+                                text = "课程播放",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
                                 text = when (narration) {
-                                    DeckNarration.Idle -> "优先朗读备注，没有备注时读正文"
+                                    DeckNarration.Idle ->
+                                        "逐个聚光讲解，自动连播整课"
                                     DeckNarration.Playing ->
-                                        "正在朗读第 ${index + 1} 页，读完自动翻页"
-                                    DeckNarration.Paused -> "已暂停，继续将重读本页"
-                                    DeckNarration.Finished -> "朗读完成"
+                                        "讲解第 ${index + 1} 页 · 第 ${stepIndex + 1}/${steps.size} 段"
+                                    DeckNarration.Paused -> "已暂停，继续将重读本段"
+                                    DeckNarration.Finished -> "课程播放完成"
                                     DeckNarration.Failed -> "语音引擎不可用"
                                 },
                                 style = MaterialTheme.typography.labelMedium,
@@ -599,24 +719,16 @@ private fun DeckViewerDialog(
                         )
                         if (spotlight) {
                             TextButton(
-                                onClick = {
-                                    selectedElement =
-                                        (selectedElement - 1)
-                                            .coerceAtLeast(0)
-                                },
-                                enabled = selectedElement > 0,
+                                onClick = { goToStep(stepIndex - 1) },
+                                enabled = stepIndex > 0,
                             ) {
-                                Text("上一个")
+                                Text("上一段")
                             }
                             TextButton(
-                                onClick = {
-                                    selectedElement =
-                                        (selectedElement + 1)
-                                            .coerceAtMost(elements.lastIndex)
-                                },
-                                enabled = selectedElement < elements.lastIndex,
+                                onClick = { goToStep(stepIndex + 1) },
+                                enabled = stepIndex < steps.lastIndex,
                             ) {
-                                Text("下一个")
+                                Text("下一段")
                             }
                             Spacer(Modifier.weight(1f))
                             if (onAskAbout != null) {
@@ -625,6 +737,7 @@ private fun DeckViewerDialog(
                                         elements.getOrNull(selectedElement)
                                             ?.takeIf { it.isNotBlank() }
                                             ?.let { text ->
+                                                pauseNarration()
                                                 onAskAbout?.invoke(text)
                                             }
                                     },
@@ -774,7 +887,7 @@ private fun SlideBody(
                     .alpha(if (selected) 1f else 0.38f),
             ) {
                 LaserPointerDot(active = selected)
-                Box(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f)) {
                     if (elementIndex == 0 && slide.title.isNotBlank()) {
                         Text(
                             text = element,
@@ -787,9 +900,33 @@ private fun SlideBody(
                             baseStyle = MaterialTheme.typography.bodyLarge,
                         )
                     }
+                    FocusUnderline(active = selected)
                 }
             }
         }
+    }
+}
+
+/** Animated underline sweeping under the focused element. */
+@Composable
+private fun FocusUnderline(active: Boolean) {
+    val motionEnabled = rememberMotionEnabled()
+    val fraction by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (motionEnabled) 320 else 0,
+        ),
+        label = "focusUnderline",
+    )
+    if (fraction > 0f) {
+        Spacer(Modifier.height(6.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(fraction)
+                .height(3.dp)
+                .clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.primary),
+        )
     }
 }
 
@@ -928,21 +1065,6 @@ private fun shareDeckMarkdown(context: Context, deck: DeckData) {
     }
     runCatching {
         context.startActivity(Intent.createChooser(intent, "导出 Markdown"))
-    }
-}
-
-/**
- * Narration text for one slide: the speaker note when present, otherwise
- * the body, prefixed with the slide title so the listener can follow page
- * turns. Blank when the slide has nothing speakable.
- */
-private fun narrationTextFor(slide: SlideData): String {
-    val main = slide.note.trim().ifBlank { slide.body.trim() }
-    val title = slide.title.trim()
-    return when {
-        main.isBlank() -> title
-        title.isBlank() -> main
-        else -> "$title。$main"
     }
 }
 
