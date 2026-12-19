@@ -11,6 +11,10 @@ import androidx.lifecycle.viewModelScope
 import com.plenara.app.agent.BackgroundTaskStatus
 import com.plenara.app.agent.BackgroundTasks
 import com.plenara.app.agent.BackupCrypto
+import com.plenara.app.agent.Classmate
+import com.plenara.app.agent.Classroom
+import com.plenara.app.agent.ClassroomAnswer
+import com.plenara.app.agent.ClassroomQuizOutcome
 import com.plenara.app.agent.DeckData
 import com.plenara.app.agent.PblMilestoneStatus
 import com.plenara.app.agent.PblProject
@@ -8966,7 +8970,11 @@ body.toRequestBody("application/json".toMediaType()),
                         appendLine("```")
                     }
                     appendLine()
-                    append("先看讲义，再做测验，最后用闪卡复习。")
+                    append(
+                        "点讲义卡上的「进入课堂」开始上课：" +
+                            "老师聚光讲解、同学讨论、互动答题、小测总结一节课走完；" +
+                            "也可以先看讲义，再做测验，最后用闪卡复习。",
+                    )
                 }
                 persistAssistantReply(
                     sessionId,
@@ -9009,6 +9017,149 @@ body.toRequestBody("application/json".toMediaType()),
         }
         backgroundJobs[taskId] = job
         generationJob = job
+    }
+
+    // ---- Classroom mode (v0.13.0) ----
+
+    /**
+     * One AI-classmate line for the current slide; null = stay silent
+     * (no model, timeout, junk output). Never throws into the stage.
+     */
+    suspend fun classroomClassmateLine(
+        classmate: Classmate,
+        deck: DeckData,
+        slide: SlideData?,
+    ): String? {
+        val raw = slotOneShot(
+            ModelSlot.CONTENT,
+            Classroom.classmatePrompt(
+                classmate,
+                deck.title.ifBlank { "本节课" },
+                slide,
+            ),
+            timeoutMs = 30_000,
+        )
+        return Classroom.parseOneLine(raw, maxChars = 90)
+    }
+
+    /** Teacher answer to a raised-hand question; null degrades. */
+    suspend fun classroomTeacherAnswer(
+        teacherName: String,
+        deck: DeckData,
+        slide: SlideData?,
+        question: String,
+    ): String? {
+        val raw = slotOneShot(
+            ModelSlot.CONTENT,
+            Classroom.teacherAnswerPrompt(
+                teacherName,
+                deck.title.ifBlank { "本节课" },
+                slide,
+                question,
+            ),
+            timeoutMs = 60_000,
+        )
+        return Classroom.parseOneLine(raw, maxChars = 420)
+    }
+
+    /** Interaction question for a slide; null -> local fallback. */
+    suspend fun classroomInteractionQuestion(
+        deck: DeckData,
+        slide: SlideData?,
+    ): String? {
+        val raw = slotOneShot(
+            ModelSlot.CONTENT,
+            Classroom.interactionPrompt(
+                deck.title.ifBlank { "本节课" },
+                slide,
+            ),
+            timeoutMs = 30_000,
+        )
+        return Classroom.parseOneLine(raw, maxChars = 140)
+    }
+
+    /** Teacher feedback on an interaction answer; null degrades. */
+    suspend fun classroomFeedback(
+        question: String,
+        answer: String,
+        slide: SlideData?,
+    ): String? {
+        val raw = slotOneShot(
+            ModelSlot.CONTENT,
+            Classroom.feedbackPrompt(question, answer, slide),
+            timeoutMs = 45_000,
+        )
+        return Classroom.parseOneLine(raw, maxChars = 260)
+    }
+
+    /**
+     * Classroom quiz items (出题槽位）; empty list degrades to a
+     * spoken recap beat instead of blocking the lesson.
+     */
+    suspend fun classroomQuiz(deck: DeckData): List<QuizData> {
+        val raw = slotOneShot(
+            ModelSlot.QUIZ,
+            Classroom.quizPrompt(deck, count = 3),
+            timeoutMs = 90_000,
+        ) ?: return emptyList()
+        return extractBlocks(raw, "plenara-quiz")
+            .mapNotNull { BlockParser.parseQuiz(it) }
+            .take(4)
+    }
+
+    /**
+     * Teacher summary + flashcards block; null -> local recap text.
+     * The raw text is returned so a plenara-cards block inside it
+     * becomes review cards when the record is persisted.
+     */
+    suspend fun classroomSummary(
+        deck: DeckData,
+        answers: List<ClassroomAnswer>,
+        outcomes: List<ClassroomQuizOutcome>,
+    ): String? = slotOneShot(
+        ModelSlot.CONTENT,
+        Classroom.summaryPrompt(deck, answers, outcomes),
+        timeoutMs = 90_000,
+    )?.trim()?.takeIf { it.isNotBlank() }
+
+    /**
+     * Persists the after-class record into the current session
+     * (creating one when the classroom was entered from the deck
+     * library), reusing the normal reply pipeline so flashcards in
+     * the summary land in the review deck.
+     */
+    fun saveClassroomRecord(deckTitle: String, recordMarkdown: String) {
+        if (recordMarkdown.isBlank()) return
+        viewModelScope.launch {
+            val currentPrefs = settingsStore.currentPrefs()
+            val now = System.currentTimeMillis()
+            val sessionId = _currentSessionId.value
+                ?: dao.insertSession(
+                    SessionEntity(
+                        title = ("课堂：" + deckTitle).take(24),
+                        createdAt = now,
+                        updatedAt = now,
+                        mode = _selectedMode.value,
+                        depth = _selectedDepth.value,
+                        roundtable = false,
+                        sourceIdsJson = "[]",
+                        webSearch = false,
+                        configId = _selectedConfigId.value,
+                        autoDeleteDays = currentPrefs.autoDeleteDefaultDays,
+                    ),
+                ).also { _currentSessionId.value = it }
+            persistAssistantReply(
+                sessionId,
+                CompletionResult(
+                    text = recordMarkdown,
+                    model = "课堂模式",
+                ),
+                currentPrefs,
+                null,
+            )
+            awardXp(8)
+            _notice.value = "课堂纪要已存入会话"
+        }
     }
 
     // ---- @资料 / @文件夹 ----
