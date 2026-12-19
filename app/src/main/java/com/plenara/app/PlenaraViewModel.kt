@@ -7092,8 +7092,11 @@ body.toRequestBody("application/json".toMediaType()),
         }
     }
 
-    fun addMcpServer() {
-        _mcpEditingDraft.value = com.plenara.app.ui.McpServerDraft(id = null)
+    fun addMcpServer(
+        draft: com.plenara.app.ui.McpServerDraft =
+            com.plenara.app.ui.McpServerDraft(id = null),
+    ) {
+        _mcpEditingDraft.value = draft
     }
 
     fun editMcpServer(id: String) {
