@@ -16,6 +16,11 @@
          Android 8+ also needs the per-app unknown-sources grant, which
          the update UI checks and guides the user through. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Background long tasks (full-lesson generation etc.): foreground
+         service keep-alive. Android 14+ also requires the type-specific
+         permission matching foregroundServiceType="dataSync" below. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <!-- Voice input via the system speech recognizer; TTS for audio lessons. -->
     <queries>
@@ -91,6 +96,14 @@
                 <action android:name="android.intent.action.TIME_SET" />
             </intent-filter>
         </receiver>
+
+        <!-- Background long-task keep-alive (agent/BackgroundTaskService.kt).
+             Only this app starts it; dataSync type matches the
+             FOREGROUND_SERVICE_DATA_SYNC permission above. -->
+        <service
+            android:name=".agent.BackgroundTaskService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- Home-screen widget. -->
         <receiver
