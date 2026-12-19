@@ -307,6 +307,8 @@ data class AppPreferences(
     val classroomClassmateCount: Int = 2,
     /** Teacher narration voice during classroom lessons. */
     val classroomVoiceEnabled: Boolean = true,
+    /** Suggested follow-up chips after replies (default on). */
+    val followupSuggestionsEnabled: Boolean = true,
 ) {
     /** The active profile, falling back to the first one if the id is stale. */
     fun activeProfile(): ProviderProfile? =
@@ -613,6 +615,7 @@ fun AppPreferences.toJson(): String {
         classroomClassmateCount.coerceIn(1, 3),
     )
     root.put("classroomVoiceEnabled", classroomVoiceEnabled)
+    root.put("followupSuggestionsEnabled", followupSuggestionsEnabled)
     root.put(
         "quizResultsJson",
         quizResultsJson.takeIf {
@@ -941,6 +944,10 @@ fun appPreferencesFromJson(json: String): AppPreferences {
         classroomVoiceEnabled = bool(
             "classroomVoiceEnabled",
             defaults.classroomVoiceEnabled,
+        ),
+        followupSuggestionsEnabled = bool(
+            "followupSuggestionsEnabled",
+            defaults.followupSuggestionsEnabled,
         ),
     )
 }
