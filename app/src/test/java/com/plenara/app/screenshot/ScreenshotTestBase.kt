@@ -2,16 +2,15 @@ package com.plenara.app.screenshot
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Looper
+import android.view.View
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onRoot
@@ -19,6 +18,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import com.plenara.app.PlenaraViewModel
 import com.plenara.app.agent.ConceptDiagnosis
@@ -51,6 +51,7 @@ import com.plenara.app.ui.PlenaraTheme
 import com.plenara.app.ui.ProvideAdaptive
 import java.io.File
 import java.util.Calendar
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertTrue
@@ -68,14 +69,16 @@ import org.robolectric.Shadows
  *
  * 确定性：
  * - prefs.motionLevel="off" 且 LocalMotionLevel="off"（入场/无限动画全关）；
- * - compose 主时钟 autoAdvance=true（框架默认）：autoAdvance=false 时
- *   waitForIdle / performClick / performScrollTo 内部的 idle 等待在有
- *   待处理帧（有限动画、StateFlow 回流触发的重组、未门控的
- *   CircularProgressIndicator 等）时永远等不到 idle，CI 26 张全
- *   ComposeTimeout。autoAdvance=true 时框架在等待 idle 时自动推进
- *   虚拟时钟，有限动画跑完、无限动画被 InfiniteAnimationPolicy
- *   取消，不再卡死。截图前仍固定推进时钟 + 泵主 Looper + 短暂
- *   sleep，且 capture 不再调用 waitForIdle（见 capture 注释）；
+ * - compose 主时钟 autoAdvance=true（框架默认），节点查询/点击走
+ *   runWithoutImplicitWait（见 nodeExists/clickText），不依赖
+ *   waitForIdle 的隐式同步；
+ * - 抓图不用 captureToImage：它先 forceRedraw 注册帧提交/onDraw
+ *   回调并等一个帧驱动的绘制 pass（2000ms 超时），而 Robolectric
+ *   没有帧循环、绘制 pass 永不发生（Compose 源码
+ *   RobolectricIdlingStrategy 注明 "Draw passes don't happen"），
+ *   故每张必 ComposeTimeout，与 autoAdvance/动画门控无关——这正是
+ *   CI 26 张全败的根因。改走 decorView.draw(Canvas) 同步绘制
+ *   （NATIVE graphics 真实栅格化），见 capture 注释；
  * - 假数据时间锚定「今天 00:00 + 固定偏移」（到期/连续天数/相对标签
  *   不随运行时刻漂移；今日页问候语与日期行仍是墙钟，见交付说明）；
  * - 无网络（假 profile 的 encryptedKey 是不可解密的占位串，KeystoreCrypto
@@ -109,16 +112,15 @@ abstract class ScreenshotTestBase {
 
     @After
     fun tearDownViewModel() {
-        // ViewModel 未进 ViewModelStore，手动触发 onCleared 取消
-        // viewModelScope，避免 init 里的周期任务跨测试累积。
-        viewModel?.let { vm ->
-            runCatching {
-                val method = androidx.lifecycle.ViewModel::class.java
-                    .getDeclaredMethod("onCleared")
-                method.isAccessible = true
-                method.invoke(vm)
-            }
-        }
+        // ViewModel 未进 ViewModelStore，必须手动取消 viewModelScope：
+        // 反射调 onCleared() 并不会取消 scope（scope 取消在
+        // ViewModel.clear() 里，onCleared 只是回调），旧写法下每个
+        // 截图 VM 的 Eagerly 流收集 + widget 60s 循环全部泄漏在共享
+        // sandbox 里，后续用例每次写库/写 prefs 都要喂全部遗留 VM，
+        // 主 looper 与 Room 执行器越积越堵（mine 的 growth 等待
+        // 超时即疑似此因）。直接 cancel scope，与
+        // ExportImportRobolectricTest 的 tearDown 一致。
+        viewModel?.viewModelScope?.cancel()
         viewModel = null
     }
 
@@ -307,13 +309,21 @@ abstract class ScreenshotTestBase {
 
     /** 文本节点是否存在（合并树优先，未合并树兜底）；查询异常视为不存在。 */
     protected fun nodeExists(text: String): Boolean =
+        // runWithoutImplicitWait：fetchSemanticsNodes 默认先
+        // waitForIdle 隐式同步，Robolectric 暂停 looper 下该等待
+        // 可能超时并被误判为节点不存在；这里已有 settle/轮询泵送，
+        // 直接读当前语义树即可。
         runCatching {
-            composeRule.onAllNodesWithText(text)
-                .fetchSemanticsNodes().isNotEmpty()
+            composeRule.runWithoutImplicitWait {
+                composeRule.onAllNodesWithText(text)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
         }.getOrDefault(false) ||
             runCatching {
-                composeRule.onAllNodesWithText(text, useUnmergedTree = true)
-                    .fetchSemanticsNodes().isNotEmpty()
+                composeRule.runWithoutImplicitWait {
+                    composeRule.onAllNodesWithText(text, useUnmergedTree = true)
+                        .fetchSemanticsNodes().isNotEmpty()
+                }
             }.getOrDefault(false)
 
     /** 断言的容错替代：找不到只警告，返回是否存在。 */
@@ -338,7 +348,9 @@ abstract class ScreenshotTestBase {
         }
         repeat(6) {
             runCatching {
-                composeRule.onRoot().performTouchInput { swipeUp() }
+                composeRule.runWithoutImplicitWait {
+                    composeRule.onRoot().performTouchInput { swipeUp() }
+                }
             }.onFailure { e ->
                 println("警告：上滑查找「$text」失败（${e.javaClass.simpleName}: ${e.message}）")
             }
@@ -353,10 +365,14 @@ abstract class ScreenshotTestBase {
     protected fun clickText(text: String): Boolean {
         if (!awaitNode(text)) return false
         val clicked = runCatching {
-            composeRule.onAllNodesWithText(text)[0].performClick()
+            composeRule.runWithoutImplicitWait {
+                composeRule.onAllNodesWithText(text)[0].performClick()
+            }
         }.recoverCatching {
-            composeRule.onAllNodesWithText(text, useUnmergedTree = true)[0]
-                .performClick()
+            composeRule.runWithoutImplicitWait {
+                composeRule.onAllNodesWithText(text, useUnmergedTree = true)[0]
+                    .performClick()
+            }
         }.onFailure { e ->
             println("警告：点击「$text」失败（${e.javaClass.simpleName}: ${e.message}），继续截图")
         }.isSuccess
@@ -368,10 +384,14 @@ abstract class ScreenshotTestBase {
     protected fun scrollToText(text: String): Boolean {
         if (!awaitNode(text)) return false
         val scrolled = runCatching {
-            composeRule.onAllNodesWithText(text)[0].performScrollTo()
+            composeRule.runWithoutImplicitWait {
+                composeRule.onAllNodesWithText(text)[0].performScrollTo()
+            }
         }.recoverCatching {
-            composeRule.onAllNodesWithText(text, useUnmergedTree = true)[0]
-                .performScrollTo()
+            composeRule.runWithoutImplicitWait {
+                composeRule.onAllNodesWithText(text, useUnmergedTree = true)[0]
+                    .performScrollTo()
+            }
         }.onFailure { e ->
             println("警告：滚动到「$text」失败（${e.javaClass.simpleName}: ${e.message}），继续截图")
         }.isSuccess
@@ -383,17 +403,64 @@ abstract class ScreenshotTestBase {
         Shadows.shadowOf(Looper.getMainLooper()).idle()
     }
 
+    /** 同步绘制 Activity 的 decorView 到位图（见 capture 注释）。 */
+    private fun drawDecorView(): Bitmap {
+        val decor = composeRule.activity.window.decorView
+        if (decor.width <= 0 || decor.height <= 0) {
+            // Robolectric 下窗口可能尚未 measure/layout：按显示
+            // 指标（qualifiers w411dp-h891dp）手动量测布局一次，
+            // 否则 draw 只会得到 0 尺寸/空白。
+            val metrics = decor.resources.displayMetrics
+            val width = metrics.widthPixels.coerceAtLeast(1)
+            val height = metrics.heightPixels.coerceAtLeast(1)
+            decor.measure(
+                View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+            )
+            decor.layout(0, 0, decor.measuredWidth, decor.measuredHeight)
+        }
+        check(decor.width > 0 && decor.height > 0) {
+            "decorView 尺寸为 0：${decor.width}x${decor.height}"
+        }
+        val bitmap = Bitmap.createBitmap(
+            decor.width, decor.height, Bitmap.Config.ARGB_8888,
+        )
+        decor.draw(Canvas(bitmap))
+        return bitmap
+    }
+
+    /** 抽样统计与左上角背景色不同的像素数，防空白图假绿。 */
+    private fun sampledNonBackgroundPixels(bitmap: Bitmap): Int {
+        val background = bitmap.getPixel(0, 0)
+        val stepX = (bitmap.width / 64).coerceAtLeast(1)
+        val stepY = (bitmap.height / 64).coerceAtLeast(1)
+        var count = 0
+        var y = 0
+        while (y < bitmap.height) {
+            var x = 0
+            while (x < bitmap.width) {
+                if (bitmap.getPixel(x, y) != background) count++
+                x += stepX
+            }
+            y += stepY
+        }
+        return count
+    }
+
     /**
-     * 固定推进时钟后抓根节点存 PNG，并断言至少一份文件非空。
+     * 固定推进时钟后同步绘制 decorView 存 PNG，并断言位图非空、
+     * 非纯色（真渲染出内容，而非空白图凑绿）。
      *
-     * 不调用 waitForIdle：它在有待处理帧 / 无限动画
-     * （CircularProgressIndicator 等）时可能永远等不到 idle 而
-     * ComposeTimeout——这正是 CI 26 张全败的主因。改为推进虚拟
-     * 时钟 + 泵主 Looper + 短暂真实 sleep 后直接 captureToImage
-     * （Robolectric 下同步绘制根视图）；抓图抛异常（如
-     * IllegalState）时 settle 后重试一次。
+     * 不用 captureToImage：它内部先 forceRedraw——注册帧提交/
+     * onDraw 回调并等一个帧驱动的绘制 pass（默认 2000ms 超时抛
+     * ComposeTimeoutException）；Robolectric 没有帧循环、绘制
+     * pass 永不发生（Compose 源码 RobolectricIdlingStrategy
+     * 注明 "Draw passes don't happen"），故在 Robolectric 下
+     * 每张必超时，与 autoAdvance、动画门控、waitForIdle 均无关。
+     * 这正是 CI 26 张截图全败的根因（无状态的诊断卡/周报也败，
+     * 排除 VM/DataStore 因素）。改走 View.draw(Canvas)：当前
+     * 线程同步绘制，NATIVE graphics 模式真实栅格化，不等帧。
      */
-    @OptIn(ExperimentalTestApi::class)
     protected fun capture(page: String, dark: Boolean) {
         advanceClock(1_500)
         idleMain()
@@ -401,17 +468,20 @@ abstract class ScreenshotTestBase {
         idleMain()
         advanceClock(200)
         idleMain()
-        val bitmap = runCatching {
-            composeRule.onRoot().captureToImage().asAndroidBitmap()
-        }.recoverCatching { e ->
-            println(
-                "警告：首次抓图失败（${e.javaClass.simpleName}: ${e.message}），" +
-                    "settle 后重试：$page",
-            )
-            settle(500)
-            composeRule.onRoot().captureToImage().asAndroidBitmap()
-        }.getOrThrow()
+        val bitmap = runCatching { drawDecorView() }
+            .recoverCatching { e ->
+                println(
+                    "警告：首次抓图失败（${e.javaClass.simpleName}: ${e.message}），" +
+                        "settle 后重试：$page",
+                )
+                settle(500)
+                drawDecorView()
+            }.getOrThrow()
         assertTrue("截图位图为空：$page", bitmap.width > 0 && bitmap.height > 0)
+        assertTrue(
+            "截图为纯色空白图（未真渲染）：$page ${bitmap.width}x${bitmap.height}",
+            sampledNonBackgroundPixels(bitmap) > 20,
+        )
         // 主目录：系统属性（workflow/build.gradle.kts 均未设置）或
         // build/screenshots（相对 app 模块 = workflow 上传的
         // app/build/screenshots）。镜像一份到 build/screenshots，
