@@ -10,6 +10,11 @@ that restriction ("可以参考任何东西，但必须是原创，可大改"): 
 any product may inspire PLENARA, but code, UI, and prompts must remain
 original — nothing copied from OpenMAIC or anywhere else.
 
+## v0.11.3（2026-12-19）：MCP 预设 + 界面扁平化
+
+MCP 添加服务器改预设选择：Notion 官方托管（https://mcp.notion.com/mcp）与 GitHub 官方远程预填名称/地址，空白自定义保留；预设只播种编辑草稿，保存前可改，已有服务器数据不动。托管授权走请求头 Authorization: Bearer 令牌（Notion 令牌经 OAuth 获得，应用不代跑 OAuth 流程，预设与编辑页均明示，无令牌测试连接返回未授权）。
+视觉扁平化（用户：不要显立体的）：全站去阴影（.shadow 清零、卡片 elevation 0）、强渐变收敛为纯色（Hero/主按钮/气泡/发送/头像/底栏/图表/卡片头）、去光晕（aurora 光池、状态点/头像高光/等级环发光层/语音核心径向渐变）；今日 Hero 纯色块 + 去装饰 Canvas，层级靠色块、细描边、留白。亮色防洗白数值保留，深色色阶不变；零点击延迟、键盘、功能、设置分类不变。
+
 ## v0.11.2（2026-12-18）：对话主页 + 视觉精修
 
 主页改为对话页（默认 tab 学习、顺序 学习/今日/复习/我的，深链不变）；全应用视觉精修一轮：对话页（顶栏/气泡/头像/时间戳/输入栏/空状态/chips/工具时间线/流式指示）、设计系统（卡片描边阴影、按钮 chip、底栏选中态、aurora 亮色治理、亮色色板对比度）、今日/复习/我的统一风格。只改视觉数值，功能零删减；零点击延迟、键盘稳定、单字图标禁令不变。
