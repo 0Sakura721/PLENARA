@@ -437,7 +437,7 @@ fun ClassroomDialog(
         started = true
         playing = true
         invalidate()
-        enterSegment(0, autoplay = true)
+        enterSegment(0, true)
     }
 
     fun pauseLesson() {
@@ -455,21 +455,21 @@ fun ClassroomDialog(
         playing = true
         invalidate()
         when (segment?.phase) {
-            ClassroomPhase.INTRO -> enterSegment(0, autoplay = true)
+            ClassroomPhase.INTRO -> enterSegment(0, true)
             ClassroomPhase.LECTURE -> speakLectureStep()
             ClassroomPhase.INTERACTION -> when {
                 interactionDone ->
-                    enterSegment(segmentIndex + 1, autoplay = true)
+                    enterSegment(segmentIndex + 1, true)
                 awaitingAnswer -> Unit
-                else -> enterSegment(segmentIndex, autoplay = true)
+                else -> enterSegment(segmentIndex, true)
             }
             ClassroomPhase.QUIZ ->
                 if (!quizLoaded) {
-                    enterSegment(segmentIndex, autoplay = true)
+                    enterSegment(segmentIndex, true)
                 }
             ClassroomPhase.SUMMARY ->
                 if (summaryDisplay == null) {
-                    enterSegment(segmentIndex, autoplay = true)
+                    enterSegment(segmentIndex, true)
                 }
             null -> Unit
         }
@@ -479,7 +479,7 @@ fun ClassroomDialog(
         invalidate()
         busy = false
         awaitingAnswer = false
-        enterSegment(segmentIndex + 1, autoplay = playing)
+        enterSegment(segmentIndex + 1, playing)
     }
 
     fun saveRecordAndExit() {
