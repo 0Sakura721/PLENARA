@@ -295,6 +295,18 @@ data class AppPreferences(
      * after process death; single-choice keeps using quiz_attempts.
      */
     val quizResultsJson: String = "{}",
+    // ---- v0.13 classroom mode ----
+    /**
+     * Classroom mode master switch (default on): off hides the
+     * 进入课堂 entry, leaving only the plain deck player.
+     */
+    val classroomModeEnabled: Boolean = true,
+    /** AI classmates speak during classroom lessons (default on). */
+    val classroomClassmatesEnabled: Boolean = true,
+    /** How many AI classmates sit in the classroom (1..3). */
+    val classroomClassmateCount: Int = 2,
+    /** Teacher narration voice during classroom lessons. */
+    val classroomVoiceEnabled: Boolean = true,
 ) {
     /** The active profile, falling back to the first one if the id is stale. */
     fun activeProfile(): ProviderProfile? =
@@ -594,6 +606,13 @@ fun AppPreferences.toJson(): String {
         } ?: "",
     )
     root.put("roundtableClassmateEnabled", roundtableClassmateEnabled)
+    root.put("classroomModeEnabled", classroomModeEnabled)
+    root.put("classroomClassmatesEnabled", classroomClassmatesEnabled)
+    root.put(
+        "classroomClassmateCount",
+        classroomClassmateCount.coerceIn(1, 3),
+    )
+    root.put("classroomVoiceEnabled", classroomVoiceEnabled)
     root.put(
         "quizResultsJson",
         quizResultsJson.takeIf {
@@ -907,5 +926,21 @@ fun appPreferencesFromJson(json: String): AppPreferences {
         quizResultsJson = str("quizResultsJson", defaults.quizResultsJson)
             .takeIf { runCatching { JSONObject(it) }.isSuccess }
             ?: defaults.quizResultsJson,
+        classroomModeEnabled = bool(
+            "classroomModeEnabled",
+            defaults.classroomModeEnabled,
+        ),
+        classroomClassmatesEnabled = bool(
+            "classroomClassmatesEnabled",
+            defaults.classroomClassmatesEnabled,
+        ),
+        classroomClassmateCount = int(
+            "classroomClassmateCount",
+            defaults.classroomClassmateCount,
+        ).coerceIn(1, 3),
+        classroomVoiceEnabled = bool(
+            "classroomVoiceEnabled",
+            defaults.classroomVoiceEnabled,
+        ),
     )
 }
