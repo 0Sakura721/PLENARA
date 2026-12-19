@@ -142,11 +142,21 @@ data class PlanData(
     val steps: List<String>,
 )
 
+/** One focus step of a slide's narration script (v0.12.2 course player). */
+data class SlideScriptStep(
+    /** Element index on the slide: 0 = title, 1.. = body paragraphs. */
+    val focus: Int,
+    /** Narration spoken while [focus] is spotlighted. */
+    val say: String,
+)
+
 /** One slide of a plenara-deck block. */
 data class SlideData(
     val title: String,
     val body: String,
     val note: String,
+    /** Element-level narration script; empty on legacy decks. */
+    val script: List<SlideScriptStep> = emptyList(),
 )
 
 /** A parsed plenara-deck block （讲义）. */
@@ -388,12 +398,33 @@ object BlockParser {
                         title = title,
                         body = body,
                         note = obj.optString("note").trim(),
+                        script = parseSlideScript(obj.optJSONArray("script")),
                     ),
                 )
             }
         }
         if (slides.isEmpty()) return null
         return DeckData(title = root.optString("title").trim(), slides = slides)
+    }
+
+    /** Tolerant script parse: bad steps dropped, focus clamped later. */
+    fun parseSlideScript(array: org.json.JSONArray?): List<SlideScriptStep> {
+        if (array == null) return emptyList()
+        return buildList {
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val say = obj.optString("say").trim()
+                    .ifBlank { obj.optString("text").trim() }
+                if (say.isEmpty()) continue
+                add(
+                    SlideScriptStep(
+                        focus = obj.optInt("focus", size).coerceAtLeast(0),
+                        say = say,
+                    ),
+                )
+                if (size >= 24) break
+            }
+        }
     }
 
     fun parseAudio(json: String): AudioData? {

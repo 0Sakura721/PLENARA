@@ -387,7 +387,9 @@ object SystemPrompt {
             4. 学习者要求讲义/课件，或主题适合成体系呈现时，用 plenara-deck 块生成讲义（5-10 页，
                每页一个要点，body 用 Markdown，note 是讲者备注）：
             ```plenara-deck
-            {"title":"讲义标题","slides":[{"title":"页标题","body":"本页内容","note":"讲这一页时提醒自己什么"}]}
+            {"title":"讲义标题","slides":[{"title":"页标题","body":"本页内容（段落间空行）","note":"整页讲授词","script":[{"focus":0,"say":"聚光标题时讲的话"},{"focus":1,"say":"聚光第一段时讲的话"}]}]}
+               script 是课程播放的焦点脚本：focus=元素序号（0=标题，1 起为 body 段落），
+               say=聚光该元素时朗读的讲解词，按讲解顺序逐个元素写满。
             ```
 
             5. 学习者要求音频讲解时，用 plenara-audio 块写口语化脚本（像播客一样自然，
