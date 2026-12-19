@@ -1222,7 +1222,7 @@ color = MaterialTheme.colorScheme.primary,
                             .widthIn(max = ChatMaxWidth)
                             .fillMaxSize()
                             .padding(horizontal = 12.dp),
-                        contentPadding = PaddingValues(top = 12.dp, bottom = 14.dp),
+                        contentPadding = PaddingValues(top = 12.dp, bottom = 20.dp),
                         verticalArrangement = Arrangement.spacedBy(0.dp),
                     ) {
                         currentSession?.summary
@@ -1312,6 +1312,70 @@ color = MaterialTheme.colorScheme.primary,
                                 groupedTop = groupedTop,
                                 groupEnd = !groupedWith(next),
                             )
+                        }
+                        item(key = "followups", contentType = "followups") {
+                    // v0.12 回复后建议追问 chips：模型 plenara-followups 块优先，
+                    // 没有时本地按主题生成 3 条；点一下直接发送，可关闭。
+                    val lastAssistantForFollowups = messages.lastOrNull()
+                        ?.takeIf {
+                            it.role == "assistant" && it.speakerName != "系统"
+                        }
+                    if (prefs.followupSuggestionsEnabled && !isStreaming &&
+                        lastAssistantForFollowups != null &&
+                        followupsDismissedFor != lastAssistantForFollowups.id
+                    ) {
+                        val followups = remember(lastAssistantForFollowups.id) {
+                            parseFollowupSuggestions(lastAssistantForFollowups.content)
+                                .ifEmpty {
+                                    val topic = messages.lastOrNull { it.role == "user" }
+                                        ?.content?.trim()?.take(18).orEmpty()
+                                    if (topic.isBlank()) {
+                                        listOf("举个例子", "出道题考我", "总结一下要点")
+                                    } else {
+                                        listOf(
+                                            "举个例子说明「$topic」",
+                                            "出道题考考我",
+                                            "总结一下要点，再告诉我下一步学什么",
+                                        )
+                                    }
+                                }
+                        }
+                        if (followups.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier.padding(top = 10.dp),
+                            ) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    followups.forEach { suggestion ->
+                                        AssistChip(
+                                            onClick = { viewModel.send(suggestion) },
+                                            label = {
+                                                Text(
+                                                    suggestion,
+                                                    maxLines = 3,
+                                                    overflow = TextOverflow.Visible,
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    TextButton(
+                                        onClick = {
+                                            followupsDismissedFor =
+                                                lastAssistantForFollowups.id
+                                        },
+                                    ) { Text("关闭") }
+                                }
+                            }
+                        }
+                    }
                         }
                         if (isStreaming) {
                             item(key = "streaming", contentType = "streaming") {
@@ -1640,70 +1704,6 @@ color = MaterialTheme.colorScheme.primary,
                                     )
                                 },
                             )
-                        }
-                    }
-                }
-            }
-
-            // v0.12 回复后建议追问 chips：模型 plenara-followups 块优先，
-            // 没有时本地按主题生成 3 条；点一下直接发送，可关闭。
-            val lastAssistantForFollowups = messages.lastOrNull()
-                ?.takeIf {
-                    it.role == "assistant" && it.speakerName != "系统"
-                }
-            if (!isStreaming && lastAssistantForFollowups != null &&
-                followupsDismissedFor != lastAssistantForFollowups.id
-            ) {
-                val followups = remember(lastAssistantForFollowups.id) {
-                    parseFollowupSuggestions(lastAssistantForFollowups.content)
-                        .ifEmpty {
-                            val topic = messages.lastOrNull { it.role == "user" }
-                                ?.content?.trim()?.take(18).orEmpty()
-                            if (topic.isBlank()) {
-                                listOf("举个例子", "出道题考我", "总结一下要点")
-                            } else {
-                                listOf(
-                                    "举个例子说明「$topic」",
-                                    "出道题考考我",
-                                    "总结一下要点，再告诉我下一步学什么",
-                                )
-                            }
-                        }
-                }
-                if (followups.isNotEmpty()) {
-                    Column(
-                        modifier = centered.padding(
-                            horizontal = 12.dp, vertical = 4.dp,
-                        ),
-                    ) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            followups.forEach { suggestion ->
-                                AssistChip(
-                                    onClick = { viewModel.send(suggestion) },
-                                    label = {
-                                        Text(
-                                            suggestion,
-                                            maxLines = 3,
-                                            overflow = TextOverflow.Visible,
-                                        )
-                                    },
-                                )
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
-                        ) {
-                            TextButton(
-                                onClick = {
-                                    followupsDismissedFor =
-                                        lastAssistantForFollowups.id
-                                },
-                            ) { Text("关闭") }
                         }
                     }
                 }

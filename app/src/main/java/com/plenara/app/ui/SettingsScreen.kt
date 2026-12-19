@@ -132,6 +132,7 @@ private val settingsSearchIndex = listOf(
     SettingsSearchEntry("项目式学习", SettingsCategory.LEARN, "项目式学习 pbl 项目 里程碑 动手 复盘", 23),
     SettingsSearchEntry("AI 同学", SettingsCategory.LEARN, "ai同学 同学 圆桌 小满", 6),
     SettingsSearchEntry("课堂模式", SettingsCategory.LEARN, "课堂模式 课堂 上课 进入课堂 老师讲解 同学讨论 互动小测 讲授语音", 6),
+        SettingsSearchEntry("建议追问", SettingsCategory.LEARN, "建议追问 追问 chips 补充问题 回复后建议", 6),
     SettingsSearchEntry("深度求索 DeepSeek", SettingsCategory.MODEL, "deepseek 深度求索 思考 思考展示 流式渐显 余额 智能路由 用量", 0),
     SettingsSearchEntry("Agent 工具", SettingsCategory.MODEL, "agent 工具 轮次 抓取 js 执行 复核 toolcall 子代理 委派 提问", 8),
     SettingsSearchEntry("联网搜索", SettingsCategory.MODEL, "联网 搜索 tavily 搜索密钥", 7),
@@ -483,7 +484,7 @@ fun SettingsScreen(
                 "资料库 · $backup · 存储用量"
             }
         }
-        SettingsCategory.ABOUT -> "PLENARA 0.13.1 · 新手引导"
+        SettingsCategory.ABOUT -> "PLENARA 0.13.2 · 新手引导"
     }
 
     @Composable
@@ -1642,6 +1643,16 @@ fun SettingsScreen(
                 )
             }
             SwitchRow(
+                label = "建议追问",
+                description = "回复后显示可点选的追问建议；关闭后不生成、不显示。",
+                checked = prefs.followupSuggestionsEnabled,
+                onCheckedChange = { checked ->
+                    viewModel.updatePrefs {
+                        it.copy(followupSuggestionsEnabled = checked)
+                    }
+                },
+            )
+            SwitchRow(
                 label = "老师讲授语音",
                 description = "课堂上老师开口讲解；关闭后只看字幕流推进。",
                 checked = prefs.classroomVoiceEnabled,
@@ -2507,7 +2518,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(top = 4.dp),
             )
             Text(
-                "版本 0.13.1",
+                "版本 0.13.2",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 8.dp),
             )
