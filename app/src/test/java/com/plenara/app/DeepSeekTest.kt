@@ -123,6 +123,7 @@ class DeepSeekTest {
         // 向下取整，不四舍五入。
         assertEquals("66%", DeepSeek.cacheHitRate(2, 1))
         assertEquals("100%", DeepSeek.cacheHitRate(10, 0))
-        assertEquals("0%", DeepSeek.cacheHitRate(0, 10))
+        // 10% 以下保留一位小数。
+        assertEquals("0.0%", DeepSeek.cacheHitRate(0, 10))
     }
 }

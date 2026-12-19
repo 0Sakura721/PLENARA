@@ -680,7 +680,8 @@ class JsonLayerRobolectricTest {
         assertEquals("standard", prefs.motionLevel)
         assertEquals("manual", prefs.diagnosisMode)
         assertEquals("high", prefs.deepSeekThinking)
-        assertEquals("collapsed", prefs.reasoningDisplay)
+        // 非法思考样式回落默认 stream（DeepSeek 式流式渐显）。
+        assertEquals("stream", prefs.reasoningDisplay)
         assertEquals("off", prefs.answerReviewMode)
         assertEquals("off", prefs.autoBackupMode)
         // 非法保留天数回落默认 30（不是钳到最近档位）。
