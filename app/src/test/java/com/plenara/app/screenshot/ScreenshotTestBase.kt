@@ -11,9 +11,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.junit4.withComposeTestRule
-import androidx.test.core.app.ActivityScenario
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -71,9 +70,9 @@ import org.robolectric.Shadows
  *
  * 确定性：
  * - prefs.motionLevel="off" 且 LocalMotionLevel="off"（入场/无限动画全关）；
- * - compose 主时钟 autoAdvance=true（框架默认），节点查询/点击走
- *   runWithoutImplicitWait（见 nodeExists/clickText），不依赖
- *   waitForIdle 的隐式同步；
+ * - compose 主时钟 autoAdvance=true（框架默认）；节点查询/点击
+ *   全部 runCatching 容错（见 nodeExists/clickText），隐式同步
+ *   超时只降级为警告，不让整例失败；
  * - 抓图不用 captureToImage：它先 forceRedraw 注册帧提交/onDraw
  *   回调并等一个帧驱动的绘制 pass（2000ms 超时），而 Robolectric
  *   没有帧循环、绘制 pass 永不发生（Compose 源码
@@ -102,7 +101,7 @@ import org.robolectric.Shadows
 abstract class ScreenshotTestBase {
 
     @get:Rule
-    val composeRule = createComposeRule()
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     private var viewModel: PlenaraViewModel? = null
 
@@ -309,20 +308,26 @@ abstract class ScreenshotTestBase {
     // 节点交互容错：找不到文本只警告 + 继续截图，绝不让整例失败。
     // ------------------------------------------------------------------
 
+    /**
+     * ui-test-junit4（BOM 2024.12）无 runWithoutImplicitWait API，
+     * 直接执行块：隐式同步超时由调用方 runCatching 降级为警告，
+     * 截图主路径（decorView 同步绘制）不依赖节点同步。
+     */
+    private fun <T> withoutImplicitWait(block: () -> T): T = block()
+
     /** 文本节点是否存在（合并树优先，未合并树兜底）；查询异常视为不存在。 */
     protected fun nodeExists(text: String): Boolean =
-        // runWithoutImplicitWait：fetchSemanticsNodes 默认先
-        // waitForIdle 隐式同步，Robolectric 暂停 looper 下该等待
-        // 可能超时并被误判为节点不存在；这里已有 settle/轮询泵送，
-        // 直接读当前语义树即可。
+        // fetchSemanticsNodes 带隐式同步等待，Robolectric 下可能
+        // 超时；外层 runCatching 把超时降级为「不存在」，靠
+        // settle/轮询泵送后重试。
         runCatching {
-            composeRule.runWithoutImplicitWait {
+            withoutImplicitWait {
                 composeRule.onAllNodesWithText(text)
                     .fetchSemanticsNodes().isNotEmpty()
             }
         }.getOrDefault(false) ||
             runCatching {
-                composeRule.runWithoutImplicitWait {
+                withoutImplicitWait {
                     composeRule.onAllNodesWithText(text, useUnmergedTree = true)
                         .fetchSemanticsNodes().isNotEmpty()
                 }
@@ -350,7 +355,7 @@ abstract class ScreenshotTestBase {
         }
         repeat(6) {
             runCatching {
-                composeRule.runWithoutImplicitWait {
+                withoutImplicitWait {
                     composeRule.onRoot().performTouchInput { swipeUp() }
                 }
             }.onFailure { e ->
@@ -367,11 +372,11 @@ abstract class ScreenshotTestBase {
     protected fun clickText(text: String): Boolean {
         if (!awaitNode(text)) return false
         val clicked = runCatching {
-            composeRule.runWithoutImplicitWait {
+            withoutImplicitWait {
                 composeRule.onAllNodesWithText(text)[0].performClick()
             }
         }.recoverCatching {
-            composeRule.runWithoutImplicitWait {
+            withoutImplicitWait {
                 composeRule.onAllNodesWithText(text, useUnmergedTree = true)[0]
                     .performClick()
             }
@@ -386,11 +391,11 @@ abstract class ScreenshotTestBase {
     protected fun scrollToText(text: String): Boolean {
         if (!awaitNode(text)) return false
         val scrolled = runCatching {
-            composeRule.runWithoutImplicitWait {
+            withoutImplicitWait {
                 composeRule.onAllNodesWithText(text)[0].performScrollTo()
             }
         }.recoverCatching {
-            composeRule.runWithoutImplicitWait {
+            withoutImplicitWait {
                 composeRule.onAllNodesWithText(text, useUnmergedTree = true)[0]
                     .performScrollTo()
             }
