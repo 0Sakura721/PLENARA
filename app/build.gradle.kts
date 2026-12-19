@@ -13,8 +13,8 @@ android {
         applicationId = "com.plenara.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 24
-        versionName = "0.13.1"
+        versionCode = 25
+        versionName = "0.13.2"
     }
 
     // Fixed signing (v0.13.1): credentials come from the environment only
@@ -31,6 +31,7 @@ android {
         ) {
             create("release") {
                 storeFile = file(keystorePath)
+                storeType = "PKCS12"
                 storePassword = keystorePassword
                 this.keyAlias = keyAlias
                 this.keyPassword = keyPassword
