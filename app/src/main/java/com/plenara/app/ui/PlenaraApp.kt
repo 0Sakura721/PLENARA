@@ -738,6 +738,7 @@ private fun PlenaraAppContent(
             tab = tab,
             showSources = showSources,
             dueReviewCount = dueReviewCount,
+            accentColor = prefs.accentColor,
             onSelect = { selectFromBar(it) },
             modifier = Modifier.align(Alignment.BottomCenter)
                 .then(
@@ -1426,6 +1427,7 @@ private fun FloatingBottomBar(
     tab: Tab,
     showSources: Boolean,
     dueReviewCount: Int,
+    accentColor: Long,
     onSelect: (Tab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1443,14 +1445,8 @@ private fun FloatingBottomBar(
     val itemWidthPx = if (barWidthPx > 0) barWidthPx / Tab.entries.size.toFloat() else 0f
     val indicatorOffsetState = animateFloatAsState(
         targetValue = tab.ordinal * itemWidthPx,
-        animationSpec = if (level == "off") {
-            tween(0)
-        } else {
-            spring(
-                dampingRatio = 0.82f,
-                stiffness = if (level == "light") 520f else 380f,
-            )
-        },
+        // Telegram-style slide, capped at the 160ms red-line.
+        animationSpec = tween(motionMillisFor(level, 160, 110)),
         label = "floatingIndicator",
     )
     val indicatorAlphaState = animateFloatAsState(
@@ -1478,18 +1474,22 @@ private fun FloatingBottomBar(
                 },
             )
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 10.dp)
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 12.dp)
             // v0.11.3 flat: no shadow / no gradient — solid near-opaque
             // surface with a hairline rim separates the bar.
             .clip(shape)
-            .background(scheme.surfaceContainerLow.copy(alpha = 0.97f))
+            .background(
+                // Telegram-like near-black capsule in dark mode.
+                if (dark) Color(0xFF151A21).copy(alpha = 0.94f)
+                else Color.White.copy(alpha = 0.95f),
+            )
             .border(
                 width = PDim.hairline,
-                color = scheme.outline.copy(alpha = if (dark) 0.45f else 0.55f),
+                color = scheme.outline.copy(alpha = if (dark) 0.35f else 0.45f),
                 shape = shape,
             )
-            .padding(horizontal = 6.dp, vertical = 6.dp),
+            .padding(horizontal = 5.dp, vertical = 5.dp),
     ) {
         // Shared selected indicator sliding under the items.
         if (barWidthPx > 0) {
@@ -1500,17 +1500,11 @@ private fun FloatingBottomBar(
                         IntOffset(indicatorOffsetState.value.roundToInt(), 0)
                     }
                     .width(itemWidth)
-                    .height(56.dp)
+                    .height(54.dp)
                     .graphicsLayer { alpha = indicatorAlphaState.value }
                     .clip(RoundedCornerShape(50))
-                    .background(
-                        scheme.primary.copy(alpha = if (dark) 0.28f else 0.16f),
-                    )
-                    .border(
-                        width = PDim.hairline,
-                        color = scheme.primary.copy(alpha = 0.55f),
-                        shape = RoundedCornerShape(50),
-                    ),
+                    // Solid blue selected capsule (Telegram-like).
+                    .background(scheme.primary.copy(alpha = if (dark) 0.92f else 1f)),
             )
         }
         Row(
@@ -1524,14 +1518,15 @@ private fun FloatingBottomBar(
             Tab.entries.forEach { entry ->
                 val selected = tab == entry && !showSources
                 val tint = rememberAnimatedColor(
-                    if (selected) scheme.primary else scheme.onSurfaceVariant,
-                    durationMillis = 180,
+                    if (selected) Color.White
+                    else scheme.onSurfaceVariant.copy(alpha = 0.85f),
+                    durationMillis = 160,
                 )
                 val interactionSource = remember(entry) { MutableInteractionSource() }
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .height(56.dp)
+                        .height(54.dp)
                         .clip(RoundedCornerShape(50))
                         .pressScale(interactionSource, pressedScale = 0.94f)
                         .clickable(
@@ -1561,14 +1556,14 @@ private fun FloatingBottomBar(
                         ) {
                             if (entry == Tab.SETTINGS) {
                                 PAvatarRing(active = selected) {
-                                    ChatAvatar(name = "PLENARA", size = 23.dp)
+                                    ChatAvatar(name = "我", size = 24.dp, colorArgb = accentColor)
                                 }
                             } else {
                                 Icon(
                                     painterResource(entry.iconRes),
                                     contentDescription = entry.label,
                                     tint = tint,
-                                    modifier = Modifier.size(25.dp),
+                                    modifier = Modifier.size(24.dp),
                                 )
                             }
                         }
@@ -1581,7 +1576,7 @@ private fun FloatingBottomBar(
                     }
                     Text(
                         text = entry.label,
-                        fontSize = 11.sp,
+                        fontSize = 10.5.sp,
                         lineHeight = 13.sp,
                         fontWeight = if (selected) {
                             FontWeight.Bold
