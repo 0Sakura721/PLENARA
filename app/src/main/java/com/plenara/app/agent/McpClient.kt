@@ -74,6 +74,8 @@ val headers: List<McpHeaderEntry> = emptyList(),
 val enabled: Boolean = true,
 val allowIntranet: Boolean = false,
 val disabledTools: Set<String> = emptySet(),
+/** Browser OAuth authorization state; null when never authorized. */
+val oauth: McpOAuthState? = null,
 )
 
 /** One tool advertised by a server via tools/list. */
@@ -183,6 +185,7 @@ headers = headers,
 enabled = obj.optBoolean("enabled", true),
 allowIntranet = obj.optBoolean("allowIntranet", false),
 disabledTools = disabled,
+oauth = parseOAuthState(obj.optJSONObject("oauth")),
 ),
 )
 }
@@ -192,8 +195,9 @@ return result
 /**
 * Serializes [list] as a pretty-printed JSON array. Stored form keeps
 * header values as KeystoreCrypto ciphertext; with
-* [includeHeaderValues] false the values are blanked (names kept) so
-* an exported file carries no credential material at all.
+* [includeHeaderValues] false the values are blanked (names kept) and
+* the oauth object is omitted entirely, so an exported file carries
+* no credential material at all (no tokens, no pending flow).
 */
 fun toJson(
 list: List<McpServerConfig>,
@@ -234,10 +238,60 @@ JSONArray().apply {
 config.disabledTools.sorted().forEach { put(it)}
 },
 )
+if (includeHeaderValues) {
+config.oauth?.let { put("oauth", oauthToJson(it))}
+}
 },
 )
 }
 return array.toString(2)
+}
+
+/**
+* Tolerant parse of the stored oauth object: missing, non-object or
+* all-empty yields null; a JSON null field reads as empty. Ciphertext
+* fields pass through untouched.
+*/
+private fun parseOAuthState(obj: JSONObject?): McpOAuthState? {
+if (obj == null) return null
+fun clean(key: String): String =
+if (!obj.has(key) || obj.isNull(key)) {
+""
+} else {
+obj.optString(key).trim().takeIf { it != "null"}?: ""
+}
+val state = McpOAuthState(
+clientId = clean("clientId"),
+issuer = clean("issuer"),
+authorizationEndpoint = clean("authorizationEndpoint"),
+tokenEndpoint = clean("tokenEndpoint"),
+resource = clean("resource"),
+scope = clean("scope"),
+encryptedAccessToken = clean("encryptedAccessToken"),
+encryptedRefreshToken = clean("encryptedRefreshToken"),
+expiresAtMs = obj.optLong("expiresAtMs", 0L).coerceAtLeast(0L),
+pendingState = clean("pendingState"),
+pendingEncryptedVerifier = clean("pendingEncryptedVerifier"),
+pendingStartedAtMs = obj.optLong("pendingStartedAtMs", 0L)
+.coerceAtLeast(0L),
+)
+return if (state == McpOAuthState()) null else state
+}
+
+private fun oauthToJson(state: McpOAuthState): JSONObject =
+JSONObject().apply {
+put("clientId", state.clientId)
+put("issuer", state.issuer)
+put("authorizationEndpoint", state.authorizationEndpoint)
+put("tokenEndpoint", state.tokenEndpoint)
+put("resource", state.resource)
+put("scope", state.scope)
+put("encryptedAccessToken", state.encryptedAccessToken)
+put("encryptedRefreshToken", state.encryptedRefreshToken)
+put("expiresAtMs", state.expiresAtMs)
+put("pendingState", state.pendingState)
+put("pendingEncryptedVerifier", state.pendingEncryptedVerifier)
+put("pendingStartedAtMs", state.pendingStartedAtMs)
 }
 
 /**
@@ -444,7 +498,7 @@ return text.substring(0, end).trimEnd() + "…"
  */
 class McpClient(
     private val config: McpServerConfig,
-    private val clientVersion: String = "0.11.0",
+    private val clientVersion: String = "0.11.4",
 ) {
 
     @Volatile
@@ -462,6 +516,13 @@ class McpClient(
     /** Decrypted once per client, on IO; null until first request. */
     @Volatile
     private var plainHeaders: List<Pair<String, String>>? = null
+
+    /** Decrypted OAuth access token, resolved once per client on IO. */
+    @Volatile
+    private var oauthAccessToken: String? = null
+
+    @Volatile
+    private var oauthTokenResolved: Boolean = false
 
     private val baseClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -725,9 +786,38 @@ class McpClient(
     }
 
     /**
+     * Decrypted OAuth access token, or null when there is no OAuth
+     * state, the ciphertext no longer decrypts, or the plaintext is
+     * not header-safe. Expiry is not checked here: refreshing is the
+     * caller's job ([McpOAuth.refreshIfNeeded]) before building the
+     * client, and a stale token simply draws a 401 that points at
+     * re-authorizing. IO thread only (Keystore work).
+     */
+    private fun resolveOAuthAccessToken(): String? {
+        if (oauthTokenResolved) return oauthAccessToken
+        val encrypted = config.oauth?.encryptedAccessToken.orEmpty()
+        val decrypted = if (encrypted.isEmpty()) {
+            null
+        } else {
+            KeystoreCrypto.decrypt(encrypted)?.takeIf { token ->
+                token.isNotBlank() &&
+                    token.none { it.isWhitespace() || it.isISOControl() }
+            }
+        }
+        oauthAccessToken = decrypted
+        oauthTokenResolved = true
+        return decrypted
+    }
+
+    /**
      * Applies protocol headers plus user headers. User headers may not
      * override Content-Type / Accept / Mcp-Session-Id /
-     * MCP-Protocol-Version; those are owned by the transport.
+     * MCP-Protocol-Version; those are owned by the transport. When the
+     * user did not fill an Authorization header manually and an OAuth
+     * access token is available, it is sent as a Bearer token; a manual
+     * Authorization header always wins, the two are never both sent.
+     * Cross-host redirects pass includeUserHeaders = false, which also
+     * strips the OAuth token.
      */
     private fun applyHeaders(
         builder: Request.Builder,
@@ -742,6 +832,7 @@ class McpClient(
                 ?.let { builder.header(PROTOCOL_HEADER, it) }
         }
         if (!includeUserHeaders) return
+        var manualAuthorization = false
         headers().forEach { (name, value) ->
             val trimmedName = name.trim()
             if (trimmedName.isEmpty()) return@forEach
@@ -751,7 +842,17 @@ class McpClient(
             ) {
                 return@forEach
             }
+            if (trimmedName.equals("Authorization", ignoreCase = true) &&
+                value.isNotBlank()
+            ) {
+                manualAuthorization = true
+            }
             builder.header(trimmedName, value)
+        }
+        if (!manualAuthorization) {
+            resolveOAuthAccessToken()?.let { token ->
+                builder.header("Authorization", "Bearer $token")
+            }
         }
     }
 
@@ -1145,7 +1246,8 @@ class McpClient(
                 SessionExpiredException()
             response.code == 401 || response.code == 403 -> McpException(
                 "MCP 服务器「${config.name}」拒绝访问（HTTP ${response.code}），" +
-                    "请检查请求头中的鉴权信息（如 Authorization）$suffix",
+                    "请在该服务器设置中通过浏览器重新授权，" +
+                    "或检查手动填写的 Authorization 令牌$suffix",
             )
             response.code == 404 || response.code == 405 -> McpException(
                 "MCP 服务器「${config.name}」在该地址没有可用的 MCP 端点" +
