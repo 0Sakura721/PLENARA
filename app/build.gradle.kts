@@ -13,8 +13,8 @@ android {
         applicationId = "com.plenara.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "0.11.4"
+        versionCode = 18
+        versionName = "0.11.5"
     }
 
     buildTypes {
