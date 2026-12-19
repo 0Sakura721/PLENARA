@@ -638,6 +638,13 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     private var rotateCounter = 0
     private var keyRotateCounter = 0
 
+    /**
+     * Current round's user text, read by smart routing as a difficulty
+     * signal. Set at generation start, cleared when it ends so one-shot
+     * calls outside a round (OCR, repair) never inherit a stale signal.
+     */
+    @Volatile private var routingUserText: String = ""
+
     /** Configs whose provider rejected native tools this process run. */
     private val toolFallbackConfigs = mutableSetOf<String>()
 
@@ -1004,7 +1011,9 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             (forcePro || currentPrefs.smartRouting)
         ) {
             val escalate = forcePro ||
-                _selectedMode.value in DeepSeek.ESCALATE_MODES
+                (currentPrefs.smartRouting &&
+                    (_selectedMode.value in DeepSeek.ESCALATE_MODES ||
+                        isHardQuestion(routingUserText, forcePro = false)))
             return listOf(
                 if (escalate) DeepSeek.MODEL_PRO else DeepSeek.MODEL_FLASH,
             )
@@ -1024,12 +1033,20 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         config: ProviderProfile,
         currentPrefs: AppPreferences,
         forcePro: Boolean,
+        // One-shot helpers (delegate / repair / OCR) opt out: the main
+        // question being hard does not make their sub-task hard.
+        useRoutingSignal: Boolean = true,
     ): String {
         if (DeepSeek.isDeepSeek(config.baseUrl) &&
             (forcePro || currentPrefs.smartRouting)
         ) {
             val escalate = forcePro ||
-                _selectedMode.value in DeepSeek.ESCALATE_MODES
+                (currentPrefs.smartRouting &&
+                    (_selectedMode.value in DeepSeek.ESCALATE_MODES ||
+                        (useRoutingSignal &&
+                            isHardQuestion(
+                                routingUserText, forcePro = false,
+                            ))))
             return if (escalate) DeepSeek.MODEL_PRO else DeepSeek.MODEL_FLASH
         }
         return config.modelList().firstOrNull() ?: config.model.trim()
@@ -1058,10 +1075,13 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     private fun routedThinkingLevel(
         currentPrefs: AppPreferences,
         forcePro: Boolean,
+        useRoutingSignal: Boolean = true,
     ): String = if (forcePro) {
         DeepSeek.THINKING_MAX
     } else if (currentPrefs.smartRouting &&
-        _selectedMode.value in DeepSeek.ESCALATE_MODES &&
+        (_selectedMode.value in DeepSeek.ESCALATE_MODES ||
+            (useRoutingSignal &&
+                isHardQuestion(routingUserText, forcePro = false))) &&
         DeepSeek.thinkingEnabled(currentPrefs.deepSeekThinking)
     ) {
         DeepSeek.THINKING_MAX
@@ -1083,13 +1103,16 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         toolsJson: String?,
         thinkingOff: Boolean = false,
         streaming: Boolean = currentPrefs.streaming,
+        useRoutingSignal: Boolean = true,
     ): ModelParams {
         val isDeepSeek = DeepSeek.isDeepSeek(config.baseUrl)
         val rule = matchThinkingRule(config.thinkingRules, model)
         val rawLevel = when {
             thinkingOff -> DeepSeek.THINKING_OFF
             rule != null -> rule.level
-            isDeepSeek -> routedThinkingLevel(currentPrefs, forcePro)
+            isDeepSeek -> routedThinkingLevel(
+                currentPrefs, forcePro, useRoutingSignal,
+            )
             currentPrefs.reasoningEnabled ->
                 if (currentPrefs.reasoningEffort == "medium") {
                     "high"
@@ -1186,6 +1209,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         forcePro: Boolean = false,
     ) {
         stopRequested = false
+        routingUserText = userText
         _isStreaming.value = true
         streamBatcher.reset()
         _streamingSpeakerName.value = null
@@ -1211,7 +1235,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
             val sourcesContext = if (config.context.sendSources) {
-                buildSourcesContext(currentPrefs, userText)
+                buildSourcesContext(sessionId, currentPrefs, userText)
             } else {
                 ""
             }
@@ -1313,6 +1337,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 _error.value = "出了点问题：${e.message ?: e.javaClass.simpleName}"
             }
         } finally {
+            routingUserText = ""
             _isStreaming.value = false
             streamBatcher.reset()
             _streamingSpeakerName.value = null
@@ -1349,12 +1374,29 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         history: List<MessageEntity>,
     ) {
         val lastUser = history.lastOrNull { it.role == "user" } ?: return
-        if (!lastUser.imagePath.isNullOrBlank() && !config.visionEnabled) {
+        val imagePath = lastUser.imagePath
+        if (!imagePath.isNullOrBlank() && !config.visionEnabled) {
             insertSystemNotice(
                 sessionId,
                 "当前配置未启用识图，本轮图片未发送给模型。" +
                     "可在「我的 → 模型配置」中开启识图。",
             )
+        } else if (!imagePath.isNullOrBlank()) {
+            val imageState = withContext(Dispatchers.IO) {
+                val file = File(imagePath)
+                file.exists() to file.length()
+            }
+            when {
+                !imageState.first -> insertSystemNotice(
+                    sessionId,
+                    "图片文件找不到了，本轮只发送文字，模型看不到这张图。",
+                )
+                imageState.second > MAX_IMAGE_BYTES -> insertSystemNotice(
+                    sessionId,
+                    "图片超过 8MB，无法发送给模型，本轮只发送文字。" +
+                        "可以压缩或截图后重发。",
+                )
+            }
         }
         val attPath = lastUser.attachmentPath
         val attKind = lastUser.attachmentKind
@@ -1407,14 +1449,50 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         return (0 until rounds).flatMap { ordered }
     }
 
+    /**
+     * Retrieval query for this round. Short follow-ups (「为什么呢」
+     * 「再举个例子」) carry no topic of their own, so prepend the
+     * previous user turn's topic; otherwise retrieval matches noise.
+     */
+    private suspend fun retrievalQuery(
+        sessionId: Long,
+        userText: String,
+    ): String {
+        val text = userText.trim()
+        if (text.isEmpty()) return text
+        val referential = listOf(
+            "这个", "那个", "它", "继续", "然后呢", "为什么呢",
+            "再讲", "展开", "举例", "例子", "不懂", "什么意思",
+            "上面", "刚才", "上一", "接着",
+        ).any { text.contains(it) }
+        if (text.length > 12 && !(referential && text.length <= 30)) {
+            return text
+        }
+        val history = runCatching { dao.messagesOnce(sessionId) }
+            .getOrDefault(emptyList())
+            .filter { it.speakerName != "系统" }
+        // The current message is already persisted as the last user
+        // turn; the topic lives in the user turn before it.
+        val userTurns = history.filter { it.role == "user" }
+        val previous = (if (userTurns.lastOrNull()?.content?.trim() == text) {
+            userTurns.dropLast(1)
+        } else {
+            userTurns
+        }).lastOrNull()?.content?.trim().orEmpty()
+        if (previous.isEmpty() || previous == text) return text
+        return previous.take(200) + " " + text
+    }
+
     private suspend fun buildSourcesContext(
+        sessionId: Long,
         currentPrefs: AppPreferences,
         userText: String,
     ): String {
         val selected = sources.value.filter { it.id in _selectedSourceIds.value }
         if (selected.isEmpty()) return ""
+        val query = retrievalQuery(sessionId, userText)
         // v0.10.0: hybrid keyword + embedding retrieval when configured.
-        val vector = queryVector(currentPrefs, userText)
+        val vector = queryVector(currentPrefs, query)
         val embeddings = if (vector != null) {
             runCatching {
                 dao.embeddingsForSources(selected.map { it.id })
@@ -1424,7 +1502,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         }
         return withContext(Dispatchers.Default) {
             val excerpts = SourceRetrieval.retrieveHybrid(
-                selected, userText, embeddings, vector,
+                selected, query, embeddings, vector,
             )
             SourceRetrieval.contextSection(excerpts)
         }
@@ -1445,7 +1523,8 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         }
         return try {
             val results = searchClient.search(
-                currentPrefs.searchEndpoint, key, userText,
+                currentPrefs.searchEndpoint, key,
+                retrievalQuery(sessionId, userText),
             )
             if (results.isEmpty()) {
                 insertSystemNotice(sessionId, "联网搜索没有返回结果，本轮基于模型自身知识回答。")
@@ -1492,15 +1571,37 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     private fun estimateTokens(text: String): Int =
         ceil(text.length * 0.6).toInt() + 4
 
-    /** Messages not yet folded into the session summary. */
+    /**
+     * Messages sent as context: not yet folded into the summary, and
+     * never 系统 notices (capability/fallback notes are for the
+     * learner, not conversation the model should react to).
+     */
     private fun historyAfterSummary(
         session: SessionEntity?,
         history: List<MessageEntity>,
-    ): List<MessageEntity> =
-        if (!session?.summary.isNullOrBlank()) {
+    ): List<MessageEntity> {
+        val afterSummary = if (!session?.summary.isNullOrBlank()) {
             history.filter { it.id > session.summaryUpToMessageId }
         } else {
             history
+        }
+        return afterSummary.filter { it.speakerName != "系统" }
+    }
+
+    /**
+     * History form of a message: giant plenara-* blocks (deck / cards
+     * / audio JSON the model already produced) collapse to a one-line
+     * placeholder, and plenara-memory always does. Small blocks such
+     * as a quiz stay verbatim so follow-up answers keep their context.
+     */
+    private fun foldHistoryBlocks(text: String): String =
+        PLENARA_BLOCK_REGEX.replace(text) { match ->
+            val label = match.groupValues[1]
+            if (label == "plenara-memory" || match.value.length > 600) {
+                "[已生成 $label 组件，内容省略]"
+            } else {
+                match.value
+            }
         }
 
     /**
@@ -1524,9 +1625,12 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         }
         var result = history.takeLast(limit.coerceAtLeast(1))
         if (ctx.tokenBudget > 0) {
-            var total = result.sumOf { estimateTokens(it.content) }
+            // Budget against what is actually sent (blocks folded).
+            fun sentTokens(msg: MessageEntity): Int =
+                estimateTokens(foldHistoryBlocks(msg.content))
+            var total = result.sumOf { sentTokens(it) }
             while (result.size > 1 && total > ctx.tokenBudget) {
-                total -= estimateTokens(result.first().content)
+                total -= sentTokens(result.first())
                 result = result.drop(1)
             }
         }
@@ -1593,8 +1697,15 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             historyAfterSummary(session, history), config, currentPrefs,
         )
         val lastUserId = visible.lastOrNull { it.role == "user" }?.id
+        // Only the two most recent images ride along; older ones
+        // degrade to a note instead of re-sending megabytes each round.
+        val recentImageIds = visible
+            .filter { !it.imagePath.isNullOrBlank() }
+            .takeLast(2)
+            .map { it.id }
+            .toSet()
         for (msg in visible) {
-            var content = msg.content
+            var content = foldHistoryBlocks(msg.content)
             var audioBase64: String? = null
             var audioFormat = "mp3"
             var videoBase64: String? = null
@@ -1625,14 +1736,32 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                         (content + "\n" + attachmentNote(msg)).trim()
                 }
             }
-            turns += ChatTurn(
-                role = msg.role,
-                content = content,
-                imageBase64 = if (config.visionEnabled) {
+            var imageEncoded: String? = null
+            if (!msg.imagePath.isNullOrBlank()) {
+                imageEncoded = if (config.visionEnabled &&
+                    msg.id in recentImageIds
+                ) {
                     imageBase64(msg.imagePath)
                 } else {
                     null
-                },
+                }
+                if (imageEncoded == null) {
+                    val note = when {
+                        !config.visionEnabled ->
+                            "[图片未发送：当前配置未启用识图]"
+                        msg.id !in recentImageIds ->
+                            "[较早的图片已省略，仅保留最近 2 张]"
+                        else ->
+                            "[图片未能发送：文件缺失或超过 8MB]"
+                    }
+                    content = (content + "\n" + note).trim()
+                }
+            }
+            turns += ChatTurn(
+                role = msg.role,
+                content = content,
+                imageBase64 = imageEncoded,
+                imageMime = imageMimeOf(msg.imagePath),
                 audioBase64 = audioBase64,
                 audioFormat = audioFormat,
                 videoBase64 = videoBase64,
@@ -1690,7 +1819,14 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 else -> "导师"
             }
             val note = attachmentNote(msg)
-            val body = MemoryParser.stripForDisplay(msg.content) +
+            val imageNote = if (msg.imagePath.isNullOrBlank()) {
+                ""
+            } else {
+                "\n[附图]"
+            }
+            val body = foldHistoryBlocks(
+                MemoryParser.stripForDisplay(msg.content),
+            ) + imageNote +
                 if (note.isNotEmpty()) "\n$note" else ""
             "$label：$body"
         }
@@ -1721,14 +1857,23 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 videoMime = videoMimeOf(attPath)
             }
         }
+        val tutorImage = if (config.visionEnabled) {
+            imageBase64(imagePath)
+        } else {
+            null
+        }
+        val tutorPrompt = if (!imagePath.isNullOrBlank() &&
+            tutorImage == null
+        ) {
+            prompt + "\n[图片未能发送：未启用识图、文件缺失或超过 8MB]"
+        } else {
+            prompt
+        }
         turns += ChatTurn(
             role = "user",
-            content = prompt,
-            imageBase64 = if (config.visionEnabled) {
-                imageBase64(imagePath)
-            } else {
-                null
-            },
+            content = tutorPrompt,
+            imageBase64 = tutorImage,
+            imageMime = imageMimeOf(imagePath),
             audioBase64 = audioBase64,
             audioFormat = audioFormat,
             videoBase64 = videoBase64,
@@ -1739,7 +1884,20 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
 
     private fun imageBase64(imagePath: String?): String? =
         imagePath?.takeIf { it.isNotBlank() }
-            ?.let { fileBase64(it, 8 * 1024 * 1024) }
+            ?.let { fileBase64(it, MAX_IMAGE_BYTES) }
+
+    /** MIME from the file extension; unknown formats fall back to jpeg. */
+    private fun imageMimeOf(imagePath: String?): String =
+        when (imagePath?.let { File(it).extension.lowercase() }) {
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "bmp" -> "image/bmp"
+            "heic" -> "image/heic"
+            "heif" -> "image/heif"
+            "avif" -> "image/avif"
+            else -> "image/jpeg"
+        }
 
     private fun fileBase64(path: String, maxBytes: Long): String? =
         runCatching {
@@ -1884,7 +2042,9 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
      * tools to force an answer):
      * stream, collect tool calls, feed results back, and append the
      * synthesized plenara blocks to the final text so persistence
-     * (cards / tasks / memory) works exactly like block mode.
+     * (cards / tasks / memory) works exactly like block mode. A reply
+     * cut off by the length cap (finish_reason=length) is continued
+     * once from the breakpoint instead of ending mid-sentence.
      */
     private suspend fun attemptCompletion(
         config: ProviderProfile,
@@ -1917,8 +2077,14 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         }
         val timeline = mutableListOf<ToolTimelineItem>()
         var roundsExhausted = false
-        for (round in 0 until maxRounds) {
-            val lastRound = round == maxRounds - 1
+        // Tool rounds and length continuations advance separate
+        // counters; every iteration increments one of them or breaks,
+        // so the loop is bounded by maxRounds + MAX_LENGTH_CONTINUATIONS.
+        var round = 0
+        var continuations = 0
+        var snapshotCaptured = false
+        while (true) {
+            val lastRound = round >= maxRounds - 1
             val params = buildParams(
                 config, currentPrefs, model, forcePro,
                 toolsJson = if (toolsEnabled && !lastRound) {
@@ -1949,7 +2115,8 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                     null
                 },
             )
-            if (round == 0) {
+            if (!snapshotCaptured) {
+                snapshotCaptured = true
                 captureContextSnapshot(
                     config, currentPrefs, model, currentTurns, params,
                     toolsEnabled,
@@ -1986,7 +2153,28 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             if (result.finishReason.isNotBlank()) {
                 finishReason = result.finishReason
             }
-            if (result.toolCalls.isEmpty()) break
+            if (result.toolCalls.isEmpty()) {
+                val truncated = result.finishReason == "length" ||
+                    result.finishReason == "max_tokens"
+                if (truncated && result.text.isNotBlank() &&
+                    continuations < MAX_LENGTH_CONTINUATIONS &&
+                    !stopRequested
+                ) {
+                    continuations++
+                    currentTurns = currentTurns + ChatTurn(
+                        role = "assistant",
+                        content = result.text,
+                        reasoningContent = result.reasoning,
+                    ) + ChatTurn(
+                        role = "user",
+                        content = "（系统提示：你上一段回复因长度上限" +
+                            "被截断。请从断点处直接续写，不要重复" +
+                            "已写内容，不要加开场白或道歉。）",
+                    )
+                    continue
+                }
+                break
+            }
             state.anyReceived = true
             allCalls += result.toolCalls
             _streamingToolNames.value =
@@ -2023,6 +2211,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                     toolCallId = call.id,
                 )
             }
+            round++
         }
         if (roundsExhausted && textAll.isBlank()) {
             textAll.append(
@@ -2079,50 +2268,88 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             currentPrefs.searchEncryptedKey.isNotBlank()
 
     /**
-     * Executes one round of tool calls: read tools (local state, web
-     * search/fetch) run in parallel; write tools and JS run
-     * sequentially. Order of outcomes matches call order. Every
-     * failure becomes a tool result, never a crash; cancellation
-     * propagates so the stop button kills the loop.
+     * Executes one round of tool calls, preserving call order:
+     * consecutive read tools run in parallel, but any non-read call
+     * (write / custom / MCP / delegate / JS / ask) is a barrier that
+     * waits for everything before it and completes before anything
+     * after it starts, so same-round read/write pairs observe each
+     * other in the order the model emitted them. Outcomes always
+     * match [calls] one-for-one: calls past the per-round cap and
+     * calls outside [allowedNames] (delegate read-only subset, final
+     * round with tools withdrawn — MCP and custom tools included, no
+     * exceptions) are not executed and get an explanatory result the
+     * model can react to instead of crashing the round.
      */
     private suspend fun executeToolCalls(
         calls: List<ToolCallData>,
         config: ProviderProfile,
         currentPrefs: AppPreferences,
         allowedNames: Set<String>? = null,
-    ): List<ToolOutcome> = coroutineScope {
-        // v0.11.0 bugfix: execution-side allowlist. Delegate sub-agents
-        // and the final round (tools withdrawn) must not execute write
-        // tools even if the model emits them anyway.
-        val capped = calls.take(8)
-        val deferred = capped.map { call ->
-            if (LearningTools.isReadTool(call.name) &&
-                (allowedNames == null || call.name in allowedNames)
-            ) {
-                async { executeOneTool(call, config, currentPrefs) }
-            } else {
-                null
+    ): List<ToolOutcome> {
+        fun rejected(call: ToolCallData, reason: String): ToolOutcome =
+            ToolOutcome(
+                resultText = reason,
+                block = null,
+                timeline = ToolTimelineItem(
+                    name = call.name,
+                    label = LearningTools.label(call.name),
+                    resultSummary = "未执行",
+                    ok = false,
+                ),
+            )
+        val outcomes = arrayOfNulls<ToolOutcome>(calls.size)
+        var index = 0
+        while (index < calls.size) {
+            val call = calls[index]
+            when {
+                index >= MAX_TOOL_CALLS_PER_ROUND -> {
+                    outcomes[index] = rejected(
+                        call,
+                        "工具未执行：单轮最多执行 " +
+                            "$MAX_TOOL_CALLS_PER_ROUND 个工具调用，" +
+                            "这个调用已被忽略。如仍需要，请在下一轮" +
+                            "重新调用，并减少单轮并行调用数。",
+                    )
+                    index++
+                }
+                allowedNames != null && call.name !in allowedNames -> {
+                    outcomes[index] = rejected(
+                        call,
+                        "工具执行失败：当前不允许调用 ${call.name}。",
+                    )
+                    index++
+                }
+                LearningTools.isReadTool(call.name) -> {
+                    // Parallel run of consecutive allowed reads.
+                    var end = index
+                    while (end < calls.size &&
+                        end < MAX_TOOL_CALLS_PER_ROUND &&
+                        LearningTools.isReadTool(calls[end].name) &&
+                        (allowedNames == null ||
+                            calls[end].name in allowedNames)
+                    ) {
+                        end++
+                    }
+                    val batch = (index until end).toList()
+                    coroutineScope {
+                        batch.map { i ->
+                            async {
+                                executeOneTool(calls[i], config, currentPrefs)
+                            }
+                        }.forEachIndexed { offset, deferred ->
+                            outcomes[batch[offset]] = deferred.await()
+                        }
+                    }
+                    index = end
+                }
+                else -> {
+                    outcomes[index] =
+                        executeOneTool(call, config, currentPrefs)
+                    index++
+                }
             }
         }
-        capped.mapIndexed { index, call ->
-            if (allowedNames != null && call.name !in allowedNames &&
-                !call.name.startsWith("mcp__")
-            ) {
-                ToolOutcome(
-                    resultText = "工具执行失败：当前不允许调用 ${call.name}。",
-                    block = null,
-                    timeline = ToolTimelineItem(
-                        name = call.name,
-                        label = LearningTools.label(call.name),
-                        resultSummary = "不允许调用",
-                        ok = false,
-                    ),
-                )
-            } else {
-                deferred[index]?.await()
-                    ?: executeOneTool(call, config, currentPrefs)
-            }
-        }
+        return outcomes.map { checkNotNull(it) }
     }
 
     private suspend fun executeOneTool(
@@ -2141,7 +2368,11 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 "list_sources" -> toolListSources()
                 "get_review_queue" -> toolReviewQueue()
                 "search_sessions" -> toolSearchSessions(call)
-                "web_search" -> toolWebSearch(call, currentPrefs)
+                "web_search" -> if (searchToolAvailable(currentPrefs)) {
+                    toolWebSearch(call, currentPrefs)
+                } else {
+                    "工具执行失败：用户未开启联网搜索工具。"
+                }
                 "fetch_url" -> toolFetchUrl(call, currentPrefs)
                 "run_js" -> toolRunJs(call, currentPrefs)
                 "save_note" -> toolSaveNote(call)
@@ -2151,8 +2382,16 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 "add_wrong_answer" -> toolAddWrongAnswer(call)
                 "update_concept" -> toolUpdateConcept(call)
                 "set_reminder" -> toolSetReminder(call)
-                "ask_user" -> toolAskUser(call)
-                "delegate" -> toolDelegate(call, config, currentPrefs)
+                "ask_user" -> if (currentPrefs.askUserEnabled) {
+                    toolAskUser(call)
+                } else {
+                    "工具执行失败：用户未开启向学习者提问。"
+                }
+                "delegate" -> if (currentPrefs.delegateEnabled) {
+                    toolDelegate(call, config, currentPrefs)
+                } else {
+                    "工具执行失败：用户未开启子代理。"
+                }
                 "create_file" -> toolCreateFile(call) { block = it }
                 "export_flashcards" -> toolExportFlashcards(call) { block = it }
                 "generate_image" -> toolGenerateImage(
@@ -2186,8 +2425,17 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             ok = false
         }
         val duration = System.currentTimeMillis() - startedAt
+        val fedBack = if (resultText.length > TOOL_RESULT_MAX_CHARS) {
+            val marker = "\n…（工具结果已截断：原文共 " +
+                "${resultText.length} 字，仅保留开头部分；" +
+                "需要更多时请缩小查询范围或分页获取，不要假设" +
+                "被截断部分的内容。）"
+            resultText.take(TOOL_RESULT_MAX_CHARS - marker.length) + marker
+        } else {
+            resultText
+        }
         return ToolOutcome(
-            resultText = resultText.take(TOOL_RESULT_MAX_CHARS),
+            resultText = fedBack,
             block = block,
             timeline = ToolTimelineItem(
                 name = call.name,
@@ -2459,7 +2707,8 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         if (hits.size < limit) {
             allMessages.asReversed()
                 .filter {
-                    it.content.contains(query, ignoreCase = true)
+                    it.speakerName != "系统" &&
+                        it.content.contains(query, ignoreCase = true)
                 }
                 .take(limit - hits.size)
                 .forEach { message ->
@@ -3016,7 +3265,10 @@ body.toRequestBody("application/json".toMediaType()),
             }
         }.take(3)
         if (tasks.isEmpty()) return "工具执行失败：tasks 为空。"
-        val model = primaryModel(config, currentPrefs, forcePro = false)
+        val model = primaryModel(
+            config, currentPrefs, forcePro = false,
+            useRoutingSignal = false,
+        )
         if (model.isBlank()) return "工具执行失败：没有可用模型。"
         val key = keyChoices(config).firstOrNull()
             ?: return "工具执行失败：没有可用 API Key。"
@@ -3069,6 +3321,7 @@ body.toRequestBody("application/json".toMediaType()),
                                     null
                                 },
                                 streaming = false,
+                                useRoutingSignal = false,
                             )
                             val result = chatClient.streamCompletion(
                                 settings = settings,
@@ -3080,7 +3333,13 @@ body.toRequestBody("application/json".toMediaType()),
                             if (result.toolCalls.isEmpty()) break
                             val outcomes = executeToolCalls(
                                 result.toolCalls, config, currentPrefs,
-                                allowedNames = LearningTools.READ_TOOLS + "run_js",
+                                allowedNames = if (round < 3) {
+                                    LearningTools.READ_TOOLS + "run_js"
+                                } else {
+                                    // Final round: tools were withdrawn,
+                                    // so nothing may execute any more.
+                                    emptySet()
+                                },
                             )
                             turns = turns + ChatTurn(
                                 role = "assistant",
@@ -3368,6 +3627,7 @@ body.toRequestBody("application/json".toMediaType()),
                         "保留段落与表格结构（表格用 Markdown），" +
                         "公式用 LaTeX。只输出转写结果，不要解释。",
                     imageBase64 = encoded,
+                    imageMime = imageMimeOf(imagePath),
                 ),
             ),
             params = buildParams(
@@ -3630,11 +3890,20 @@ body.toRequestBody("application/json".toMediaType()),
         if (_selectedMode.value in setOf("deep", "exam", "drill")) {
             return true
         }
+        val text = userText.trim()
+        if (text.isEmpty()) return false
+        // Long, code-bearing or formula-bearing asks are rarely trivial.
+        if (text.length >= 600) return true
+        if (text.contains("```") || text.contains("$$")) return true
         val markers = listOf(
             "计算", "证明", "推导", "代码", "算法", "为什么", "原理",
-            "解方程", "积分", "概率", "复杂度",
+            "解方程", "积分", "概率", "复杂度", "调试", "报错",
+            "优化", "设计一个", "对比分析", "区别和联系",
         )
-        return markers.any { userText.contains(it) }
+        if (markers.any { text.contains(it) }) return true
+        // Several questions in one message usually need real reasoning.
+        val questionMarks = text.count { it == '？' || it == '?' }
+        return questionMarks >= 3 && text.length >= 80
     }
 
     /**
@@ -3652,7 +3921,10 @@ body.toRequestBody("application/json".toMediaType()),
         val malformed = malformedBlocks(reply.text)
         if (malformed.isEmpty()) return
         val key = keyChoices(config).firstOrNull() ?: return
-        val model = primaryModel(config, currentPrefs, forcePro = false)
+        val model = primaryModel(
+            config, currentPrefs, forcePro = false,
+            useRoutingSignal = false,
+        )
         if (model.isBlank()) return
         try {
             val turns = listOf(
@@ -3861,7 +4133,9 @@ body.toRequestBody("application/json".toMediaType()),
         if (contextMessages.isNotEmpty()) {
             val transcript = contextMessages.joinToString("\n\n") { msg ->
                 val who = if (msg.role == "user") "学习者" else "导师"
-                "$who：${MemoryParser.stripForDisplay(msg.content)}"
+                "$who：" + foldHistoryBlocks(
+                    MemoryParser.stripForDisplay(msg.content),
+                )
             }
             parts += "## 对话记录\n" + transcript.takeLast(8000)
         }
@@ -3960,34 +4234,70 @@ body.toRequestBody("application/json".toMediaType()),
         val model = summaryConfig.modelList().firstOrNull()
             ?: summaryConfig.model.trim()
         val key = keyChoices(summaryConfig).firstOrNull() ?: return@withContext false
-        val existing = if (fromScratch) "" else session.summary.orEmpty()
-        val transcript = chunk
-            .filter { it.speakerName != "系统" }
-            .joinToString("\n\n") { msg ->
-                val who = when {
-                    msg.role == "user" -> "学习者"
-                    msg.speakerName != null -> msg.speakerName
-                    else -> "导师"
-                }
-                "$who：${MemoryParser.stripForDisplay(msg.content)}"
-            }
-        val cappedTranscript = if (transcript.length > 24000) {
-            transcript.take(12000) + "\n\n……（中间部分省略）……\n\n" +
-                transcript.takeLast(12000)
-        } else {
-            transcript
-        }
         val instruction = config.summary.summaryPrompt.trim()
             .ifBlank { DEFAULT_SUMMARY_PROMPT }
-        val prompt = buildString {
-            append(instruction)
-            if (existing.isNotBlank()) {
-                append("\n\n## 已有总结（合并更新，不要丢失重要信息）\n")
-                append(existing)
+        // Segmented summarization: the chunk is folded in slices of
+        // at most SUMMARY_SEGMENT_CHARS, merging into the running
+        // summary one slice at a time. summaryUpToMessageId only
+        // advances past a slice after that slice was actually
+        // summarized and stored, so a failure mid-way keeps the
+        // progress made and never drops the unsummarized middle
+        // (the old head+tail cap silently lost it forever).
+        // A single oversized message is split into pieces; only its
+        // last piece carries the message id.
+        data class SummaryUnit(val upToId: Long?, val line: String)
+        val units = mutableListOf<SummaryUnit>()
+        for (msg in chunk) {
+            if (msg.speakerName == "系统") {
+                units += SummaryUnit(msg.id, "")
+                continue
             }
-            append("\n\n## 对话记录\n")
-            append(cappedTranscript)
+            val who = when {
+                msg.role == "user" -> "学习者"
+                msg.speakerName != null -> msg.speakerName
+                else -> "导师"
+            }
+            val body = MemoryParser.stripForDisplay(msg.content)
+            if (body.length <= SUMMARY_SEGMENT_CHARS) {
+                units += SummaryUnit(msg.id, "$who：$body")
+            } else {
+                var offset = 0
+                while (offset < body.length) {
+                    val pieceEnd = minOf(
+                        offset + SUMMARY_SEGMENT_CHARS, body.length,
+                    )
+                    val isLastPiece = pieceEnd == body.length
+                    units += SummaryUnit(
+                        if (isLastPiece) msg.id else null,
+                        "$who（长消息片段）：" +
+                            body.substring(offset, pieceEnd),
+                    )
+                    offset = pieceEnd
+                }
+            }
         }
+        val segments = mutableListOf<List<SummaryUnit>>()
+        var currentSegment = mutableListOf<SummaryUnit>()
+        var currentChars = 0
+        for (unit in units) {
+            if (currentSegment.isNotEmpty() &&
+                currentChars + unit.line.length > SUMMARY_SEGMENT_CHARS
+            ) {
+                segments += currentSegment
+                currentSegment = mutableListOf()
+                currentChars = 0
+            }
+            currentSegment += unit
+            currentChars += unit.line.length + 2
+        }
+        if (currentSegment.isNotEmpty()) segments += currentSegment
+
+        var runningSummary = if (fromScratch) {
+            ""
+        } else {
+            session.summary.orEmpty()
+        }
+        var progressed = false
         _summarizing.value = true
         try {
             val params = buildParams(
@@ -3995,33 +4305,81 @@ body.toRequestBody("application/json".toMediaType()),
                 forcePro = false, toolsJson = null,
                 thinkingOff = true, streaming = false,
             )
-            val result = chatClient.streamCompletion(
-                settings = ProviderSettings(
-                    baseUrl = normalizeBaseUrl(summaryConfig.baseUrl),
-                    model = model,
-                    apiKey = key.plain,
-                ),
-                turns = listOf(ChatTurn("user", prompt)),
-                params = params,
-                options = requestOptions(summaryConfig),
-                onReasoning = {},
-            ) { }
-            recordKeyStats(summaryConfig.id, key.entryId, "成功")
-            val summary = result.text.trim()
-            if (summary.isBlank()) {
-                insertSystemNotice(
-                    session.id,
-                    "总结生成了空内容，本轮继续使用完整上下文。",
-                )
-                return@withContext false
+            for (segment in segments) {
+                val transcript = segment
+                    .map { it.line }
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n\n")
+                val segmentUpTo = segment.lastOrNull { it.upToId != null }
+                    ?.upToId
+                if (transcript.isBlank()) {
+                    // Only system notices: safe to advance past them
+                    // without a model call, keeping the summary text.
+                    if (segmentUpTo != null && runningSummary.isNotBlank()) {
+                        dao.updateSessionSummary(
+                            session.id, runningSummary, segmentUpTo,
+                        )
+                        progressed = true
+                    }
+                    continue
+                }
+                val prompt = buildString {
+                    append(instruction)
+                    if (runningSummary.isNotBlank()) {
+                        append(
+                            "\n\n## 已有总结（合并更新，" +
+                                "不要丢失重要信息）\n",
+                        )
+                        append(runningSummary)
+                    }
+                    append("\n\n## 对话记录\n")
+                    append(transcript)
+                }
+                val result = chatClient.streamCompletion(
+                    settings = ProviderSettings(
+                        baseUrl = normalizeBaseUrl(summaryConfig.baseUrl),
+                        model = model,
+                        apiKey = key.plain,
+                    ),
+                    turns = listOf(ChatTurn("user", prompt)),
+                    params = params,
+                    options = requestOptions(summaryConfig),
+                    onReasoning = {},
+                ) { }
+                recordKeyStats(summaryConfig.id, key.entryId, "成功")
+                val summary = result.text.trim()
+                val truncated = result.finishReason == "length" ||
+                    result.finishReason == "max_tokens"
+                if (summary.isBlank() || truncated) {
+                    // Do not advance past this segment: it stays in
+                    // context and a later run retries from here.
+                    insertSystemNotice(
+                        session.id,
+                        if (summary.isBlank()) {
+                            "总结生成了空内容，本轮继续使用完整上下文。"
+                        } else {
+                            "总结输出被长度上限截断，未推进总结进度，" +
+                                "本轮继续使用完整上下文。"
+                        },
+                    )
+                    return@withContext progressed
+                }
+                runningSummary = summary
+                if (segmentUpTo != null) {
+                    dao.updateSessionSummary(
+                        session.id, runningSummary, segmentUpTo,
+                    )
+                    progressed = true
+                }
             }
-            dao.updateSessionSummary(session.id, summary, chunk.last().id)
-            if (prefs.value.autoLongMemory && summary.isNotBlank()) {
+            if (prefs.value.autoLongMemory &&
+                runningSummary.isNotBlank() && progressed
+            ) {
                 val nowMs = System.currentTimeMillis()
                 runCatching {
                     dao.insertLongMemory(
                         LongMemoryEntity(
-                            text = summary.take(400),
+                            text = runningSummary.take(400),
                             kind = "结论",
                             createdAt = nowMs,
                             updatedAt = nowMs,
@@ -4029,8 +4387,8 @@ body.toRequestBody("application/json".toMediaType()),
                     )
                 }
             }
-            if (notify) _notice.value = "对话总结已更新"
-            return@withContext true
+            if (notify && progressed) _notice.value = "对话总结已更新"
+            return@withContext progressed
         } catch (e: ChatException) {
             recordKeyStats(
                 summaryConfig.id, key.entryId,
@@ -4040,7 +4398,7 @@ body.toRequestBody("application/json".toMediaType()),
                 session.id,
                 "自动总结失败（${e.message}），本轮继续使用完整上下文。",
             )
-            return@withContext false
+            return@withContext progressed
         } finally {
             _summarizing.value = false
         }
@@ -4431,7 +4789,7 @@ body.toRequestBody("application/json".toMediaType()),
     /** Saves the current session transcript as a source document. */
     fun saveSessionAsSource() {
         viewModelScope.launch(Dispatchers.Default) {
-            val markdown = currentSessionMarkdown()
+            val markdown = currentSessionMarkdown()?.let { com.plenara.app.ui.renderPlenaraBlocksForExport(it) }
             if (markdown.isNullOrBlank()) {
                 _notice.value = "当前会话还没有内容"
                 return@launch
@@ -7547,6 +7905,24 @@ body.toRequestBody("application/json".toMediaType()),
 
         /** Audio/video attachment cap for model payloads (10MB). */
         private const val MAX_MEDIA_BYTES = 10L * 1024 * 1024
+
+        /** Image cap for model payloads (8MB). */
+        private const val MAX_IMAGE_BYTES = 8L * 1024 * 1024
+
+        /** Max tool calls executed per round; extras get an ignored result. */
+        private const val MAX_TOOL_CALLS_PER_ROUND = 8
+
+        /** Auto-continuations after finish_reason=length (loop guard). */
+        private const val MAX_LENGTH_CONTINUATIONS = 1
+
+        /** Transcript chars per summary segment (see maybeSummarize). */
+        private const val SUMMARY_SEGMENT_CHARS = 16000
+
+        /** Fenced plenara-* block, label in group 1. */
+        private val PLENARA_BLOCK_REGEX = Regex(
+            "```(plenara-[a-z-]+)[^\\n]*\\n.*?```",
+            setOf(RegexOption.DOT_MATCHES_ALL),
+        )
 
         /** Streaming placeholder while DeepSeek web search runs. */
         private const val SEARCH_PLACEHOLDER = "正在联网搜索…"
