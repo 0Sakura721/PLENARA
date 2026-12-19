@@ -57,6 +57,16 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="image/*" />
             </intent-filter>
+            <!-- MCP OAuth browser callback: plenara://mcp-oauth?code=..&state=..
+                 (redirect URI registered with the authorization server). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="plenara"
+                    android:host="mcp-oauth" />
+            </intent-filter>
             <!-- "用 PLENARA 学习" in the text-selection toolbar. -->
             <intent-filter android:label="用 PLENARA 学习">
                 <action android:name="android.intent.action.PROCESS_TEXT" />
