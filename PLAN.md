@@ -10,6 +10,10 @@ that restriction ("可以参考任何东西，但必须是原创，可大改"): 
 any product may inspire PLENARA, but code, UI, and prompts must remain
 original — nothing copied from OpenMAIC or anywhere else.
 
+## v0.11.4（2026-12-19）：MCP 浏览器 OAuth 授权登录
+
+MCP Authorization 规范流程：受保护资源元数据（RFC9728）与授权服务器元数据发现、动态客户端注册（RFC7591）、PKCE S256 + state 校验、浏览器 ACTION_VIEW 打开授权页、plenara://mcp-oauth 深链回调、code 换 token、过期自动 refresh、401 提示重新授权。token 与 PKCE verifier 经 KeystoreCrypto 加密存储，导出/备份整体省略 oauth 字段；发现/注册/token/授权端点全部 SSRF 校验（非内网强制 https）。手动 Authorization 请求头保留为二选一（手动优先）；不支持发现/注册时明确降级提示改用令牌。Notion 预设默认引导浏览器授权。
+
 ## v0.11.3（2026-12-19）：MCP 预设 + 界面扁平化
 
 MCP 添加服务器改预设选择：Notion 官方托管（https://mcp.notion.com/mcp）与 GitHub 官方远程预填名称/地址，空白自定义保留；预设只播种编辑草稿，保存前可改，已有服务器数据不动。托管授权走请求头 Authorization: Bearer 令牌（Notion 令牌经 OAuth 获得，应用不代跑 OAuth 流程，预设与编辑页均明示，无令牌测试连接返回未授权）。

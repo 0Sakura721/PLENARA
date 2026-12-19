@@ -10,6 +10,10 @@ PLENARA 是为一个人自学而做的 Android 应用：不模拟课堂、不套
 
 最新构建 APK 直接下载（无需解压）：https://github.com/0Sakura721/PLENARA/releases/download/latest/PLENARA.apk
 
+## v0.11.4：MCP 浏览器 OAuth 授权登录
+
+- MCP 授权二选一：服务器卡片/编辑页点「浏览器授权登录」，按 MCP Authorization 规范自动发现授权服务器、动态注册客户端、PKCE 跳浏览器登录（如 Notion 官方托管），授权后自动跳回应用完成连接；access/refresh token 加密保存在本机，过期自动刷新，401 提示重新授权。手动填 Authorization 请求头令牌的方式保留，两者共存（手动优先）。不支持发现/动态注册的服务器会明确提示改用令牌。token 不进导出/备份。
+
 ## v0.11.3：MCP 预设 + 界面扁平化
 
 - MCP 预设：设置 → 模型与 Agent → MCP 服务器，点「添加服务器」先选预设——Notion（官方托管 https://mcp.notion.com/mcp）、GitHub（官方远程），或空白自定义。预设预填名称与地址，保存前可改；托管服务需在请求头填 Authorization: Bearer 令牌（Notion 经 OAuth 授权获得，PLENARA 不代跑 OAuth 浏览器流程），编辑页会明示。已有服务器与加密请求头不受影响。
