@@ -76,6 +76,7 @@ import com.plenara.app.agent.CustomTools
 import com.plenara.app.agent.DeepSeek
 import com.plenara.app.agent.Growth
 import com.plenara.app.agent.SystemPrompt
+import com.plenara.app.data.ModelSlot
 import com.plenara.app.data.modelList
 import com.plenara.app.data.TutorProfile
 import kotlinx.coroutines.Dispatchers
@@ -126,6 +127,10 @@ private data class SettingsSearchEntry(
 
 private val settingsSearchIndex = listOf(
     SettingsSearchEntry("模型配置", SettingsCategory.MODEL, "模型 配置 密钥 api key 服务商 端点 提供商", 0),
+    SettingsSearchEntry("模型槽位", SettingsCategory.MODEL, "模型槽位 槽位 大纲 内容 出题 语音 tts 分阶段模型", 0),
+    SettingsSearchEntry("讲义库", SettingsCategory.LEARN, "讲义库 讲义 课件 pptx html 导出讲义", 23),
+    SettingsSearchEntry("项目式学习", SettingsCategory.LEARN, "项目式学习 pbl 项目 里程碑 动手 复盘", 23),
+    SettingsSearchEntry("AI 同学", SettingsCategory.LEARN, "ai同学 同学 圆桌 小满", 6),
     SettingsSearchEntry("深度求索 DeepSeek", SettingsCategory.MODEL, "deepseek 深度求索 思考 余额 智能路由 用量", 0),
     SettingsSearchEntry("Agent 工具", SettingsCategory.MODEL, "agent 工具 轮次 抓取 js 执行 复核 toolcall 子代理 委派 提问", 8),
     SettingsSearchEntry("联网搜索", SettingsCategory.MODEL, "联网 搜索 tavily 搜索密钥", 7),
@@ -144,7 +149,7 @@ private val settingsSearchIndex = listOf(
     SettingsSearchEntry("分享自动发送", SettingsCategory.LEARN, "分享 自动发送 预填 发送到 学习 选中文本", 5),
     SettingsSearchEntry("资料向量化", SettingsCategory.DATA, "资料 向量化 向量 索引 embedding", 12),
     SettingsSearchEntry("导师人格", SettingsCategory.LEARN, "导师 人格 提示词 回复 语言 长度 系统提示词", 3),
-    SettingsSearchEntry("多导师圆桌", SettingsCategory.LEARN, "圆桌 多导师 讨论 圈数", 6),
+    SettingsSearchEntry("多导师圆桌", SettingsCategory.LEARN, "圆桌 多导师 讨论 圈数 ai同学", 6),
     SettingsSearchEntry("快捷指令", SettingsCategory.LEARN, "快捷指令 快捷 指令", 4),
     SettingsSearchEntry("功能开关", SettingsCategory.LEARN, "功能 开关 流式 记忆 朗读 触感 震动 常亮 组件", 5),
     SettingsSearchEntry("外观", SettingsCategory.APPEARANCE, "外观 主题 颜色 风格 背景 字体 气泡 动效 动画 头像 底栏 动态取色 圆角", 2),
@@ -168,6 +173,8 @@ fun SettingsScreen(
     viewModel: PlenaraViewModel,
     modifier: Modifier = Modifier,
     onOpenSources: () -> Unit = {},
+    onOpenDeckLibrary: () -> Unit = {},
+    onOpenPbl: () -> Unit = {},
     /**
      * Called after the daily-reminder prefs change so the caller can
      * (re)schedule or cancel the reminder; prefs are already saved.
@@ -183,8 +190,9 @@ fun SettingsScreen(
     val trashSourceCount = viewModel.trashSources.collectAsState().value.size
     val trashWrongCount = viewModel.trashWrong.collectAsState().value.size
     val trashCardCount = viewModel.trashCards.collectAsState().value.size
+    val trashDeckCount = viewModel.trashDecks.collectAsState().value.size
     val trashTotalCount = trashSessionCount + trashSourceCount +
-        trashWrongCount + trashCardCount
+        trashWrongCount + trashCardCount + trashDeckCount
     val context = LocalContext.current
     val activeProfile = prefs.activeProfile()
     val activeIsDeepSeek = activeProfile != null &&
@@ -474,7 +482,7 @@ fun SettingsScreen(
                 "资料库 · $backup · 存储用量"
             }
         }
-        SettingsCategory.ABOUT -> "PLENARA 0.11.5 · 新手引导"
+        SettingsCategory.ABOUT -> "PLENARA 0.12.0 · 新手引导"
     }
 
     @Composable
@@ -758,6 +766,70 @@ fun SettingsScreen(
         // 1. 模型配置（Operit 式配置预设，见 ModelConfigScreen.kt）
         if (cat == SettingsCategory.MODEL) {
             ModelConfigSection(viewModel = viewModel, prefs = prefs)
+            Spacer(Modifier.height(16.dp))
+            SettingsSection(
+                title = "模型槽位",
+                icon = PIconKind.Sliders,
+                collapsible = true,
+                initiallyExpanded = true,
+                motionLevel = prefs.motionLevel,
+            ) {
+                Text(
+                    "整课生成的不同阶段可以用不同模型配置：大纲用快模型、" +
+                        "内容用强模型、出题用便宜模型。未指定时跟随默认配置。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ModelSlot.entries.forEach { slot ->
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        when (slot) {
+                            ModelSlot.OUTLINE -> "大纲槽位"
+                            ModelSlot.CONTENT -> "内容槽位"
+                            ModelSlot.QUIZ -> "出题槽位"
+                            ModelSlot.TTS -> "语音槽位"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        when (slot) {
+                            ModelSlot.OUTLINE ->
+                                "生成整课大纲时使用"
+                            ModelSlot.CONTENT ->
+                                "逐节讲义、单页重生成、闪卡与音频脚本时使用"
+                            ModelSlot.QUIZ ->
+                                "整课测验与简答批改时使用"
+                            ModelSlot.TTS ->
+                                "预留给语音合成模型；当前朗读仍用系统 TTS，" +
+                                    "音频讲解脚本走内容槽位"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+                    )
+                    OptionChips(
+                        options = listOf("" to "跟随默认") +
+                            prefs.profiles.map { profile ->
+                                profile.id to profile.name
+                                    .ifBlank { "未命名配置" }
+                            },
+                        selected = prefs.modelSlotProfileId(slot),
+                        onSelect = { profileId ->
+                            viewModel.updatePrefs {
+                                it.withModelSlot(slot, profileId)
+                            }
+                        },
+                    )
+                }
+                if (prefs.profiles.isEmpty()) {
+                    Text(
+                        "先在上方添加模型配置，才能为槽位指定模型。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 10.dp),
+                    )
+                }
+            }
         }
 
                     }
@@ -1503,6 +1575,17 @@ fun SettingsScreen(
                 onSelect = { value ->
                     viewModel.updatePrefs {
                         it.copy(roundtableRounds = value.toInt())
+                    }
+                },
+            )
+            SwitchRow(
+                label = "AI 同学加入圆桌",
+                description = "开启后「小满」以同学身份参与圆桌：提问、" +
+                    "分享理解与困惑，不讲课、不下结论。默认关闭。",
+                checked = prefs.roundtableClassmateEnabled,
+                onCheckedChange = { checked ->
+                    viewModel.updatePrefs {
+                        it.copy(roundtableClassmateEnabled = checked)
                     }
                 },
             )
@@ -2362,7 +2445,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(top = 4.dp),
             )
             Text(
-                "版本 0.11.5",
+                "版本 0.12.0",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 8.dp),
             )
@@ -2652,6 +2735,45 @@ fun SettingsScreen(
             )
             Spacer(Modifier.height(20.dp))
             AppLockSettingsContent(viewModel = viewModel, prefs = prefs)
+        }
+        }
+                    }
+}
+          item(key = "detail-section-23", contentType = "settings-section") {
+          SettingsAnchorHighlight(
+              section = 23,
+              highlightedSection = highlightedSection,
+              motionLevel = prefs.motionLevel,
+          ) {
+        // 21. 讲义库与项目式学习（v0.12 入口）
+        if (cat == SettingsCategory.LEARN) {
+        SettingsSection(
+            title = "讲义库与项目式学习",
+            icon = PIconKind.Book,
+            collapsible = true,
+            initiallyExpanded = true,
+            motionLevel = prefs.motionLevel,
+        ) {
+            val deckCount = viewModel.decks.collectAsState().value.size
+            val pblCount = viewModel.pblProjects.collectAsState().value.size
+            Text(
+                "讲义库保存整课与对话生成的讲义，可逐页重生成、重排，" +
+                    "并导出 PPTX / HTML；项目式学习把主题做成作品，" +
+                    "走讨论、计划、动手、复盘。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = onOpenDeckLibrary,
+                    modifier = Modifier.weight(1f),
+                ) { Text("讲义库（$deckCount 份）") }
+                OutlinedButton(
+                    onClick = onOpenPbl,
+                    modifier = Modifier.weight(1f),
+                ) { Text("项目式学习（$pblCount 个）") }
+            }
         }
         }
                     }

@@ -92,6 +92,8 @@ fun HomeScreen(
     onOpenWeeklyReport: () -> Unit = {},
     onGenerateWeeklyReport: () -> Unit = {},
     onStartVariantQueue: (List<WrongAnswerEntity>) -> Unit = {},
+    onOpenDeckLibrary: () -> Unit = {},
+    onOpenPbl: () -> Unit = {},
 ) {
     val sessions by viewModel.sessions.collectAsState()
     val concepts by viewModel.concepts.collectAsState()
@@ -105,6 +107,8 @@ fun HomeScreen(
     val usageRows by viewModel.usageRows.collectAsState()
     val prefs by viewModel.prefs.collectAsState()
     val growth by viewModel.growth.collectAsState()
+    val decks by viewModel.decks.collectAsState()
+    val pblProjects by viewModel.pblProjects.collectAsState()
     EnsureDefaultConfig(viewModel)
     var showSetupWizard by remember { mutableStateOf(false) }
     val adaptive = LocalAdaptive.current
@@ -521,6 +525,30 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.reviewColor,
                         alert = false,
                         onClick = onStartReview,
+                    ),
+                    HomeQuickEntry(
+                        title = "讲义库",
+                        subtitle = if (decks.isEmpty()) {
+                            "生成的讲义保存在这里"
+                        } else {
+                            "共 ${decks.size} 份讲义"
+                        },
+                        icon = PIconKind.Book,
+                        color = MaterialTheme.colorScheme.primary,
+                        alert = false,
+                        onClick = onOpenDeckLibrary,
+                    ),
+                    HomeQuickEntry(
+                        title = "项目式学习",
+                        subtitle = if (pblProjects.isEmpty()) {
+                            "把主题做成作品"
+                        } else {
+                            "进行中 ${pblProjects.count { it.stage.name != "DONE" }} 个项目"
+                        },
+                        icon = PIconKind.Flag,
+                        color = MaterialTheme.colorScheme.growthColor,
+                        alert = false,
+                        onClick = onOpenPbl,
                     ),
                     HomeQuickEntry(
                         title = "新建学习",

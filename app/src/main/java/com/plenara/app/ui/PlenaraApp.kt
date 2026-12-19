@@ -165,6 +165,11 @@ private fun PlenaraAppContent(
     val adaptive = LocalAdaptive.current
     var tab by rememberSaveable { mutableStateOf(Tab.SESSION) }
     var showSources by rememberSaveable { mutableStateOf(false) }
+    // v0.12: deck library / PBL full-screen layers.
+    var showDeckLibrary by rememberSaveable { mutableStateOf(false) }
+    var showPbl by rememberSaveable { mutableStateOf(false) }
+    var pblOpenId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deckOpenId by rememberSaveable { mutableStateOf<Long?>(null) }
     val notice by viewModel.notice.collectAsState()
     val prefs by viewModel.prefs.collectAsState()
     val flashcards by viewModel.flashcards.collectAsState()
@@ -179,6 +184,11 @@ private fun PlenaraAppContent(
     val weeklyMondayHint by viewModel.weeklyMondayHint.collectAsState()
     val weeklyGenerating by viewModel.weeklyGenerating.collectAsState()
     val evidenceCounts by viewModel.evidenceCounts.collectAsState()
+    val decks by viewModel.decks.collectAsState()
+    val deckBusyPage by viewModel.deckBusyPage.collectAsState()
+    val pblProjects by viewModel.pblProjects.collectAsState()
+    val pblRunningMilestoneId by viewModel.pblRunningMilestoneId
+        .collectAsState()
     val variantQuizFor by viewModel.variantQuizFor.collectAsState()
     val variantGeneratingId by viewModel.variantGeneratingId.collectAsState()
     val updateState by viewModel.updateState.collectAsState()
@@ -193,6 +203,14 @@ private fun PlenaraAppContent(
     androidx.activity.compose.BackHandler(showSources) {
         focusManager.clearFocus()
         showSources = false
+    }
+    androidx.activity.compose.BackHandler(showDeckLibrary) {
+        focusManager.clearFocus()
+        if (deckOpenId != null) deckOpenId = null else showDeckLibrary = false
+    }
+    androidx.activity.compose.BackHandler(showPbl) {
+        focusManager.clearFocus()
+        if (pblOpenId != null) pblOpenId = null else showPbl = false
     }
     val haptics = LocalHapticFeedback.current
     // Due-review badge on the 复习 tab (flashcards + concepts due now).
@@ -631,10 +649,18 @@ private fun PlenaraAppContent(
                                             goTo(Tab.REVIEW)
                                             viewModel.startVariantQueue(items)
                                         },
+                                        onOpenDeckLibrary = {
+                                            showDeckLibrary = true
+                                        },
+                                        onOpenPbl = { showPbl = true },
                                     )
                                     Tab.SESSION -> SessionScreen(
                                         viewModel = viewModel,
                                         onOpenSettings = { goTo(Tab.SETTINGS) },
+                                        onOpenDeckLibrary = {
+                                            showDeckLibrary = true
+                                        },
+                                        onOpenPbl = { showPbl = true },
                                         prefillRequest = sessionPrefill,
                                         onPrefillConsumed = {
                                             sessionPrefill = null
@@ -660,6 +686,10 @@ private fun PlenaraAppContent(
                                     Tab.SETTINGS -> SettingsScreen(
                                         viewModel = viewModel,
                                         onOpenSources = { openSources() },
+                                        onOpenDeckLibrary = {
+                                            showDeckLibrary = true
+                                        },
+                                        onOpenPbl = { showPbl = true },
                                         onDailyReminderChanged = { enabled, hour, minute ->
                                             viewModel.onDailyReminderChanged(
                                                 enabled, hour, minute,
@@ -718,6 +748,167 @@ private fun PlenaraAppContent(
                     },
                 ),
         )
+    }
+
+    // v0.12 deck library layer (list + open deck viewer card).
+    if (!showAppLock && showDeckLibrary) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                PTopBar(
+                    title = "讲义库",
+                    subtitle = "共 ${decks.size} 份讲义 · 可逐页重生成与重排",
+                    onBack = {
+                        if (deckOpenId != null) {
+                            deckOpenId = null
+                        } else {
+                            showDeckLibrary = false
+                        }
+                    },
+                )
+                val openDeck = decks.firstOrNull { it.id == deckOpenId }
+                if (openDeck != null) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        DeckCard(
+                            deck = viewModel.deckDataOf(openDeck),
+                            onAskAbout = { text ->
+                                showDeckLibrary = false
+                                deckOpenId = null
+                                goTo(Tab.SESSION)
+                                sessionPrefill = SessionPrefill(
+                                    id = System.currentTimeMillis(),
+                                    text = "关于讲义这部分：\n> " +
+                                        text.take(300) +
+                                        "\n\n我的问题：",
+                                )
+                            },
+                        )
+                    }
+                } else {
+                    DeckLibraryUi(
+                        decks = decks,
+                        onOpenDeck = { deck -> deckOpenId = deck.id },
+                        onRegeneratePage = { deckId, pageIndex ->
+                            viewModel.regenerateDeckPage(deckId, pageIndex)
+                        },
+                        onReorderPages = { deckId, from, to ->
+                            viewModel.reorderDeckPages(deckId, from, to)
+                        },
+                        onDeleteDeck = { deckId ->
+                            viewModel.deleteDeck(deckId)
+                        },
+                        busyPage = deckBusyPage,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
+                }
+            }
+        }
+    }
+
+    // v0.12 PBL layer (project list + detail, all callbacks wired).
+    if (!showAppLock && showPbl) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+        ) {
+            val openProject = pblProjects.firstOrNull { it.id == pblOpenId }
+            if (openProject != null) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    PblProjectDetail(
+                        project = openProject,
+                        onBack = { pblOpenId = null },
+                        onAdvance = { viewModel.pblAdvance(openProject.id) },
+                        onRetreat = { viewModel.pblRetreat(openProject.id) },
+                        onAddMilestone = { title, detail ->
+                            viewModel.pblAddMilestone(
+                                openProject.id, title, detail,
+                            )
+                        },
+                        onRemoveMilestone = { milestoneId ->
+                            viewModel.pblRemoveMilestone(
+                                openProject.id, milestoneId,
+                            )
+                        },
+                        onMilestoneStatus = { milestoneId, status ->
+                            viewModel.pblMilestoneStatus(
+                                openProject.id, milestoneId, status,
+                            )
+                        },
+                        onSaveArtifact = { milestoneId, text ->
+                            viewModel.pblSaveArtifact(
+                                openProject.id, milestoneId, text,
+                            )
+                        },
+                        onSaveCode = { milestoneId, code ->
+                            viewModel.pblSaveCode(
+                                openProject.id, milestoneId, code,
+                            )
+                        },
+                        onRunCode = { milestoneId, code ->
+                            viewModel.pblRunCode(
+                                openProject.id, milestoneId, code,
+                            )
+                        },
+                        onSaveReflection = { reflection ->
+                            viewModel.pblSaveReflection(
+                                openProject.id, reflection,
+                            )
+                        },
+                        onSaveTitleGoal = { title, goal ->
+                            viewModel.pblSaveTitleGoal(
+                                openProject.id, title, goal,
+                            )
+                        },
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        onDiscuss = { project ->
+                            showPbl = false
+                            pblOpenId = null
+                            goTo(Tab.SESSION)
+                            viewModel.discussPblProject(project)
+                        },
+                        runningMilestoneId = pblRunningMilestoneId,
+                    )
+                    TextButton(
+                        onClick = {
+                            viewModel.deletePblProject(openProject.id)
+                            pblOpenId = null
+                        },
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    ) {
+                        Text(
+                            "删除这个项目",
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            } else {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    PTopBar(
+                        title = "项目式学习",
+                        subtitle = "讨论 → 计划 → 动手 → 复盘",
+                        onBack = { showPbl = false },
+                    )
+                    PblProjectList(
+                        projects = pblProjects,
+                        onOpen = { project -> pblOpenId = project.id },
+                        onCreate = {
+                            pblOpenId = viewModel.createPblProject()
+                        },
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
+                }
+            }
+        }
     }
 
     // v0.11.0 diagnosis overlay (loading / quiz / result).

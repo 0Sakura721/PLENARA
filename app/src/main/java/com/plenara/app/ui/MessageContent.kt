@@ -75,6 +75,8 @@ import com.plenara.app.agent.DeckData
 import com.plenara.app.agent.PlanData
 import com.plenara.app.agent.MemoryParser
 import com.plenara.app.agent.QuizData
+import com.plenara.app.agent.QuizResult
+import com.plenara.app.agent.ShortAnswerGrade
 import com.plenara.app.agent.TasksData
 import com.plenara.app.data.QuizAttemptEntity
 import java.io.ByteArrayInputStream
@@ -115,6 +117,9 @@ private sealed interface Segment {
     /** plenara-ask is rendered by the ask UI elsewhere; skipped here. */
     @Immutable
     data class Ask(val body: String) : Segment
+    /** plenara-followups renders as suggestion chips below the bubble. */
+    @Immutable
+    data class Followups(val body: String) : Segment
 }
 
 // ---------------------------------------------------------------------------
@@ -179,6 +184,7 @@ private fun parseSegments(raw: String): List<Segment> {
                 "plenara-file" -> Segment.GeneratedFile(content)
                 "plenara-image" -> Segment.GeneratedImage(content)
                 "plenara-ask" -> Segment.Ask(content)
+                "plenara-followups" -> Segment.Followups(content)
                 else -> Segment.Code(language, content)
             }
         } else {
@@ -210,6 +216,17 @@ fun MessageContent(
     quizAttempt: QuizAttemptEntity? = null,
     planChecked: Set<Int> = emptySet(),
     onQuizAnswer: (quiz: QuizData, selected: Int, correct: Boolean) -> Unit = { _, _, _ -> },
+    /** v0.12 unified quiz result (all types); fires once per answer. */
+    onQuizResult: ((result: QuizResult) -> Unit)? = null,
+    /** v0.12 short-answer AI grading; null result degrades to self-grade. */
+    onShortAnswerGrade: (suspend (
+        quiz: QuizData,
+        answer: String,
+    ) -> ShortAnswerGrade?)? = null,
+    /** v0.12 restored graded result lookup for multiple/fill/short. */
+    restoredQuizResultFor: ((quiz: QuizData) -> QuizResult?)? = null,
+    /** v0.12 deck spotlight ask-about-element callback. */
+    onAskAboutDeck: ((String) -> Unit)? = null,
     onPlanToggle: (index: Int, checked: Boolean) -> Unit = { _, _ -> },
     /**
      * plenara-file actions: action is "share" or "save" (preview is
@@ -260,6 +277,9 @@ fun MessageContent(
                                 onAnswer = { selected, correct, _ ->
                                     onQuizAnswer(quiz, selected, correct)
                                 },
+                                onResult = onQuizResult,
+                                onShortAnswerGrade = onShortAnswerGrade,
+                                restoredResult = restoredQuizResultFor?.invoke(quiz),
                                 modifier = Modifier.padding(vertical = 4.dp),
                             )
                         }
@@ -303,7 +323,11 @@ fun MessageContent(
                         deckCache.getOrPut(segment.body) { BlockParser.parseDeck(segment.body) }
                     }
                     if (deck != null) {
-                        DeckCard(deck = deck, modifier = Modifier.padding(vertical = 4.dp))
+                        DeckCard(
+                            deck = deck,
+                            modifier = Modifier.padding(vertical = 4.dp),
+                            onAskAbout = onAskAboutDeck,
+                        )
                     } else {
                         CodeBlock(language = "plenara-deck", code = segment.body)
                     }
@@ -350,6 +374,8 @@ fun MessageContent(
 
                 // plenara-ask is handled by the ask UI, not the bubble.
                 is Segment.Ask -> Unit
+                // Suggestion chips render below the bubble (SessionScreen).
+                is Segment.Followups -> Unit
             }
         }
     }

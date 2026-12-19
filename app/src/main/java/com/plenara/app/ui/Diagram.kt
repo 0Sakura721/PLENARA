@@ -1,9 +1,14 @@
 package com.plenara.app.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,10 +21,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -35,6 +43,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlinx.coroutines.launch
 
 // ===========================================================================
 // PLENARA diagrams (v0.10.0): original line-based DSL, rendered natively.
@@ -59,11 +68,51 @@ import kotlin.math.sin
 // layout/wrapping); edges are drawn on a Canvas underneath. Colors are
 // hoisted from MaterialTheme before entering Canvas. Bad lines are
 // ignored; if nothing parses, the source shows as a code block.
+//
+// Stepwise whiteboard reveal (v0.12): on first composition the elements
+// fade/scale in step by step (flow nodes in definition order with their
+// incoming edges, mind-map nodes breadth-first, sequence messages in
+// order) driven by ONE progress animation — no per-element delays, the
+// first step is visible on the first frame, and tapping the diagram
+// shows everything instantly. Honors the motion level (off = instant,
+// light = faster) and only starts while the page is visible. The reveal
+// runs once per composition instance, so streaming source updates never
+// restart it or hide already-shown content.
 // ===========================================================================
 
 @Composable
 fun DiagramView(source: String, modifier: Modifier = Modifier) {
     val model = remember(source) { parseDiagram(source) }
+    val level = LocalMotionLevel.current
+    val pageVisible = LocalPageVisible.current
+    val steps = remember(model) { diagramStepCount(model) }
+    // Start with the first step fully visible (zero-latency first frame).
+    val progress = remember {
+        Animatable(if (steps > 1) 1f / steps else 1f)
+    }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(level, pageVisible) {
+        when {
+            level == "off" -> progress.snapTo(1f)
+            pageVisible && progress.value < 1f -> {
+                val totalMillis = (steps * 170).coerceIn(340, 1900)
+                val millis = if (level == "light") {
+                    totalMillis * 3 / 5
+                } else {
+                    totalMillis
+                }
+                progress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(
+                        durationMillis = millis,
+                        easing = FastOutSlowInEasing,
+                    ),
+                )
+            }
+        }
+    }
+    val reveal = DiagramReveal(progress = progress.value, steps = steps)
+    val revealing = progress.value < 1f && level != "off"
     // Hoist theme colors: Canvas draw scope must not read MaterialTheme.
     val lineColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
     val nodeFill = MaterialTheme.colorScheme.surfaceContainerLow
@@ -82,12 +131,20 @@ fun DiagramView(source: String, modifier: Modifier = Modifier) {
                 width = PDim.hairline,
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
                 shape = RoundedCornerShape(PDim.radiusM),
-            ),
+            )
+            // Tap while revealing = show everything now (no waiting).
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                enabled = revealing,
+            ) {
+                scope.launch { progress.snapTo(1f) }
+            },
     ) {
         when (model) {
-            is DiagramModel.Flow -> FlowDiagram(model, palette)
-            is DiagramModel.Mind -> MindDiagram(model, palette)
-            is DiagramModel.Sequence -> SequenceDiagram(model, palette)
+            is DiagramModel.Flow -> FlowDiagram(model, palette, reveal)
+            is DiagramModel.Mind -> MindDiagram(model, palette, reveal)
+            is DiagramModel.Sequence -> SequenceDiagram(model, palette, reveal)
             DiagramModel.Invalid -> Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -101,8 +158,61 @@ fun DiagramView(source: String, modifier: Modifier = Modifier) {
                 )
             }
         }
+        if (revealing) {
+            Text(
+                text = "分步呈现中 · 点击显示全部",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                    )
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            )
+        }
     }
 }
+
+/**
+ * Stepwise-reveal state: one [progress] (0..1) over [steps] steps.
+ * [alpha] maps an element's step to its smoothed opacity; at progress
+ * 1 everything is fully visible.
+ */
+private data class DiagramReveal(val progress: Float, val steps: Int) {
+    fun alpha(step: Int): Float {
+        if (steps <= 1 || progress >= 1f) return 1f
+        val local = (progress * steps - step).coerceIn(0f, 1f)
+        // Smoothstep so each step eases in instead of popping.
+        return local * local * (3f - 2f * local)
+    }
+}
+
+/** Number of reveal steps for [model] (at least 1). */
+private fun diagramStepCount(model: DiagramModel): Int = when (model) {
+    is DiagramModel.Flow -> model.nodes.size.coerceAtLeast(1)
+    is DiagramModel.Mind -> countMindNodes(model.root).coerceAtLeast(1)
+    is DiagramModel.Sequence -> model.messages.size + 1
+    DiagramModel.Invalid -> 1
+}
+
+private fun countMindNodes(node: MindNode): Int =
+    1 + node.children.sumOf { countMindNodes(it) }
+
+/** Fade + slight scale for one reveal step. */
+private fun Modifier.diagramReveal(alpha: Float): Modifier =
+    if (alpha >= 1f) {
+        this
+    } else {
+        graphicsLayer {
+            this.alpha = alpha
+            val scale = 0.92f + 0.08f * alpha
+            scaleX = scale
+            scaleY = scale
+        }
+    }
 
 private data class DiagramPalette(
     val line: Color,
@@ -416,8 +526,16 @@ private val FLOW_V_GAP = 44.dp
 private val DIAGRAM_PAD = 14.dp
 
 @Composable
-private fun FlowDiagram(model: DiagramModel.Flow, palette: DiagramPalette) {
+private fun FlowDiagram(
+    model: DiagramModel.Flow,
+    palette: DiagramPalette,
+    reveal: DiagramReveal,
+) {
     val layout = remember(model) { layoutFlow(model) }
+    // Reveal step per node: definition order (usually flow order).
+    val stepOf = remember(model) {
+        model.nodes.mapIndexed { index, node -> node.id to index }.toMap()
+    }
     val density = LocalDensity.current
     val width = DIAGRAM_PAD * 2 + FLOW_NODE_W * layout.columns +
         FLOW_H_GAP * (layout.columns - 1).coerceAtLeast(0)
@@ -440,6 +558,12 @@ private fun FlowDiagram(model: DiagramModel.Flow, palette: DiagramPalette) {
                     )
                 }
                 for (edge in model.edges) {
+                    // An edge appears together with its target node.
+                    val edgeAlpha = reveal.alpha(stepOf[edge.to] ?: 0)
+                    if (edgeAlpha <= 0.01f) continue
+                    val lineColor = palette.line.copy(
+                        alpha = palette.line.alpha * edgeAlpha,
+                    )
                     val fromLayer = layout.positions.getValue(edge.from).first
                     val toLayer = layout.positions.getValue(edge.to).first
                     val a = center(edge.from)
@@ -448,7 +572,7 @@ private fun FlowDiagram(model: DiagramModel.Flow, palette: DiagramPalette) {
                         // Self loop on the right side.
                         val r = nodeHPx * 0.42f
                         drawArc(
-                            color = palette.line,
+                            color = lineColor,
                             startAngle = -70f,
                             sweepAngle = 250f,
                             useCenter = false,
@@ -467,8 +591,8 @@ private fun FlowDiagram(model: DiagramModel.Flow, palette: DiagramPalette) {
                                 end.x, end.y,
                             )
                         }
-                        drawPath(path, palette.line, style = Stroke(1.8f, cap = StrokeCap.Round))
-                        drawArrowHead(end, (Math.PI / 2).toFloat(), palette.line, 11f)
+                        drawPath(path, lineColor, style = Stroke(1.8f, cap = StrokeCap.Round))
+                        drawArrowHead(end, (Math.PI / 2).toFloat(), lineColor, 11f)
                     } else {
                         // Back / same-layer edge: route around the right side.
                         val start = Offset(a.x + nodeWPx / 2f, a.y)
@@ -480,8 +604,8 @@ private fun FlowDiagram(model: DiagramModel.Flow, palette: DiagramPalette) {
                             lineTo(railX, end.y)
                             lineTo(end.x, end.y)
                         }
-                        drawPath(path, palette.line, style = Stroke(1.8f, cap = StrokeCap.Round))
-                        drawArrowHead(end, Math.PI.toFloat(), palette.line, 11f)
+                        drawPath(path, lineColor, style = Stroke(1.8f, cap = StrokeCap.Round))
+                        drawArrowHead(end, Math.PI.toFloat(), lineColor, 11f)
                     }
                 }
             }
@@ -493,7 +617,9 @@ private fun FlowDiagram(model: DiagramModel.Flow, palette: DiagramPalette) {
                     height = FLOW_NODE_H,
                     palette = palette,
                     emphasized = layer == 0,
-                    modifier = Modifier.offset(x = nodeX(col), y = nodeY(layer)),
+                    modifier = Modifier
+                        .offset(x = nodeX(col), y = nodeY(layer))
+                        .diagramReveal(reveal.alpha(stepOf[node.id] ?: 0)),
                 )
             }
             model.edges.forEach { edge ->
@@ -509,7 +635,9 @@ private fun FlowDiagram(model: DiagramModel.Flow, palette: DiagramPalette) {
                 DiagramEdgeLabel(
                     label = edge.label,
                     palette = palette,
-                    modifier = Modifier.offset(x = midX - 24.dp, y = midY - 9.dp),
+                    modifier = Modifier
+                        .offset(x = midX - 24.dp, y = midY - 9.dp)
+                        .diagramReveal(reveal.alpha(stepOf[edge.to] ?: 0)),
                 )
             }
         }
@@ -590,7 +718,11 @@ private val MIND_ROW_H = 52.dp
 private data class MindPlacement(val node: MindNode, val depth: Int, val row: Float)
 
 @Composable
-private fun MindDiagram(model: DiagramModel.Mind, palette: DiagramPalette) {
+private fun MindDiagram(
+    model: DiagramModel.Mind,
+    palette: DiagramPalette,
+    reveal: DiagramReveal,
+) {
     val placements = remember(model) {
         val out = mutableListOf<MindPlacement>()
         var leafRow = 0f
@@ -606,6 +738,15 @@ private fun MindDiagram(model: DiagramModel.Mind, palette: DiagramPalette) {
         }
         place(model.root, 0)
         out
+    }
+    // Reveal step per placement: breadth-first (depth, then row).
+    val stepOfPlacement = remember(placements) {
+        placements.indices
+            .sortedWith(
+                compareBy({ placements[it].depth }, { placements[it].row }),
+            )
+            .mapIndexed { step, placementIndex -> placementIndex to step }
+            .toMap()
     }
     val maxDepth = placements.maxOf { it.depth }
     val rows = (placements.maxOf { it.row } + 1f).coerceAtLeast(1f)
@@ -627,6 +768,9 @@ private fun MindDiagram(model: DiagramModel.Mind, palette: DiagramPalette) {
                 val nodeWPx = with(density) { MIND_NODE_W.toPx() }
                 val nodeHPx = with(density) { MIND_NODE_H.toPx() }
                 val byNode = placements.associateBy { it.node }
+                val indexOfNode = placements.mapIndexed { index, placement ->
+                    placement.node to index
+                }.toMap()
                 fun center(p: MindPlacement): Offset = Offset(
                     with(density) { nodeX(p.depth).toPx() } + nodeWPx / 2f,
                     with(density) { nodeY(p.row).toPx() } + nodeHPx / 2f,
@@ -635,6 +779,14 @@ private fun MindDiagram(model: DiagramModel.Mind, palette: DiagramPalette) {
                     val parent = center(placement)
                     for (child in placement.node.children) {
                         val childPlacement = byNode[child] ?: continue
+                        // A branch line appears with its child node.
+                        val childStep = indexOfNode[child]
+                            ?.let { stepOfPlacement[it] } ?: 0
+                        val edgeAlpha = reveal.alpha(childStep)
+                        if (edgeAlpha <= 0.01f) continue
+                        val lineColor = palette.line.copy(
+                            alpha = palette.line.alpha * edgeAlpha,
+                        )
                         val target = center(childPlacement)
                         val start = Offset(parent.x + nodeWPx / 2f, parent.y)
                         val end = Offset(target.x - nodeWPx / 2f, target.y)
@@ -645,23 +797,27 @@ private fun MindDiagram(model: DiagramModel.Mind, palette: DiagramPalette) {
                         }
                         drawPath(
                             path,
-                            palette.line,
+                            lineColor,
                             style = Stroke(1.8f, cap = StrokeCap.Round),
                         )
                     }
                 }
             }
-            placements.forEach { placement ->
+            placements.forEachIndexed { placementIndex, placement ->
                 DiagramNodeBox(
                     label = placement.node.text,
                     width = MIND_NODE_W,
                     height = MIND_NODE_H,
                     palette = palette,
                     emphasized = placement.depth == 0,
-                    modifier = Modifier.offset(
-                        x = nodeX(placement.depth),
-                        y = nodeY(placement.row),
-                    ),
+                    modifier = Modifier
+                        .offset(
+                            x = nodeX(placement.depth),
+                            y = nodeY(placement.row),
+                        )
+                        .diagramReveal(
+                            reveal.alpha(stepOfPlacement[placementIndex] ?: 0),
+                        ),
                 )
             }
         }
@@ -677,7 +833,11 @@ private val SEQ_HEAD_H = 44.dp
 private val SEQ_ROW_H = 46.dp
 
 @Composable
-private fun SequenceDiagram(model: DiagramModel.Sequence, palette: DiagramPalette) {
+private fun SequenceDiagram(
+    model: DiagramModel.Sequence,
+    palette: DiagramPalette,
+    reveal: DiagramReveal,
+) {
     val columns = model.participants.size
     val width = DIAGRAM_PAD * 2 + SEQ_COL_W * columns
     val height = DIAGRAM_PAD * 2 + SEQ_HEAD_H + SEQ_ROW_H * model.messages.size
@@ -706,6 +866,12 @@ private fun SequenceDiagram(model: DiagramModel.Sequence, palette: DiagramPalett
                     )
                 }
                 model.messages.forEachIndexed { row, message ->
+                    // Messages reveal in order, after the participants.
+                    val messageAlpha = reveal.alpha(row + 1)
+                    if (messageAlpha <= 0.01f) return@forEachIndexed
+                    val lineColor = palette.line.copy(
+                        alpha = palette.line.alpha * messageAlpha,
+                    )
                     val fromCol = indexOf[message.from] ?: return@forEachIndexed
                     val toCol = indexOf[message.to] ?: return@forEachIndexed
                     val y = with(density) { messageY(row).toPx() }
@@ -720,16 +886,16 @@ private fun SequenceDiagram(model: DiagramModel.Sequence, palette: DiagramPalett
                             lineTo(x1 + loopW, y + loopH / 2f)
                             lineTo(x1, y + loopH / 2f)
                         }
-                        drawPath(path, palette.line, style = Stroke(1.8f, cap = StrokeCap.Round))
+                        drawPath(path, lineColor, style = Stroke(1.8f, cap = StrokeCap.Round))
                         drawArrowHead(
                             Offset(x1, y + loopH / 2f),
                             Math.PI.toFloat(),
-                            palette.line,
+                            lineColor,
                             10f,
                         )
                     } else {
                         drawLine(
-                            color = palette.line,
+                            color = lineColor,
                             start = Offset(x1, y),
                             end = Offset(x2, y),
                             strokeWidth = 1.8f,
@@ -738,7 +904,7 @@ private fun SequenceDiagram(model: DiagramModel.Sequence, palette: DiagramPalett
                         drawArrowHead(
                             Offset(x2, y),
                             if (x2 > x1) 0f else Math.PI.toFloat(),
-                            palette.line,
+                            lineColor,
                             11f,
                         )
                     }
@@ -765,10 +931,16 @@ private fun SequenceDiagram(model: DiagramModel.Sequence, palette: DiagramPalett
                 DiagramEdgeLabel(
                     label = message.label,
                     palette = palette,
-                    modifier = Modifier.offset(
-                        x = if (fromCol == toCol) centerX(fromCol) + 38.dp else midX - 30.dp,
-                        y = messageY(row) - 22.dp,
-                    ),
+                    modifier = Modifier
+                        .offset(
+                            x = if (fromCol == toCol) {
+                                centerX(fromCol) + 38.dp
+                            } else {
+                                midX - 30.dp
+                            },
+                            y = messageY(row) - 22.dp,
+                        )
+                        .diagramReveal(reveal.alpha(row + 1)),
                 )
             }
         }

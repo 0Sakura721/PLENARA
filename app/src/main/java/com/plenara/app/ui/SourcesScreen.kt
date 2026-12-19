@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -51,6 +52,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -58,7 +60,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.plenara.app.PlenaraViewModel
 import com.plenara.app.agent.FileIngest
+import com.plenara.app.data.AppPreferences
 import com.plenara.app.data.SourceEntity
+import com.plenara.app.data.SourceFolder
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.text.SimpleDateFormat
@@ -94,6 +98,12 @@ private val SOURCE_IMPORT_MIME_TYPES = arrayOf(
  * （勾选状态由会话侧管理，这里只负责资料本身的增删与查看）。
  * Medium/Expanded 宽度为双栏（左列表 + 右详情），Compact 为单列列表 + 弹窗详情。
  *
+ * 文件夹（v0.12）：资料可归入 [SourceFolder] 分组展示（文件夹与归属
+ * 存在偏好里，见 AppPreferences.sourceFolders /
+ * sourceFolderBySourceId，经 updatePrefs 增删改，不动数据库）。
+ * 界面文案提示会话侧的 @ 引用方式：@资料名 引单份、@文件夹名 引整组
+ * （@ 解析本身由会话侧实现）。
+ *
  * 文档类文件（Word/PowerPoint/Excel/EPUB/CSV/JSON/Markdown/文本）在此
  * 经 [FileIngest] 提取文本后调 [PlenaraViewModel.addSource]；PDF 与图片
  * 需要渲染/OCR，交给 [onImportPdf] / [onImportImage] 回调（由调用方接
@@ -120,6 +130,9 @@ fun SourcesScreen(
     var importMessage by remember { mutableStateOf<String?>(null) }
     var importing by remember { mutableStateOf(false) }
     var selectedId by remember { mutableStateOf<Long?>(null) }
+    var showNewFolderDialog by remember { mutableStateOf(false) }
+    var folderTarget by remember { mutableStateOf<SourceEntity?>(null) }
+    var deleteFolderTarget by remember { mutableStateOf<SourceFolder?>(null) }
 
     val fileLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -146,7 +159,7 @@ fun SourcesScreen(
         }
     }
 
-    val filtered = remember(sources, query) {
+    val filtered = remember(sources, query, prefs) {
         val keyword = query.trim()
         val sorted = sources.sortedByDescending { it.updatedAt }
         if (keyword.isEmpty()) {
@@ -154,10 +167,18 @@ fun SourcesScreen(
         } else {
             sorted.filter {
                 it.title.contains(keyword, ignoreCase = true) ||
-                    it.content.contains(keyword, ignoreCase = true)
+                    it.content.contains(keyword, ignoreCase = true) ||
+                    prefs.sourceFolderOf(it.id)?.name
+                        ?.contains(keyword, ignoreCase = true) == true
             }
         }
     }
+    // Folder groups in preference order, ungrouped last. With no
+    // folders configured this is one headerless group (flat list).
+    val grouped = remember(filtered, prefs) {
+        groupSourcesByFolder(filtered, prefs)
+    }
+    val showFolderHeaders = prefs.sourceFolders.isNotEmpty()
     val selected = filtered.firstOrNull { it.id == selectedId } ?: filtered.firstOrNull()
 
     if (adaptive.widthDp >= 760f) {
@@ -175,6 +196,7 @@ fun SourcesScreen(
                         importing = importing,
                         onPaste = { showPasteDialog = true },
                         onImport = { fileLauncher.launch(SOURCE_IMPORT_MIME_TYPES) },
+                        onNewFolder = { showNewFolderDialog = true },
                     )
                     importMessage?.let { message ->
                         Text(
@@ -187,7 +209,7 @@ fun SourcesScreen(
                         PillSearchField(
                             value = query,
                             onValueChange = { query = it },
-                            placeholder = "搜索资料",
+                            placeholder = "搜索资料或文件夹",
                         )
                     }
                 }
@@ -208,7 +230,7 @@ fun SourcesScreen(
                     ) {
                         item {
                             Text(
-                                "共 ${filtered.size} 份资料",
+                                sourcesCountText(filtered.size, prefs),
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(
@@ -218,16 +240,35 @@ fun SourcesScreen(
                                 ),
                             )
                         }
-                        items(filtered, key = { "source-" + it.id }) { source ->
-                            TelegramListRow(
-                                title = source.title,
-                                subtitle = sourceSnippet(source.content),
-                                time = sourceShortDateText(source.createdAt),
-                                badge = source.origin,
-                                selected = selected?.id == source.id,
-                                onClick = { selectedId = source.id },
-                            )
-                            HairlineDivider()
+                        grouped.forEach { group ->
+                            if (showFolderHeaders) {
+                                item(key = "folder-" + (group.folder?.id ?: "none")) {
+                                    SourceFolderHeader(
+                                        folder = group.folder,
+                                        count = group.sources.size,
+                                        onDelete = group.folder?.let { folder ->
+                                            { deleteFolderTarget = folder }
+                                        },
+                                        modifier = Modifier.padding(
+                                            horizontal = 16.dp,
+                                        ),
+                                    )
+                                }
+                            }
+                            items(
+                                group.sources,
+                                key = { "source-" + it.id },
+                            ) { source ->
+                                TelegramListRow(
+                                    title = source.title,
+                                    subtitle = sourceSnippet(source.content),
+                                    time = sourceShortDateText(source.createdAt),
+                                    badge = group.folder?.name ?: source.origin,
+                                    selected = selected?.id == source.id,
+                                    onClick = { selectedId = source.id },
+                                )
+                                HairlineDivider()
+                            }
                         }
                         item { Spacer(Modifier.height(16.dp)) }
                     }
@@ -245,6 +286,8 @@ fun SourcesScreen(
                 if (selected != null) {
                     SourceDetailPane(
                         source = selected,
+                        folder = prefs.sourceFolderOf(selected.id),
+                        onAssignFolder = { folderTarget = selected },
                         onDelete = { deleteTarget = selected },
                     )
                 } else {
@@ -278,6 +321,7 @@ fun SourcesScreen(
                     importing = importing,
                     onPaste = { showPasteDialog = true },
                     onImport = { fileLauncher.launch(SOURCE_IMPORT_MIME_TYPES) },
+                    onNewFolder = { showNewFolderDialog = true },
                 )
             }
             importMessage?.let { message ->
@@ -294,7 +338,7 @@ fun SourcesScreen(
                     PillSearchField(
                         value = query,
                         onValueChange = { query = it },
-                        placeholder = "搜索资料（标题或内容）",
+                        placeholder = "搜索资料（标题、内容或文件夹）",
                     )
                 }
             }
@@ -313,17 +357,32 @@ fun SourcesScreen(
             } else {
                 item {
                     Text(
-                        "共 ${filtered.size} 份资料",
+                        sourcesCountText(filtered.size, prefs),
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                items(filtered, key = { "source-" + it.id }) { source ->
-                    SourceCard(
-                        source = source,
-                        onClick = { detailTarget = source },
-                        onDelete = { deleteTarget = source },
-                    )
+                grouped.forEach { group ->
+                    if (showFolderHeaders) {
+                        item(key = "folder-" + (group.folder?.id ?: "none")) {
+                            SourceFolderHeader(
+                                folder = group.folder,
+                                count = group.sources.size,
+                                onDelete = group.folder?.let { folder ->
+                                    { deleteFolderTarget = folder }
+                                },
+                            )
+                        }
+                    }
+                    items(group.sources, key = { "source-" + it.id }) { source ->
+                        SourceCard(
+                            source = source,
+                            folder = group.folder,
+                            onClick = { detailTarget = source },
+                            onAssignFolder = { folderTarget = source },
+                            onDelete = { deleteTarget = source },
+                        )
+                    }
                 }
             }
 
@@ -348,12 +407,26 @@ fun SourcesScreen(
             title = { Text(source.title) },
             text = {
                 Column {
+                    val folder = prefs.sourceFolderOf(source.id)
                     Text(
                         "${source.origin} · ${sourceCharCountText(source.content.length)} · " +
-                            sourceDateText(source.createdAt),
+                            sourceDateText(source.createdAt) +
+                            (folder?.let { " · 文件夹「${it.name}」" } ?: ""),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Text(
+                        sourceReferenceHint(source, folder),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    TextButton(
+                        onClick = {
+                            detailTarget = null
+                            folderTarget = source
+                        },
+                    ) { Text("移动到文件夹") }
                     Spacer(Modifier.height(10.dp))
                     SelectionContainer {
                         Text(
@@ -404,6 +477,83 @@ fun SourcesScreen(
             },
         )
     }
+
+    if (showNewFolderDialog) {
+        NewSourceFolderDialog(
+            existingNames = prefs.sourceFolders.map { it.name },
+            onDismiss = { showNewFolderDialog = false },
+            onConfirm = { name ->
+                viewModel.updatePrefs { current ->
+                    current.copy(
+                        sourceFolders = current.sourceFolders + SourceFolder(
+                            id = "folder-" + System.currentTimeMillis(),
+                            name = name,
+                        ),
+                    )
+                }
+                showNewFolderDialog = false
+                importMessage =
+                    "已新建文件夹「$name」，在资料卡上点「文件夹」即可归类，" +
+                        "会话里输入 @$name 可引用整组资料。"
+            },
+        )
+    }
+
+    folderTarget?.let { source ->
+        AssignSourceFolderDialog(
+            source = source,
+            folders = prefs.sourceFolders,
+            currentFolderId = prefs.sourceFolderOf(source.id)?.id,
+            onDismiss = { folderTarget = null },
+            onPick = { folderId ->
+                viewModel.updatePrefs {
+                    it.withSourceInFolder(source.id, folderId)
+                }
+                folderTarget = null
+                val folderName = prefs.sourceFolders
+                    .firstOrNull { it.id == folderId }?.name
+                importMessage = if (folderName != null) {
+                    "已把「${source.title}」移入文件夹「$folderName」。"
+                } else {
+                    "已把「${source.title}」移出文件夹。"
+                }
+            },
+            onNewFolder = {
+                folderTarget = null
+                showNewFolderDialog = true
+            },
+        )
+    }
+
+    deleteFolderTarget?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { deleteFolderTarget = null },
+            title = { Text("删除文件夹？") },
+            text = {
+                Text(
+                    "确定要删除文件夹「${folder.name}」吗？" +
+                        "里面的资料不会被删除，只会回到未分组。",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.updatePrefs {
+                            it.withoutSourceFolder(folder.id)
+                        }
+                        deleteFolderTarget = null
+                        importMessage =
+                            "已删除文件夹「${folder.name}」，资料已回到未分组。"
+                    },
+                ) { Text("删除文件夹") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteFolderTarget = null }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -418,11 +568,21 @@ private fun SourcesHeader(compact: Boolean) {
             },
             fontWeight = FontWeight.SemiBold,
         )
+        if (compact) {
+            Text(
+                "会话里输入 @资料名 或 @文件夹名 即可引用",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
         if (!compact) {
             Text(
                 "把课本、讲义、笔记放进来，支持 PDF、Word、PowerPoint、Excel、" +
                     "EPUB、CSV、JSON、Markdown、文本和图片。勾选的资料会在学习会话中" +
-                    "被引用，PLENARA 会结合资料内容讲解、出题和答疑。",
+                    "被引用，PLENARA 会结合资料内容讲解、出题和答疑。" +
+                    "也可以按文件夹归类，在会话输入框里输入 @资料名 引用单份资料，" +
+                    "输入 @文件夹名 一次引用整组资料。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp),
@@ -436,6 +596,7 @@ private fun SourcesActions(
     importing: Boolean,
     onPaste: () -> Unit,
     onImport: () -> Unit,
+    onNewFolder: () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -452,6 +613,17 @@ private fun SourcesActions(
                 modifier = Modifier.weight(1f),
             ) { Text(if (importing) "导入中…" else "导入文件") }
         }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = onNewFolder) { Text("新建文件夹") }
+            Text(
+                "归类后可在会话里用 @文件夹名 整组引用",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         if (importing) {
             Spacer(Modifier.height(8.dp))
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -467,7 +639,12 @@ private fun SourcesActions(
 
 /** Wide-screen detail pane: full text with actions. */
 @Composable
-private fun SourceDetailPane(source: SourceEntity, onDelete: () -> Unit) {
+private fun SourceDetailPane(
+    source: SourceEntity,
+    folder: SourceFolder?,
+    onAssignFolder: () -> Unit,
+    onDelete: () -> Unit,
+) {
     Column(modifier = Modifier.fillMaxSize().padding(20.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -485,15 +662,24 @@ private fun SourceDetailPane(source: SourceEntity, onDelete: () -> Unit) {
                 )
                 Text(
                     "${source.origin} · ${sourceCharCountText(source.content.length)} · " +
-                        sourceDateText(source.createdAt),
+                        sourceDateText(source.createdAt) +
+                        (folder?.let { " · 文件夹「${it.name}」" } ?: ""),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
+            if (folder != null) FolderChip(folder)
             OriginChip(source.origin)
+            TextButton(onClick = onAssignFolder) { Text("文件夹") }
             TextButton(onClick = onDelete) { Text("删除") }
         }
+        Text(
+            sourceReferenceHint(source, folder),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(top = 8.dp),
+        )
         Spacer(Modifier.height(14.dp))
         HairlineDivider(indent = 0.dp)
         key(source.id) {
@@ -514,7 +700,9 @@ private fun SourceDetailPane(source: SourceEntity, onDelete: () -> Unit) {
 @Composable
 private fun SourceCard(
     source: SourceEntity,
+    folder: SourceFolder?,
     onClick: () -> Unit,
+    onAssignFolder: () -> Unit,
     onDelete: () -> Unit,
 ) {
     Card(
@@ -545,6 +733,7 @@ private fun SourceCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (folder != null) FolderChip(folder)
                 OriginChip(source.origin)
             }
             Text(
@@ -566,6 +755,7 @@ private fun SourceCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
+                TextButton(onClick = onAssignFolder) { Text("文件夹") }
                 TextButton(onClick = onDelete) { Text("删除") }
             }
         }
@@ -712,12 +902,235 @@ private fun SourcesEmptyState() {
         )
         Text(
             "粘贴一段文本，或导入 PDF、Word、Excel、EPUB、图片等文件，\n" +
-                "学习时就能让 PLENARA 结合你的资料来讲解。",
+                "学习时就能让 PLENARA 结合你的资料来讲解；" +
+                "按文件夹归类后，会话里输入 @文件夹名 即可整组引用。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 6.dp),
         )
     }
+}
+
+/** One folder group in the source list; [folder] null = ungrouped. */
+private data class SourceGroup(
+    val folder: SourceFolder?,
+    val sources: List<SourceEntity>,
+)
+
+/**
+ * Groups [sources] by their folder assignment: folders in preference
+ * order first (empty folders omitted while searching/filtering),
+ * ungrouped last. No folders configured = one flat ungrouped group.
+ */
+private fun groupSourcesByFolder(
+    sources: List<SourceEntity>,
+    prefs: AppPreferences,
+): List<SourceGroup> {
+    if (prefs.sourceFolders.isEmpty()) {
+        return listOf(SourceGroup(folder = null, sources = sources))
+    }
+    val byFolderId = sources.groupBy { prefs.sourceFolderBySourceId[it.id] }
+    val groups = mutableListOf<SourceGroup>()
+    for (folder in prefs.sourceFolders) {
+        val members = byFolderId[folder.id].orEmpty()
+        if (members.isNotEmpty()) groups += SourceGroup(folder, members)
+    }
+    val knownIds = prefs.sourceFolders.mapTo(HashSet()) { it.id }
+    val ungrouped = sources.filter {
+        prefs.sourceFolderBySourceId[it.id] !in knownIds
+    }
+    if (ungrouped.isNotEmpty()) groups += SourceGroup(null, ungrouped)
+    return groups
+}
+
+private fun sourcesCountText(count: Int, prefs: AppPreferences): String =
+    if (prefs.sourceFolders.isEmpty()) {
+        "共 $count 份资料"
+    } else {
+        "共 $count 份资料 · ${prefs.sourceFolders.size} 个文件夹"
+    }
+
+/** How to reference this source (and its folder) from a session. */
+private fun sourceReferenceHint(
+    source: SourceEntity,
+    folder: SourceFolder?,
+): String = if (folder != null) {
+    "在会话里输入 @${source.title} 引用这份资料，" +
+        "输入 @${folder.name} 引用整个文件夹。"
+} else {
+    "在会话里输入 @${source.title} 即可引用这份资料。"
+}
+
+/** Folder section header: color dot, name, count, @ reference hint. */
+@Composable
+private fun SourceFolderHeader(
+    folder: SourceFolder?,
+    count: Int,
+    onDelete: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth().padding(top = 10.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(10.dp)
+                .clip(RoundedCornerShape(50))
+                .background(
+                    folder?.let { Color(it.colorArgb) }
+                        ?: MaterialTheme.colorScheme.outlineVariant,
+                ),
+        )
+        Text(
+            text = folder?.name ?: "未分组",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = "$count 份" +
+                (folder?.let { " · @${it.name} 整组引用" } ?: ""),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (folder != null && onDelete != null) {
+            TextButton(onClick = onDelete) { Text("删除文件夹") }
+        }
+    }
+}
+
+@Composable
+private fun FolderChip(folder: SourceFolder) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(Color(folder.colorArgb).copy(alpha = 0.16f))
+            .padding(horizontal = 10.dp, vertical = 3.dp),
+    ) {
+        Text(
+            folder.name,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun NewSourceFolderDialog(
+    existingNames: List<String>,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+    val trimmed = name.trim()
+    val duplicate = existingNames.any { it.equals(trimmed, ignoreCase = true) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("新建文件夹") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("文件夹名称") },
+                    placeholder = { Text("例如：生物、期末复习") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    when {
+                        duplicate -> "已有同名文件夹，换个名字试试。"
+                        else -> "建好后把资料移进来，会话里输入 @名称 " +
+                            "即可一次引用整组资料。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (duplicate) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(trimmed.take(40)) },
+                enabled = trimmed.isNotEmpty() && !duplicate,
+            ) { Text("新建") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+/** Pick a folder for [source] (or ungrouped); can jump to creating one. */
+@Composable
+private fun AssignSourceFolderDialog(
+    source: SourceEntity,
+    folders: List<SourceFolder>,
+    currentFolderId: String?,
+    onDismiss: () -> Unit,
+    onPick: (String?) -> Unit,
+    onNewFolder: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("移动到文件夹") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    "「${source.title}」当前在" +
+                        (folders.firstOrNull { it.id == currentFolderId }
+                            ?.let { "文件夹「${it.name}」" } ?: "未分组") +
+                        "。归类后可在会话里用 @文件夹名 整组引用。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                TextButton(
+                    onClick = { onPick(null) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        (if (currentFolderId == null) "✓ " else "") + "未分组",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                folders.forEach { folder ->
+                    TextButton(
+                        onClick = { onPick(folder.id) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            (if (folder.id == currentFolderId) "✓ " else "") +
+                                folder.name,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = onNewFolder,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("新建文件夹…", modifier = Modifier.fillMaxWidth())
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
 }
 
 private fun sourceSnippet(content: String): String {

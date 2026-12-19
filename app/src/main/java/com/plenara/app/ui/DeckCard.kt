@@ -9,6 +9,12 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -43,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -51,7 +58,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -60,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.plenara.app.agent.DeckData
+import com.plenara.app.agent.DeckExport
 import com.plenara.app.agent.SlideData
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -69,9 +79,19 @@ import kotlinx.coroutines.withContext
  * Slide-deck card: title, page count and a first-page preview, with a
  * full-screen viewer (synchronized narration), Markdown share, .md file
  * save, and PDF export through the system print dialog.
+ *
+ * [onAskAbout] (optional, v0.12): in the viewer's spotlight mode the
+ * learner can tap one slide element (title / paragraph) and ask about
+ * it; the tapped element's raw text is handed to this callback and the
+ * viewer closes. Null keeps the previous behaviour (no ask button),
+ * so existing call sites are unaffected until they wire it up.
  */
 @Composable
-fun DeckCard(deck: DeckData, modifier: Modifier = Modifier) {
+fun DeckCard(
+    deck: DeckData,
+    modifier: Modifier = Modifier,
+    onAskAbout: ((String) -> Unit)? = null,
+) {
     val context = LocalContext.current
     var showViewer by remember { mutableStateOf(false) }
     val firstSlide = deck.slides.firstOrNull()
@@ -84,6 +104,38 @@ fun DeckCard(deck: DeckData, modifier: Modifier = Modifier) {
             ioScope.launch {
                 runCatching {
                     withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { it.write(markdown.toByteArray(Charsets.UTF_8)) } }
+                }
+            }
+        }
+    }
+    // v0.12: PPTX / HTML export (agent.DeckExport); generation and the
+    // document write both run on IO, never in the click path.
+    val savePptxLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(DeckExport.PPTX_MIME),
+    ) { uri ->
+        if (uri != null) {
+            ioScope.launch {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        val bytes = DeckExport.toPptx(deck)
+                        context.contentResolver.openOutputStream(uri)
+                            ?.use { it.write(bytes) }
+                    }
+                }
+            }
+        }
+    }
+    val saveHtmlLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(DeckExport.HTML_MIME),
+    ) { uri ->
+        if (uri != null) {
+            ioScope.launch {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        val html = DeckExport.toHtml(deck)
+                        context.contentResolver.openOutputStream(uri)
+                            ?.use { it.write(html.toByteArray(Charsets.UTF_8)) }
+                    }
                 }
             }
         }
@@ -199,11 +251,51 @@ fun DeckCard(deck: DeckData, modifier: Modifier = Modifier) {
                     Text("保存 .md 文件")
                 }
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        savePptxLauncher.launch(
+                            DeckExport.fileName(deck, "pptx"),
+                        )
+                    },
+                    enabled = deck.slides.isNotEmpty(),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("导出 PPTX")
+                }
+                OutlinedButton(
+                    onClick = {
+                        saveHtmlLauncher.launch(
+                            DeckExport.fileName(deck, "html"),
+                        )
+                    },
+                    enabled = deck.slides.isNotEmpty(),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("导出 HTML")
+                }
+                OutlinedButton(
+                    onClick = { shareDeckHtml(context, deck) },
+                    enabled = deck.slides.isNotEmpty(),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("分享 HTML")
+                }
+            }
         }
     }
 
     if (showViewer && deck.slides.isNotEmpty()) {
-        DeckViewerDialog(deck = deck, onDismiss = { showViewer = false })
+        DeckViewerDialog(
+            deck = deck,
+            onDismiss = { showViewer = false },
+            onAskAbout = onAskAbout?.let { ask ->
+                { text: String ->
+                    showViewer = false
+                    ask(text)
+                }
+            },
+        )
     }
 }
 
@@ -218,14 +310,26 @@ private enum class DeckNarration { Idle, Playing, Paused, Finished, Failed }
  * system-bar insets. Leaving the viewer stops narration.
  */
 @Composable
-private fun DeckViewerDialog(deck: DeckData, onDismiss: () -> Unit) {
+private fun DeckViewerDialog(
+    deck: DeckData,
+    onDismiss: () -> Unit,
+    onAskAbout: ((String) -> Unit)? = null,
+) {
     var index by remember(deck) { mutableStateOf(0) }
     var showNote by remember(deck) { mutableStateOf(false) }
     var narration by remember(deck) { mutableStateOf(DeckNarration.Idle) }
+    // Spotlight （聚光/激光指引）: one slide element is lit, the rest dim;
+    // tapping an element moves the laser pointer to it.
+    var spotlight by remember(deck) { mutableStateOf(false) }
+    var selectedElement by remember(deck) { mutableStateOf(0) }
     val lastIndex = deck.slides.lastIndex
     val slide = deck.slides[index.coerceIn(0, lastIndex)]
+    val elements = remember(slide) { deckSlideElements(slide) }
     val adaptive = LocalAdaptive.current
     val sideBySideNotes = showNote && adaptive.isLandscape && adaptive.isWide
+
+    // A new page starts its spotlight on the first element.
+    LaunchedEffect(index) { selectedElement = 0 }
 
     // Own speaker for the viewer: disposing it (leaving the page) shuts
     // the engine down, so narration can never outlive the viewer.
@@ -362,7 +466,15 @@ private fun DeckViewerDialog(deck: DeckData, onDismiss: () -> Unit) {
                                             .padding(vertical = 12.dp, horizontal = 4.dp),
                                         verticalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
-                                        SlideBody(slide = slide, index = index)
+                                        SlideBody(
+                                            slide = slide,
+                                            index = index,
+                                            spotlight = spotlight,
+                                            selectedElement = selectedElement,
+                                            onSelectElement = {
+                                                selectedElement = it
+                                            },
+                                        )
                                     }
                                     Spacer(Modifier.width(16.dp))
                                     Column(
@@ -384,7 +496,15 @@ private fun DeckViewerDialog(deck: DeckData, onDismiss: () -> Unit) {
                                         .padding(vertical = 12.dp),
                                     verticalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    SlideBody(slide = slide, index = index)
+                                    SlideBody(
+                                        slide = slide,
+                                        index = index,
+                                        spotlight = spotlight,
+                                        selectedElement = selectedElement,
+                                        onSelectElement = {
+                                            selectedElement = it
+                                        },
+                                    )
                                     if (showNote) {
                                         HorizontalDivider(
                                             color = MaterialTheme.colorScheme.onSurface
@@ -465,6 +585,65 @@ private fun DeckViewerDialog(deck: DeckData, onDismiss: () -> Unit) {
                         )
                     }
 
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "聚光指引",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Switch(
+                            checked = spotlight,
+                            onCheckedChange = { spotlight = it },
+                        )
+                        if (spotlight) {
+                            TextButton(
+                                onClick = {
+                                    selectedElement =
+                                        (selectedElement - 1)
+                                            .coerceAtLeast(0)
+                                },
+                                enabled = selectedElement > 0,
+                            ) {
+                                Text("上一个")
+                            }
+                            TextButton(
+                                onClick = {
+                                    selectedElement =
+                                        (selectedElement + 1)
+                                            .coerceAtMost(elements.lastIndex)
+                                },
+                                enabled = selectedElement < elements.lastIndex,
+                            ) {
+                                Text("下一个")
+                            }
+                            Spacer(Modifier.weight(1f))
+                            if (onAskAbout != null) {
+                                Button(
+                                    onClick = {
+                                        elements.getOrNull(selectedElement)
+                                            ?.takeIf { it.isNotBlank() }
+                                            ?.let { text ->
+                                                onAskAbout?.invoke(text)
+                                            }
+                                    },
+                                    enabled = elements.isNotEmpty(),
+                                ) {
+                                    Text("就这段提问")
+                                }
+                            }
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = "点选段落，激光指到哪讲到哪",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                            )
+                        }
+                    }
+
                     if (deck.slides.size in 2..15) {
                         Row(
                             modifier = Modifier
@@ -533,19 +712,145 @@ private fun DeckViewerDialog(deck: DeckData, onDismiss: () -> Unit) {
     }
 }
 
-/** Slide title + body. */
+/**
+ * Slide title + body. In spotlight mode the slide is split into
+ * elements (title, then body paragraphs): the selected element is lit
+ * with a laser pointer dot, the rest dim, and tapping an element
+ * moves the pointer to it ([onSelectElement]).
+ */
 @Composable
-private fun SlideBody(slide: SlideData, index: Int) {
-    Text(
-        text = slide.title.takeIf { it.isNotBlank() } ?: "第 ${index + 1} 页",
-        style = MaterialTheme.typography.headlineMedium,
-        fontWeight = FontWeight.Bold,
-    )
-    if (slide.body.isNotBlank()) {
-        MarkdownText(
-            text = slide.body,
-            baseStyle = MaterialTheme.typography.bodyLarge,
+private fun SlideBody(
+    slide: SlideData,
+    index: Int,
+    spotlight: Boolean = false,
+    selectedElement: Int = 0,
+    onSelectElement: (Int) -> Unit = {},
+) {
+    if (!spotlight) {
+        Text(
+            text = slide.title.takeIf { it.isNotBlank() }
+                ?: "第 ${index + 1} 页",
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Bold,
         )
+        if (slide.body.isNotBlank()) {
+            MarkdownText(
+                text = slide.body,
+                baseStyle = MaterialTheme.typography.bodyLarge,
+            )
+        }
+        return
+    }
+
+    val elements = remember(slide) { deckSlideElements(slide) }
+    if (elements.isEmpty()) {
+        Text(
+            text = "第 ${index + 1} 页",
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Bold,
+        )
+        return
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        elements.forEachIndexed { elementIndex, element ->
+            val selected = elementIndex == selectedElement
+            Row(
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        if (selected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                                .copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                                .copy(alpha = 0.35f)
+                        },
+                    )
+                    .clickable { onSelectElement(elementIndex) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .alpha(if (selected) 1f else 0.38f),
+            ) {
+                LaserPointerDot(active = selected)
+                Box(modifier = Modifier.weight(1f)) {
+                    if (elementIndex == 0 && slide.title.isNotBlank()) {
+                        Text(
+                            text = element,
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    } else {
+                        MarkdownText(
+                            text = element,
+                            baseStyle = MaterialTheme.typography.bodyLarge,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Pulsing laser-pointer dot marking the spotlighted element. The
+ * infinite pulse only runs while the page is visible and motion is
+ * not off (same gating as ShimmerSkeleton); otherwise a static dot.
+ */
+@Composable
+private fun LaserPointerDot(active: Boolean) {
+    val color = if (active) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f)
+    }
+    val motionEnabled = rememberMotionEnabled()
+    val pageVisible = LocalPageVisible.current
+    if (!active || !motionEnabled || !pageVisible) {
+        Box(
+            modifier = Modifier
+                .padding(top = 6.dp)
+                .size(10.dp)
+                .clip(CircleShape)
+                .background(color),
+        )
+        return
+    }
+    val transition = rememberInfiniteTransition(label = "laserPointer")
+    val pulse by transition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "laserPulse",
+    )
+    Box(
+        modifier = Modifier
+            .padding(top = 6.dp)
+            .size(10.dp)
+            .graphicsLayer {
+                alpha = pulse
+                scaleX = 0.8f + 0.35f * pulse
+                scaleY = 0.8f + 0.35f * pulse
+            }
+            .clip(CircleShape)
+            .background(color),
+    )
+}
+
+/**
+ * Spotlight elements of one slide: the title (when present) followed
+ * by body paragraphs split on blank lines. Raw Markdown is kept, so
+ * the text handed to onAskAbout is exactly what the learner tapped.
+ */
+private fun deckSlideElements(slide: SlideData): List<String> = buildList {
+    if (slide.title.isNotBlank()) add(slide.title.trim())
+    slide.body.split(Regex("\\n\\s*\\n")).forEach { paragraph ->
+        val trimmed = paragraph.trim()
+        if (trimmed.isNotEmpty()) add(trimmed)
     }
 }
 
@@ -596,6 +901,21 @@ private fun deckToMarkdown(deck: DeckData): String = buildString {
         }
     }
 }.trimEnd()
+
+/** Shares the self-contained HTML deck as text (v0.12). */
+private fun shareDeckHtml(context: Context, deck: DeckData) {
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/html"
+        putExtra(
+            Intent.EXTRA_SUBJECT,
+            deck.title.takeIf { it.isNotBlank() } ?: "未命名讲义",
+        )
+        putExtra(Intent.EXTRA_TEXT, DeckExport.toHtml(deck))
+    }
+    runCatching {
+        context.startActivity(Intent.createChooser(intent, "分享 HTML 讲义"))
+    }
+}
 
 private fun shareDeckMarkdown(context: Context, deck: DeckData) {
     val intent = Intent(Intent.ACTION_SEND).apply {

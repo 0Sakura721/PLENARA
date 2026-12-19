@@ -1048,12 +1048,13 @@ internal fun TrashSettingsContent(
     val trashSources by viewModel.trashSources.collectAsState()
     val trashWrong by viewModel.trashWrong.collectAsState()
     val trashCards by viewModel.trashCards.collectAsState()
+    val trashDecks by viewModel.trashDecks.collectAsState()
     val dataBusy by viewModel.dataBusy.collectAsState()
     val dataStatus by viewModel.dataStatus.collectAsState()
     var purgeTarget by remember { mutableStateOf<TrashPurgeTarget?>(null) }
     var showEmptyConfirm by remember { mutableStateOf(false) }
     val total = trashSessions.size + trashSources.size +
-        trashWrong.size + trashCards.size
+        trashWrong.size + trashCards.size + trashDecks.size
 
     Text("回收站保留时间", style = MaterialTheme.typography.titleSmall)
     Spacer(Modifier.height(8.dp))
@@ -1073,7 +1074,7 @@ internal fun TrashSettingsContent(
     )
     DataPolicyNote(
         if (prefs.trashRetentionDays > 0) {
-            "删除的会话、资料、错题与闪卡先进入回收站，" +
+            "删除的会话、资料、错题、闪卡与讲义先进入回收站，" +
                 "${prefs.trashRetentionDays} 天后在应用启动时自动" +
                 "彻底删除；期间可随时恢复。"
         } else {
@@ -1086,7 +1087,7 @@ internal fun TrashSettingsContent(
     }
     Spacer(Modifier.height(12.dp))
     if (total == 0) {
-        DataPolicyNote("回收站是空的。删除的会话、资料、错题与闪卡会先到这里。")
+        DataPolicyNote("回收站是空的。删除的会话、资料、错题、闪卡与讲义会先到这里。")
     } else {
         if (trashSessions.isNotEmpty()) {
             TrashGroupHeader(
@@ -1200,6 +1201,33 @@ internal fun TrashSettingsContent(
             }
             TrashOverflowNote(trashCards.size)
         }
+        if (trashDecks.isNotEmpty()) {
+            TrashGroupHeader(
+                icon = PIconKind.Book,
+                title = "讲义",
+                count = trashDecks.size,
+            )
+            trashDecks.take(TRASH_GROUP_LIMIT).forEach { deck ->
+                key("trash-deck-" + deck.id) {
+                    TrashItemRow(
+                        title = deck.title.ifBlank { "未命名讲义" },
+                        deletedAt = deck.deletedAt,
+                        busy = dataBusy,
+                        onRestore = {
+                            viewModel.restoreTrashDeck(deck.id)
+                        },
+                        onPurge = {
+                            purgeTarget = TrashPurgeTarget(
+                                kind = "deck",
+                                id = deck.id,
+                                title = deck.title.ifBlank { "未命名讲义" },
+                            )
+                        },
+                    )
+                }
+            }
+            TrashOverflowNote(trashDecks.size)
+        }
         Spacer(Modifier.height(12.dp))
         PGhostButton(
             text = "清空回收站（共 $total 项）",
@@ -1230,6 +1258,8 @@ internal fun TrashSettingsContent(
                                 viewModel.purgeTrashSource(target.id)
                             "wrong" ->
                                 viewModel.purgeTrashWrong(target.id)
+                            "deck" ->
+                                viewModel.purgeTrashDeck(target.id)
                             else -> viewModel.purgeTrashCard(target.id)
                         }
                         purgeTarget = null
@@ -1254,7 +1284,7 @@ internal fun TrashSettingsContent(
             title = { Text("清空回收站？") },
             text = {
                 Text(
-                    "回收站中的 $total 项（会话、资料、错题、闪卡）" +
+                    "回收站中的 $total 项（会话、资料、错题、闪卡、讲义）" +
                         "将被全部彻底删除，无法恢复。",
                 )
             },

@@ -121,6 +121,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.plenara.app.PlenaraViewModel
+import com.plenara.app.agent.BackgroundTaskStatus
 import com.plenara.app.agent.DeepSeek
 import com.plenara.app.agent.MemoryParser
 import com.plenara.app.agent.SystemPrompt
@@ -184,6 +185,8 @@ data class SessionPrefill(
 fun SessionScreen(
 viewModel: PlenaraViewModel,
 onOpenSettings: () -> Unit,
+onOpenDeckLibrary: () -> Unit = {},
+onOpenPbl: () -> Unit = {},
 modifier: Modifier = Modifier,
 prefillRequest: SessionPrefill? = null,
 onPrefillConsumed: () -> Unit = {},
@@ -218,6 +221,9 @@ val streamingToolNames by viewModel.streamingToolNames.collectAsState()
 val summarizing by viewModel.summarizing.collectAsState()
 val reviewing by viewModel.reviewing.collectAsState()
 val contextSnapshot by viewModel.contextSnapshot.collectAsState()
+val lessonOutline by viewModel.lessonOutline.collectAsState()
+val backgroundTasks by viewModel.backgroundTasks.collectAsState()
+var followupsDismissedFor by remember { mutableLongStateOf(0L) }
 val bottomBarInset = LocalBottomBarInset.current
 
 val adaptive = LocalAdaptive.current
@@ -1258,6 +1264,15 @@ color = MaterialTheme.colorScheme.primary,
                                 isDeepSeek = isDeepSeek,
                                 reasoningDisplay = prefs.reasoningDisplay,
                                 quizAttempt = quizAttempts[message.id],
+                                quizResultsJson = prefs.quizResultsJson,
+                                onAskAboutDeck = { text ->
+                                    updateInput(
+                                        "关于讲义这部分：\n> " +
+                                            text.take(300) +
+                                            "\n\n我的问题：",
+                                    )
+                                    ioScope.launch { focusComposerInput() }
+                                },
                                 planChecked = planStates[message.id] ?: emptySet(),
                                 onCopy = {
                                     clipboard.setText(
@@ -1494,6 +1509,196 @@ color = MaterialTheme.colorScheme.primary,
                     }
                     streamingToolNames.forEach { label ->
                         StatusChip("工具 · $label")
+                    }
+                }
+            }
+
+            // v0.12 后台任务进度（整课/长生成/单页重生成），可取消
+            val runningTasks = backgroundTasks.filter {
+                it.status == BackgroundTaskStatus.RUNNING
+            }
+            if (runningTasks.isNotEmpty()) {
+                Column(
+                    modifier = centered.padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    runningTasks.forEach { task ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    MaterialTheme.colorScheme
+                                        .surfaceContainerLow,
+                                )
+                                .border(
+                                    0.8.dp,
+                                    MaterialTheme.colorScheme.outline
+                                        .copy(alpha = 0.34f),
+                                    RoundedCornerShape(14.dp),
+                                )
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    task.title + if (task.progressPercent in 0..100) {
+                                        " · ${task.progressPercent}%"
+                                    } else {
+                                        ""
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                                if (task.detail.isNotBlank()) {
+                                    Text(
+                                        task.detail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme
+                                            .onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            TextButton(
+                                onClick = {
+                                    viewModel.cancelBackgroundTask(task.taskId)
+                                },
+                            ) { Text("取消") }
+                        }
+                    }
+                }
+            }
+
+            // v0.12 @资料/@文件夹 建议：输入 @ 后点选插入，发送时注入原文
+            val mentionToken = remember(input) {
+                val at = input.lastIndexOf('@')
+                if (at < 0) {
+                    null
+                } else {
+                    val tail = input.substring(at + 1)
+                    if (tail.any { it.isWhitespace() }) null else tail
+                }
+            }
+            if (mentionToken != null) {
+                val folderSuggestions = prefs.sourceFolders.filter {
+                    mentionToken.isEmpty() ||
+                        it.name.contains(mentionToken, ignoreCase = true)
+                }
+                val sourceSuggestions = sources.filter {
+                    mentionToken.isEmpty() ||
+                        it.title.contains(mentionToken, ignoreCase = true)
+                }.take(6)
+                if (folderSuggestions.isNotEmpty() ||
+                    sourceSuggestions.isNotEmpty()
+                ) {
+                    LazyRow(
+                        modifier = centered.padding(
+                            horizontal = 12.dp, vertical = 4.dp,
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(
+                            folderSuggestions,
+                            key = { "folder-" + it.id },
+                            contentType = { "mention" },
+                        ) { folder ->
+                            AssistChip(
+                                onClick = {
+                                    val at = input.lastIndexOf('@')
+                                    updateInput(
+                                        input.substring(0, at) +
+                                            "@" + folder.name + " ",
+                                    )
+                                },
+                                label = { Text("@文件夹 · " + folder.name) },
+                            )
+                        }
+                        items(
+                            sourceSuggestions,
+                            key = { "source-" + it.id },
+                            contentType = { "mention" },
+                        ) { source ->
+                            AssistChip(
+                                onClick = {
+                                    val at = input.lastIndexOf('@')
+                                    updateInput(
+                                        input.substring(0, at) +
+                                            "@" + source.title + " ",
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        "@" + source.title,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // v0.12 回复后建议追问 chips：模型 plenara-followups 块优先，
+            // 没有时本地按主题生成 3 条；点一下直接发送，可关闭。
+            val lastAssistantForFollowups = messages.lastOrNull()
+                ?.takeIf {
+                    it.role == "assistant" && it.speakerName != "系统"
+                }
+            if (!isStreaming && lastAssistantForFollowups != null &&
+                followupsDismissedFor != lastAssistantForFollowups.id
+            ) {
+                val followups = remember(lastAssistantForFollowups.id) {
+                    parseFollowupSuggestions(lastAssistantForFollowups.content)
+                        .ifEmpty {
+                            val topic = messages.lastOrNull { it.role == "user" }
+                                ?.content?.trim()?.take(18).orEmpty()
+                            if (topic.isBlank()) {
+                                listOf("举个例子", "出道题考我", "总结一下要点")
+                            } else {
+                                listOf(
+                                    "举个例子说明「$topic」",
+                                    "出道题考考我",
+                                    "总结一下要点，再告诉我下一步学什么",
+                                )
+                            }
+                        }
+                }
+                if (followups.isNotEmpty()) {
+                    Row(
+                        modifier = centered.padding(
+                            horizontal = 12.dp, vertical = 4.dp,
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        LazyRow(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(
+                                followups,
+                                key = { it },
+                                contentType = { "followup" },
+                            ) { suggestion ->
+                                AssistChip(
+                                    onClick = { viewModel.send(suggestion) },
+                                    label = {
+                                        Text(
+                                            suggestion,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                        TextButton(
+                            onClick = {
+                                followupsDismissedFor =
+                                    lastAssistantForFollowups.id
+                            },
+                        ) { Text("关闭") }
                     }
                 }
             }
@@ -1873,6 +2078,21 @@ label = { Text("圆桌")},
 item {
 FilterChip(
 colors = chipColors,
+selected = prefs.roundtableClassmateEnabled,
+onClick = {
+    viewModel.updatePrefs {
+        it.copy(
+            roundtableClassmateEnabled =
+                !it.roundtableClassmateEnabled,
+        )
+    }
+},
+label = { Text("AI 同学") },
+)
+}
+item {
+FilterChip(
+colors = chipColors,
 selected = selectedSourceIds.isNotEmpty(),
 onClick = { showControlSheet = false; showSourcesDialog = true},
 label = {
@@ -2204,6 +2424,22 @@ border = assistBorder,
                     )
                 }
                 AttachSheetRow(
+                    PIconKind.Book,
+                    "讲义库",
+                    "打开已保存的讲义，逐页重生成与重排",
+                ) {
+                    showAttachSheet = false
+                    onOpenDeckLibrary()
+                }
+                AttachSheetRow(
+                    PIconKind.Flag,
+                    "项目式学习",
+                    "讨论、计划、动手、复盘，把主题做成作品",
+                ) {
+                    showAttachSheet = false
+                    onOpenPbl()
+                }
+                AttachSheetRow(
                     PIconKind.Mic,
                     "音频讲解",
                     "生成一段适合朗读的讲解脚本",
@@ -2234,9 +2470,8 @@ border = assistBorder,
         }
     }
 
-    // 生成整课表单：主题预填当前输入，选时长与深度后发编排提示词，
-    // 模型在一轮内依次产出 deck、quiz、cards、audio（见
-    // wholeLessonPrompt）。不自动聚焦输入框，避免键盘反复弹起。
+    // 生成整课表单：主题预填当前输入，选时长与深度后先出大纲确认，
+    // 再逐节生成落讲义库。不自动聚焦输入框，避免键盘反复弹起。
     if (showWholeLessonForm) {
         ModalBottomSheet(
             onDismissRequest = { showWholeLessonForm = false },
@@ -2257,7 +2492,8 @@ border = assistBorder,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        "一轮依次生成讲义、测验、闪卡和音频讲解，内容互相呼应。",
+                        "先生成大纲供你增删改确认，再逐节生成讲义落入讲义库，" +
+                            "最后配测验、闪卡和音频讲解。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 2.dp),
@@ -2326,22 +2562,200 @@ border = assistBorder,
                             if (topic.isNotEmpty() && !isStreaming) {
                                 showWholeLessonForm = false
                                 if (topic == input.trim()) updateInput("")
-                                viewModel.send(
-                                    wholeLessonPrompt(
-                                        topic = topic,
-                                        minutes = wholeLessonMinutes,
-                                        depthLabel = depthLabels.getOrElse(
-                                            wholeLessonDepth,
-                                        ) { "基础" },
-                                    ),
+                                viewModel.requestLessonOutline(
+                                    topic = topic,
+                                    minutes = wholeLessonMinutes,
+                                    depthLabel = depthLabels.getOrElse(
+                                        wholeLessonDepth,
+                                    ) { "基础" },
                                 )
                             }
                         },
                         enabled = wholeLessonTopic.isNotBlank() && !isStreaming,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("开始生成")
+                        Text("先看大纲")
                     }
+                }
+            }
+        }
+    }
+
+    // v0.12 整课大纲确认：增删改/上下移后逐节生成落讲义库。
+    // 编辑状态为本地状态（键盘稳定性），确认时才写回 ViewModel。
+    lessonOutline?.let { draft ->
+        var editedSections by remember(draft.topic, draft.loading) {
+            mutableStateOf(draft.sections)
+        }
+        ModalBottomSheet(
+            onDismissRequest = { viewModel.dismissLessonOutline() },
+            sheetState = rememberModalBottomSheetState(
+                skipPartiallyExpanded = true,
+            ),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 680.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    "整课大纲 · ${draft.topic}",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    "约 ${draft.minutes} 分钟 · ${draft.depthLabel}。" +
+                        "改好大纲后逐节生成讲义，落入讲义库。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (draft.loading) {
+                    Text(
+                        "正在生成大纲…",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                draft.error?.let { errorText ->
+                    Text(
+                        errorText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                editedSections.forEachIndexed { index, section ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(
+                                MaterialTheme.colorScheme.surfaceContainerLow,
+                            )
+                            .border(
+                                0.8.dp,
+                                MaterialTheme.colorScheme.outline
+                                    .copy(alpha = 0.34f),
+                                RoundedCornerShape(14.dp),
+                            )
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "第 ${index + 1} 节",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = {
+                                    if (index > 0) {
+                                        editedSections =
+                                            editedSections.toMutableList()
+                                                .also {
+                                                    it.add(
+                                                        index - 1,
+                                                        it.removeAt(index),
+                                                    )
+                                                }
+                                    }
+                                },
+                                enabled = index > 0,
+                            ) { Text("上移") }
+                            TextButton(
+                                onClick = {
+                                    if (index < editedSections.lastIndex) {
+                                        editedSections =
+                                            editedSections.toMutableList()
+                                                .also {
+                                                    it.add(
+                                                        index + 1,
+                                                        it.removeAt(index),
+                                                    )
+                                                }
+                                    }
+                                },
+                                enabled = index < editedSections.lastIndex,
+                            ) { Text("下移") }
+                            TextButton(
+                                onClick = {
+                                    editedSections =
+                                        editedSections.filterIndexed { i, _ ->
+                                            i != index
+                                        }
+                                },
+                            ) {
+                                Text(
+                                    "删除",
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = section.title,
+                            onValueChange = { value ->
+                                editedSections =
+                                    editedSections.mapIndexed { i, item ->
+                                        if (i == index) {
+                                            item.copy(title = value)
+                                        } else {
+                                            item
+                                        }
+                                    }
+                            },
+                            label = { Text("节标题") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = section.goal,
+                            onValueChange = { value ->
+                                editedSections =
+                                    editedSections.mapIndexed { i, item ->
+                                        if (i == index) {
+                                            item.copy(goal = value)
+                                        } else {
+                                            item
+                                        }
+                                    }
+                            },
+                            label = { Text("本节目标") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        editedSections = editedSections +
+                            com.plenara.app.LessonOutlineSection(
+                                title = "新的一节",
+                                goal = "",
+                            )
+                    },
+                    enabled = !draft.loading && editedSections.size < 16,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("添加一节") }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { viewModel.dismissLessonOutline() },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("取消") }
+                    Button(
+                        onClick = {
+                            viewModel.updateLessonOutline(editedSections)
+                            viewModel.confirmLessonOutline()
+                        },
+                        enabled = !draft.loading &&
+                            editedSections.any { it.title.isNotBlank() },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("按大纲生成") }
                 }
             }
         }
@@ -3084,6 +3498,8 @@ private fun MessageRow(
     isDeepSeek: Boolean,
     reasoningDisplay: String,
     quizAttempt: QuizAttemptEntity?,
+    quizResultsJson: String = "{}",
+    onAskAboutDeck: ((String) -> Unit)? = null,
     planChecked: Set<Int>,
     onCopy: () -> Unit,
     onSpeak: () -> Unit,
@@ -3280,9 +3696,18 @@ private fun MessageRow(
                             widgetsEnabled = widgetsEnabled,
                             quizAttempt = quizAttempt,
                             planChecked = planChecked,
-                            onQuizAnswer = { quiz, selected, _ ->
-                                viewModel.recordQuizAnswer(message.id, quiz, selected)
+                            onQuizResult = { result ->
+                                viewModel.recordQuizResult(message.id, result)
                             },
+                            onShortAnswerGrade = { quiz, answer ->
+                                viewModel.gradeShortAnswer(quiz, answer)
+                            },
+                            restoredQuizResultFor = { quiz ->
+                                viewModel.restoredQuizResult(
+                                    message.id, quiz, quizResultsJson,
+                                )
+                            },
+                            onAskAboutDeck = onAskAboutDeck,
                             onPlanToggle = { index, checked ->
                                 viewModel.togglePlanStep(message.id, index, checked)
                             },
@@ -3519,81 +3944,24 @@ private fun SpeakerLabel(name: String, colorArgb: Long) {
 }
 
 /**
- * 编排提示词（原创）：要求模型在一轮回复里依次产出讲义、测验、闪卡、
- * 音频讲解四部分，复用现有 plenara-* 块协议；当前配置有生成工具时
- * 改为按同样顺序调用对应工具（与系统提示的工具模式约定一致）。
- * 篇幅随所选时长缩放，深度决定讲法。
+ * Parses a plenara-followups block (JSON string array) from a reply;
+ * empty when absent/malformed so the caller falls back to local
+ * suggestions. At most 3, each capped for chip display.
  */
-private fun wholeLessonPrompt(
-    topic: String,
-    minutes: Int,
-    depthLabel: String,
-): String {
-    val slides = when (minutes) {
-        in 0..15 -> "5-6"
-        in 16..30 -> "7-9"
-        in 31..45 -> "9-11"
-        else -> "11-14"
-    }
-    val quizCount = when (minutes) {
-        in 0..15 -> 3
-        in 16..30 -> 4
-        in 31..45 -> 5
-        else -> 6
-    }
-    val cardCount = when (minutes) {
-        in 0..15 -> 6
-        in 16..30 -> 8
-        in 31..45 -> 10
-        else -> 12
-    }
-    val depthGuide = when (depthLabel) {
-        "入门" -> "多用生活类比，术语第一次出现就用大白话解释，不跳步"
-        "基础" -> "概念讲清来龙去脉，配一两个典型例子"
-        "进阶" -> "讲清原理与边界条件，例子带一点变化和陷阱"
-        "深入" -> "推导关键结论，讨论适用范围与常见误解"
-        else -> "按专业标准展开，指出前沿争议与取舍"
-    }
-    return buildString {
-        appendLine("请为我生成一整节课，不要只给提纲，也不要等我追问。")
-        appendLine("主题：$topic")
-        appendLine("预计学习时长：约 $minutes 分钟；深度：$depthLabel（$depthGuide）。")
-        appendLine()
-        appendLine("请在这一轮回复里按下面顺序把四部分全部做完，内容互相呼应：")
-        appendLine(
-            "1. 讲义：用 plenara-deck 代码块输出（title 和 slides，每页含 " +
-                "title、body、note），共 $slides 页，每页只讲一个核心要点；" +
-                "body 用 Markdown，适合对比的内容用表格，公式用 LaTeX；" +
-                "note 写成可以直接照着朗读的讲授词，因为我会按页朗读它。",
-        )
-        appendLine(
-            "2. 测验：紧接着出 $quizCount 道选择题，每题一个 plenara-quiz " +
-                "代码块（question、options、answerIndex、explanation、concept），" +
-                "只考讲义里讲过的内容，覆盖关键概念与易错点，难度逐步上升，" +
-                "解析要说明正确项为什么对、干扰项错在哪。",
-        )
-        appendLine(
-            "3. 闪卡：用一个 plenara-cards 代码块给出 $cardCount 张闪卡" +
-                "（每张含 front、back、concept），正面是能自测的问题，" +
-                "背面是简洁准确的答案，挑讲义里最值得记住的事实与方法。",
-        )
-        appendLine(
-            "4. 音频讲解：最后用 plenara-audio 代码块（title 和 lines，每行含 " +
-                "speaker、text）把整节课按讲义顺序串成一段口语化讲解，" +
-                "像老师对着我讲，不要 Markdown 标记，结尾提醒我先做测验、" +
-                "再用闪卡复习。",
-        )
-        appendLine()
-        appendLine(
-            "如果当前可用生成工具，就按讲义、测验、闪卡、音频讲解的顺序" +
-                "依次调用对应的生成工具，不要输出代码块；没有生成工具时" +
-                "才依次输出上面的代码块。JSON 必须合法，块里不要加注释。",
-        )
-        append(
-            "开头用一两句话说明这节课的路线，四部分之间不要重复粘贴同一段" +
-                "文字充数，结尾给一句具体的学习建议。",
-        )
-    }
+private fun parseFollowupSuggestions(content: String): List<String> {
+    val block = Regex(
+        "```plenara-followups\\s*\\n(.*?)```",
+        setOf(RegexOption.DOT_MATCHES_ALL),
+    ).find(content)?.groupValues?.get(1)?.trim() ?: return emptyList()
+    return runCatching {
+        val array = org.json.JSONArray(block)
+        buildList {
+            for (i in 0 until array.length()) {
+                val item = array.optString(i).trim()
+                if (item.isNotEmpty()) add(item.take(60))
+            }
+        }.take(3)
+    }.getOrDefault(emptyList())
 }
 
 private fun cleanForSpeech(content: String): String {
