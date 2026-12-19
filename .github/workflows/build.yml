@@ -30,6 +30,31 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      # Fixed signing (v0.13.1): when the keystore secret exists, decode it
+      # to a runner-temp file and export the env app/build.gradle.kts reads.
+      # Without the secret this step is a no-op and the APK keeps the
+      # default debug signature.
+      - name: Prepare fixed signing
+        env:
+          PLENARA_KEYSTORE_BASE64: ${{ secrets.PLENARA_KEYSTORE_BASE64 }}
+          PLENARA_KEYSTORE_PASSWORD: ${{ secrets.PLENARA_KEYSTORE_PASSWORD }}
+          PLENARA_KEY_ALIAS: ${{ secrets.PLENARA_KEY_ALIAS }}
+          PLENARA_KEY_PASSWORD: ${{ secrets.PLENARA_KEY_PASSWORD }}
+        run: |
+          if [ -n "$PLENARA_KEYSTORE_BASE64" ]; then
+            keystore="$RUNNER_TEMP/plenara-release.keystore"
+            printf '%s' "$PLENARA_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+            {
+              echo "KEYSTORE_PATH=$keystore"
+              echo "KEYSTORE_PASSWORD=$PLENARA_KEYSTORE_PASSWORD"
+              echo "KEY_ALIAS=$PLENARA_KEY_ALIAS"
+              echo "KEY_PASSWORD=$PLENARA_KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+            echo "Fixed signing enabled."
+          else
+            echo "No signing secret; falling back to debug signature."
+          fi
+
       - name: Assemble debug APK
         run: gradle :app:assembleDebug --stacktrace
 
