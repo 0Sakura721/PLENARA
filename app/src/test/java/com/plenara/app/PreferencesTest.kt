@@ -147,4 +147,13 @@ class PreferencesTest {
         assertTrue(removed.sourceFolders.isEmpty())
         assertTrue(removed.sourceFolderBySourceId.isEmpty())
     }
+
+    @Test
+    fun followupSuggestions_defaultOnAndToggleable() {
+        assertTrue(AppPreferences().followupSuggestionsEnabled)
+        assertFalse(
+            AppPreferences().copy(followupSuggestionsEnabled = false)
+                .followupSuggestionsEnabled,
+        )
+    }
 }
