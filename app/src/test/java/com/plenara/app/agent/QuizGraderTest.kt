@@ -91,7 +91,7 @@ class QuizGraderTest {
         // 旧构造点只填 answerIndex，effectiveAnswerIndices 自动回退。
         val quiz = QuizData("1+1=?", listOf("1", "2"), 1, "", null)
         assertEquals(QuizType.SINGLE, quiz.type)
-        assertEquals(listOf(1), quiz.effectiveAnswerIndices)
+        assertEquals(setOf(1), quiz.effectiveAnswerIndices.toSet())
         assertEquals("B", quiz.canonicalAnswer)
         assertTrue(QuizGrader.gradeSingle(quiz, 1).correct)
         assertFalse(QuizGrader.gradeSingle(quiz, 0).correct)
