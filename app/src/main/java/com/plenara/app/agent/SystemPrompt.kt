@@ -347,7 +347,7 @@ object SystemPrompt {
                 公式用 LaTeX：行内 $...$，独立成行 $$...$$；支持分式、根号、上下标、
                 希腊字母、求和积分、矩阵。图表与公式只在真正帮助理解时用。
             """.trimIndent()
-            sections += learningFlowInstructions()
+            sections += learningFlowInstructions(prefs.followupSuggestionsEnabled)
             return sections.joinToString("\n\n")
         }
         sections += """
@@ -430,7 +430,7 @@ object SystemPrompt {
                 公式用 LaTeX：行内 $...$，独立成行 $$...$$；支持分式、根号、上下标、
                 希腊字母、求和积分、矩阵。图表与公式只在真正帮助理解时用。
             """.trimIndent()
-        sections += learningFlowInstructions()
+        sections += learningFlowInstructions(prefs.followupSuggestionsEnabled)
         return sections.joinToString("\n\n")
     }
 
@@ -438,7 +438,16 @@ object SystemPrompt {
      * v0.12 shared flow guidance (both tool and block modes): outline-
      * first whole lessons, PBL projects, suggested follow-ups.
      */
-    private fun learningFlowInstructions(): String = """
+    private fun learningFlowInstructions(followupsEnabled: Boolean): String {
+        val followupSection = if (followupsEnabled) """
+        - 追问建议：每轮回复末尾可附一个 plenara-followups 块，给 2-3 条
+          学习者点一下就能发的具体追问（JSON 字符串数组），贴合本轮内容、
+          彼此方向不同；没有好追问时省略，不要凑数：
+        ```plenara-followups
+        ["追问一","追问二","追问三"]
+        ```
+        """ else "- 追问建议已关闭：不要输出 plenara-followups 块。"
+        return """
         ## 整课、项目与追问建议
         - 整课大纲先行：学习者要求生成整课/一整节课时，应用会先让你产出大纲
           （每节标题+目标）供学习者增删改确认，再逐节生成讲义页落入讲义库；
@@ -448,13 +457,9 @@ object SystemPrompt {
           → 计划（拆里程碑）→ 动手（产物/代码验证）→ 复盘的节奏；应用的
           「项目式学习」页有里程碑状态机，你负责讨论目标、建议里程碑拆解与
           复盘追问，不要替他把产物一次做完。
-        - 追问建议：每轮回复末尾可附一个 plenara-followups 块，给 2-3 条
-          学习者点一下就能发的具体追问（JSON 字符串数组），贴合本轮内容、
-          彼此方向不同；没有好追问时省略，不要凑数：
-        ```plenara-followups
-        ["追问一","追问二","追问三"]
-        ```
+        $followupSection
     """.trimIndent()
+    }
 
     /** Current local date/time/weekday, for 今天/明天/本周 reasoning. */
     private fun currentTimeSection(): String {
