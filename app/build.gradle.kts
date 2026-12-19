@@ -13,8 +13,29 @@ android {
         applicationId = "com.plenara.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 23
-        versionName = "0.13.0"
+        versionCode = 24
+        versionName = "0.13.1"
+    }
+
+    // Fixed signing (v0.13.1): credentials come from the environment only
+    // (CI secrets -> env, never committed). When any value is missing the
+    // release signing config is simply not created and builds fall back to
+    // the default debug signature instead of failing.
+    signingConfigs {
+        val keystorePath = System.getenv("KEYSTORE_PATH")
+        val keystorePassword = System.getenv("KEYSTORE_PASSWORD")
+        val keyAlias = System.getenv("KEY_ALIAS")
+        val keyPassword = System.getenv("KEY_PASSWORD")
+        if (!keystorePath.isNullOrBlank() && !keystorePassword.isNullOrBlank() &&
+            !keyAlias.isNullOrBlank() && !keyPassword.isNullOrBlank()
+        ) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = keystorePassword
+                this.keyAlias = keyAlias
+                this.keyPassword = keyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -22,6 +43,9 @@ android {
         // (still debuggable / debug-signed, signing unchanged). Rules are
         // deliberately conservative; see proguard-rules.pro.
         debug {
+            // Ship the debug APK with the fixed release signature when the
+            // signing env is present; otherwise keep the debug signature.
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             isMinifyEnabled = true
             isShrinkResources = true
             isDebuggable = true
@@ -31,6 +55,7 @@ android {
             )
         }
         release {
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             isMinifyEnabled = false
         }
     }
