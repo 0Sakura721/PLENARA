@@ -3,6 +3,9 @@ package com.plenara.app.agent
 import com.plenara.app.data.AppPreferences
 import com.plenara.app.data.ConceptEntity
 import com.plenara.app.data.TutorProfile
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /** A teaching voice the learner can pick. [prompt] is injected verbatim. */
 data class Persona(
@@ -153,6 +156,8 @@ object SystemPrompt {
         if (prefs.memoryEnabled && concepts.isNotEmpty()) {
             sections += learnerContext(concepts)
         }
+        // Volatile section last, so the stable prefix stays cacheable.
+        sections += currentTimeSection()
         return sections.joinToString("\n\n")
     }
 
@@ -206,6 +211,8 @@ object SystemPrompt {
         if (prefs.memoryEnabled && concepts.isNotEmpty()) {
             sections += learnerContext(concepts)
         }
+        // Volatile section last, so the stable prefix stays cacheable.
+        sections += currentTimeSection()
         return sections.joinToString("\n\n")
     }
 
@@ -392,6 +399,19 @@ object SystemPrompt {
                 希腊字母、求和积分、矩阵。图表与公式只在真正帮助理解时用。
             """.trimIndent()
         return sections.joinToString("\n\n")
+    }
+
+    /** Current local date/time/weekday, for 今天/明天/本周 reasoning. */
+    private fun currentTimeSection(): String {
+        val formatted = LocalDateTime.now().format(
+            DateTimeFormatter.ofPattern(
+                "yyyy年M月d日 EEEE HH:mm",
+                Locale.CHINA,
+            ),
+        )
+        return "## 当前时间\n现在是 $formatted（学习者设备本地时间）。" +
+            "涉及今天、明天、本周、截止日期或复习安排时以此为准，" +
+            "不要凭训练数据猜测日期。"
     }
 
     /** Short learner-state summary; the model should use it, not recite it. */

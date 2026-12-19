@@ -77,17 +77,19 @@ return result
 }
 
 /**
-* Top [limit] excerpts from [sources] relevant to [query]. Falls back
-* to the opening chunk of each source when nothing matches, so the
-* model still sees what the material is about.
+* Top [limit] excerpts from [sources] relevant to [query]. Returns
+* empty when nothing matches: injecting unrelated opening chunks
+* only misleads the model into citing material that does not cover
+* the question.
 */
 fun retrieve(
 sources: List<SourceEntity>,
 query: String,
 limit: Int = 4,
 ): List<SourceExcerpt> {
-if (sources.isEmpty()) return emptyList()
+if (sources.isEmpty() || limit <= 0) return emptyList()
 val queryTerms = terms(query)
+if (queryTerms.isEmpty()) return emptyList()
 val scored = mutableListOf<SourceExcerpt>()
 for (source in sources) {
 val titleTerms = terms(source.title)
@@ -102,12 +104,6 @@ titleBonus
 scored += SourceExcerpt(source.title, chunkText, score)
 }
 }
-if (scored.isEmpty()) {
-return sources.take(limit).mapNotNull { source ->
-chunk(source.content).firstOrNull()
-?.let { SourceExcerpt(source.title, it, 0.0)}
-}
-}
 return scored.sortedByDescending { it.score}.take(limit)
 }
 
@@ -115,7 +111,7 @@ return scored.sortedByDescending { it.score}.take(limit)
 fun contextSection(excerpts: List<SourceExcerpt>): String {
 if (excerpts.isEmpty()) return ""
 val body = excerpts.joinToString("\n\n") { excerpt ->
-"\n${excerpt.text}"
+"【${excerpt.sourceTitle}】\n${excerpt.text}"
 }
 return "## 学习者提供的资料（优先依据这些内容回答）\n" +
 "引用资料中的事实时，在句末标注 [资料名]，例如 [${excerpts.first().sourceTitle}]。" +
@@ -163,7 +159,7 @@ fun retrieveHybrid(
         } else {
             queryTerms.count { it in chunkTerms }
         }
-        if (cosine < MIN_COSINE && hits == 0) continue
+        if (hits == 0 && cosine < MIN_COSINE_NO_KEYWORD) continue
         val keywordScore = if (queryTerms.isEmpty()) {
             0.0
         } else {
@@ -183,5 +179,8 @@ fun retrieveHybrid(
 }
 
 private const val VECTOR_WEIGHT = 0.7
-private const val MIN_COSINE = 0.05
+
+// A chunk with no keyword overlap needs a clearly meaningful cosine
+// to count as a hit; near-zero similarity is noise, not relevance.
+private const val MIN_COSINE_NO_KEYWORD = 0.2
 }
