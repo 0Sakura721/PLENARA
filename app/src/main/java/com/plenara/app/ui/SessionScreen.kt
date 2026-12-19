@@ -1267,6 +1267,7 @@ color = MaterialTheme.colorScheme.primary,
                                 isLastAssistant = message.id == lastAssistantMessageId,
                                 isDeepSeek = isDeepSeek,
                                 reasoningDisplay = prefs.reasoningDisplay,
+                                classroomEnabled = prefs.classroomModeEnabled,
                                 quizAttempt = quizAttempts[message.id],
                                 quizResultsJson = prefs.quizResultsJson,
                                 onAskAboutDeck = { text ->
@@ -3506,6 +3507,7 @@ private fun MessageRow(
     isLastAssistant: Boolean,
     isDeepSeek: Boolean,
     reasoningDisplay: String,
+    classroomEnabled: Boolean = true,
     quizAttempt: QuizAttemptEntity?,
     quizResultsJson: String = "{}",
     onAskAboutDeck: ((String) -> Unit)? = null,
@@ -3719,6 +3721,8 @@ private fun MessageRow(
                                 )
                             },
                             onAskAboutDeck = onAskAboutDeck,
+                            viewModel = viewModel,
+                            classroomEnabled = classroomEnabled,
                             onPlanToggle = { index, checked ->
                                 viewModel.togglePlanStep(message.id, index, checked)
                             },

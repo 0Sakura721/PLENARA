@@ -781,6 +781,8 @@ private fun PlenaraAppContent(
                     ) {
                         DeckCard(
                             deck = viewModel.deckDataOf(openDeck),
+                            viewModel = viewModel,
+                            classroomEnabled = prefs.classroomModeEnabled,
                             onAskAbout = { text ->
                                 showDeckLibrary = false
                                 deckOpenId = null

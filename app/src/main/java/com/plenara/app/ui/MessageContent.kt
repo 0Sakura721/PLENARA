@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.plenara.app.PlenaraViewModel
 import com.plenara.app.agent.AudioData
 import com.plenara.app.agent.BlockParser
 import com.plenara.app.agent.CardData
@@ -227,6 +228,10 @@ fun MessageContent(
     restoredQuizResultFor: ((quiz: QuizData) -> QuizResult?)? = null,
     /** v0.12 deck spotlight ask-about-element callback. */
     onAskAboutDeck: ((String) -> Unit)? = null,
+    /** v0.13: enables 进入课堂 on deck cards when non-null. */
+    viewModel: PlenaraViewModel? = null,
+    /** v0.13 classroom master switch (settings 学习偏好）. */
+    classroomEnabled: Boolean = true,
     onPlanToggle: (index: Int, checked: Boolean) -> Unit = { _, _ -> },
     /**
      * plenara-file actions: action is "share" or "save" (preview is
@@ -327,6 +332,8 @@ fun MessageContent(
                             deck = deck,
                             modifier = Modifier.padding(vertical = 4.dp),
                             onAskAbout = onAskAboutDeck,
+                            viewModel = viewModel,
+                            classroomEnabled = classroomEnabled,
                         )
                     } else {
                         CodeBlock(language = "plenara-deck", code = segment.body)

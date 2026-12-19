@@ -131,6 +131,7 @@ private val settingsSearchIndex = listOf(
     SettingsSearchEntry("讲义库", SettingsCategory.LEARN, "讲义库 讲义 课件 pptx html 导出讲义", 23),
     SettingsSearchEntry("项目式学习", SettingsCategory.LEARN, "项目式学习 pbl 项目 里程碑 动手 复盘", 23),
     SettingsSearchEntry("AI 同学", SettingsCategory.LEARN, "ai同学 同学 圆桌 小满", 6),
+    SettingsSearchEntry("课堂模式", SettingsCategory.LEARN, "课堂模式 课堂 上课 进入课堂 老师讲解 同学讨论 互动小测 讲授语音", 6),
     SettingsSearchEntry("深度求索 DeepSeek", SettingsCategory.MODEL, "deepseek 深度求索 思考 思考展示 流式渐显 余额 智能路由 用量", 0),
     SettingsSearchEntry("Agent 工具", SettingsCategory.MODEL, "agent 工具 轮次 抓取 js 执行 复核 toolcall 子代理 委派 提问", 8),
     SettingsSearchEntry("联网搜索", SettingsCategory.MODEL, "联网 搜索 tavily 搜索密钥", 7),
@@ -482,7 +483,7 @@ fun SettingsScreen(
                 "资料库 · $backup · 存储用量"
             }
         }
-        SettingsCategory.ABOUT -> "PLENARA 0.12.3 · 新手引导"
+        SettingsCategory.ABOUT -> "PLENARA 0.13.0 · 新手引导"
     }
 
     @Composable
@@ -1589,6 +1590,67 @@ fun SettingsScreen(
                     }
                 },
             )
+            Spacer(Modifier.height(16.dp))
+            Text("课堂模式", style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "整课生成后可「进入课堂」：老师聚光讲解、同学讨论、" +
+                    "互动答题、小测总结一节课走完。关闭后讲义卡只保留" +
+                    "普通讲义播放。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SwitchRow(
+                label = "课堂模式",
+                description = "讲义卡显示「进入课堂」入口（与普通讲义并存）。",
+                checked = prefs.classroomModeEnabled,
+                onCheckedChange = { checked ->
+                    viewModel.updatePrefs {
+                        it.copy(classroomModeEnabled = checked)
+                    }
+                },
+            )
+            SwitchRow(
+                label = "课堂 AI 同学",
+                description = "小满等同学在课堂上适时提问、讨论（独立开关，" +
+                    "与圆桌同学互不影响）。",
+                checked = prefs.classroomClassmatesEnabled,
+                onCheckedChange = { checked ->
+                    viewModel.updatePrefs {
+                        it.copy(classroomClassmatesEnabled = checked)
+                    }
+                },
+            )
+            if (prefs.classroomClassmatesEnabled) {
+                Spacer(Modifier.height(8.dp))
+                Text("同学人数", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(8.dp))
+                OptionChips(
+                    options = listOf(
+                        "1" to "1 位",
+                        "2" to "2 位",
+                        "3" to "3 位",
+                    ),
+                    selected = prefs.classroomClassmateCount.toString(),
+                    onSelect = { value ->
+                        viewModel.updatePrefs {
+                            it.copy(
+                                classroomClassmateCount = value.toInt(),
+                            )
+                        }
+                    },
+                )
+            }
+            SwitchRow(
+                label = "老师讲授语音",
+                description = "课堂上老师开口讲解；关闭后只看字幕流推进。",
+                checked = prefs.classroomVoiceEnabled,
+                onCheckedChange = { checked ->
+                    viewModel.updatePrefs {
+                        it.copy(classroomVoiceEnabled = checked)
+                    }
+                },
+            )
             Spacer(Modifier.height(12.dp))
             if (prefs.tutors.isEmpty()) {
                 Text(
@@ -2445,7 +2507,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(top = 4.dp),
             )
             Text(
-                "版本 0.12.3",
+                "版本 0.13.0",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 8.dp),
             )

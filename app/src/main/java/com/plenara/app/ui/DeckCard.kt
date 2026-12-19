@@ -70,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.plenara.app.PlenaraViewModel
 import com.plenara.app.agent.CoursePlayer
 import com.plenara.app.agent.DeckData
 import com.plenara.app.agent.DeckExport
@@ -94,9 +95,14 @@ fun DeckCard(
     deck: DeckData,
     modifier: Modifier = Modifier,
     onAskAbout: ((String) -> Unit)? = null,
+    /** v0.13: non-null enables the 进入课堂 (classroom mode) entry. */
+    viewModel: PlenaraViewModel? = null,
+    /** v0.13 classroom master switch; off = plain deck only. */
+    classroomEnabled: Boolean = true,
 ) {
     val context = LocalContext.current
     var showViewer by remember { mutableStateOf(false) }
+    var showClassroom by remember { mutableStateOf(false) }
     // Course-player resume point (page step), kept across ask-and-return.
     var savedStep by remember(deck) { mutableStateOf(0) }
     val firstSlide = deck.slides.firstOrNull()
@@ -223,6 +229,15 @@ fun DeckCard(
                 }
             }
 
+            if (viewModel != null && classroomEnabled) {
+                Button(
+                    onClick = { showClassroom = true },
+                    enabled = deck.slides.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("进入课堂 · 老师讲解 + 同学讨论 + 互动小测")
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
                     onClick = { showViewer = true },
@@ -288,6 +303,14 @@ fun DeckCard(
                 }
             }
         }
+    }
+
+    if (showClassroom && viewModel != null && deck.slides.isNotEmpty()) {
+        ClassroomDialog(
+            deck = deck,
+            viewModel = viewModel,
+            onDismiss = { showClassroom = false },
+        )
     }
 
     if (showViewer && deck.slides.isNotEmpty()) {
@@ -832,7 +855,7 @@ private fun DeckViewerDialog(
  * moves the pointer to it ([onSelectElement]).
  */
 @Composable
-private fun SlideBody(
+internal fun SlideBody(
     slide: SlideData,
     index: Int,
     spotlight: Boolean = false,
