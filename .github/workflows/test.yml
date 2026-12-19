@@ -94,6 +94,59 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      # Android CLI Compose Preview rendering (official docs:
+      # developer.android.com/tools/agents/android-cli/commands/preview_render).
+      # Non-blocking: per-preview failures are listed in the summary.
+      - name: Render Compose Previews (Android CLI)
+        id: previews
+        continue-on-error: true
+        run: |
+          set +e
+          mkdir -p screenshots-preview
+          : > preview-failures.txt
+          # Official Linux local install (no sudo):
+          # developer.android.com/tools/agents/android-cli/download
+          curl -fsSL https://dl.google.com/android/cli/latest/linux_x86_64/install.sh | bash
+          export PATH="$HOME/.local/bin:$HOME/.android/bin:$PATH"
+          if ! command -v android >/dev/null 2>&1; then
+            found=$(find "$HOME" -maxdepth 4 -type f -name android -perm -u+x 2>/dev/null | head -n 1)
+            [ -n "$found" ] && export PATH="$(dirname "$found"):$PATH"
+          fi
+          if ! command -v android >/dev/null 2>&1; then
+            echo "android CLI install failed or binary not found" >> preview-failures.txt
+            exit 0
+          fi
+          android --version || true
+          android preview list :app > preview-list.txt 2>preview-list.err
+          if [ ! -s preview-list.txt ]; then
+            echo "preview list produced no output" >> preview-failures.txt
+            cat preview-list.err >> preview-failures.txt
+            exit 0
+          fi
+          cat preview-list.txt
+          while IFS= read -r fqn; do
+            fqn=$(echo "$fqn" | tr -d '\r' | xargs)
+            [ -z "$fqn" ] && continue
+            echo "Rendering $fqn"
+            if ! android preview render :app --fqn="$fqn" --output=screenshots-preview; then
+              echo "$fqn" >> preview-failures.txt
+            fi
+          done < preview-list.txt
+          ls -la screenshots-preview || true
+          exit 0
+
+      - name: Upload preview screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots-preview
+          path: |
+            screenshots-preview/**
+            preview-list.txt
+            preview-failures.txt
+          if-no-files-found: warn
+          retention-days: 14
+
       # Screenshot tests write PNGs under app/build/screenshots (convention
       # documented in README); absence is not a failure.
       - name: Upload screenshots
@@ -129,6 +182,8 @@ jobs:
           pngs=$( (find app/build/screenshots app/build/outputs/screenshots \
                      -name '*.png' -type f 2>/dev/null || true) | wc -l )
           pngs=${pngs//[[:space:]]/}
+          preview_pngs=$( (find screenshots-preview -name '*.png' -type f 2>/dev/null || true) | wc -l )
+          preview_pngs=${preview_pngs//[[:space:]]/}
           {
             echo "## Test summary"
             echo ""
@@ -143,6 +198,14 @@ jobs:
             echo "Unit tests: $passed passed, $failures failed, $errors errors, $skipped skipped, $total total."
             echo ""
             echo "Screenshots: $pngs PNG(s) in the screenshots artifact."
+            echo ""
+            echo "Compose Previews: $preview_pngs PNG(s) in the screenshots-preview artifact."
+            if [ -s preview-failures.txt ]; then
+              echo ""
+              echo "Preview render failures (non-blocking):"
+              echo ""
+              sed 's/^/- /' preview-failures.txt
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
           failed=0
           for result in "$PERF" "$QUALITY" "$LINT" "$UNIT" "$ASSEMBLE"; do
