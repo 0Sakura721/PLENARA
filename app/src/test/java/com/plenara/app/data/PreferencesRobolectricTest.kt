@@ -367,4 +367,50 @@ class PreferencesRobolectricTest {
         assertEquals("PIN_HASH", stored.getString("appLockPinHash"))
         assertTrue(restored.activeProfile()!!.hasKey)
     }
+
+    @Test
+    fun modelSlotsAndSourceFolders_roundTripAndTolerantParse() {
+        val original = AppPreferences(
+            profiles = listOf(profile("p1"), profile("p2")),
+            activeProfileId = "p1",
+            modelSlotOutlineProfileId = "p2",
+            modelSlotQuizProfileId = "p2",
+            sourceFolders = listOf(
+                SourceFolder(id = "f1", name = "生物", colorArgb = 0xFF112233),
+                SourceFolder(id = "f2", name = "数学"),
+            ),
+            sourceFolderBySourceId = mapOf(7L to "f1", 9L to "f2"),
+        )
+        assertEquals(original, appPreferencesFromJson(original.toJson()))
+
+        // 容错：槽位非字符串 -> 空；文件夹裸字符串条目、重名去重；
+        // 分配数组形态、未知文件夹与坏 sourceId 被丢弃。
+        val tolerant = appPreferencesFromJson(
+            """
+            {
+              "modelSlotOutlineProfileId": 42,
+              "modelSlotContentProfileId": " p2 ",
+              "sourceFolders": ["生物", {"id":"f2","name":"数学"},
+                {"id":"f3","name":"生物"}, {"name":""}, 123],
+              "sourceFolderBySourceId": [
+                {"sourceId": 7, "folderId": "生物"},
+                {"sourceId": 8, "folderId": "不存在"},
+                {"sourceId": -1, "folderId": "f2"},
+                {"sourceId": 9, "folderId": 5}
+              ]
+            }
+            """.trimIndent(),
+        )
+        assertEquals("", tolerant.modelSlotOutlineProfileId)
+        assertEquals("p2", tolerant.modelSlotContentProfileId)
+        assertEquals(listOf("生物", "数学"), tolerant.sourceFolders.map { it.name })
+        assertEquals(mapOf(7L to "生物"), tolerant.sourceFolderBySourceId)
+        assertEquals("生物", tolerant.sourceFolderOf(7L)!!.name)
+
+        // 旧版本 JSON（无新字段）解析为默认值。
+        val legacy = appPreferencesFromJson("""{"themeMode":"dark"}""")
+        assertEquals("", legacy.modelSlotTtsProfileId)
+        assertTrue(legacy.sourceFolders.isEmpty())
+        assertTrue(legacy.sourceFolderBySourceId.isEmpty())
+    }
 }

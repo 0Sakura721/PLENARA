@@ -486,6 +486,140 @@ class PlenaraDaoRobolectricTest {
         assertEquals(realNow - 365 * day, dao.sessionById(oldTrash)!!.deletedAt)
     }
 
+    // ---- DB v9: decks （讲义库，大纲先行 / 软删） ----
+
+    private fun deck(
+        title: String = "讲义",
+        sessionId: Long? = null,
+        status: String = DeckStatus.OUTLINE,
+        outlineJson: String = """[{"title":"引入","goal":"激发兴趣"}]""",
+        pagesJson: String = "[]",
+        updatedAt: Long = now,
+        deletedAt: Long = 0,
+    ) = DeckEntity(
+        title = title,
+        sessionId = sessionId,
+        status = status,
+        outlineJson = outlineJson,
+        pagesJson = pagesJson,
+        createdAt = now - day,
+        updatedAt = updatedAt,
+        deletedAt = deletedAt,
+    )
+
+    @Test
+    fun deckOutlineFirstLifecycleAndPageRewrite() = runBlocking {
+        val sessionId = dao.insertSession(session())
+        // 大纲先行：只有大纲、页面为空时先落库。
+        val id = dao.insertDeck(deck(sessionId = sessionId))
+        val outlineOnly = dao.deckById(id)!!
+        assertEquals(DeckStatus.OUTLINE, outlineOnly.status)
+        assertEquals("[]", outlineOnly.pagesJson)
+        assertEquals(sessionId, outlineOnly.sessionId)
+        assertEquals(
+            listOf(id),
+            dao.observeDecksForSession(sessionId).firstPumped().map { it.id },
+        )
+        assertTrue(dao.observeDecksForSession(sessionId + 99).firstPumped().isEmpty())
+
+        // 逐页填充 / 单页重生成 / 重排都整表回写 pagesJson + status。
+        val pages = """[{"title":"引入","body":"正文","note":"备注"}]"""
+        assertEquals(
+            1,
+            dao.updateDeckPages(id, pages, DeckStatus.READY, now + 1000),
+        )
+        val ready = dao.deckById(id)!!
+        assertEquals(pages, ready.pagesJson)
+        assertEquals(DeckStatus.READY, ready.status)
+        assertEquals(now + 1000, ready.updatedAt)
+        // 大纲保留（重生成单页仍靠它定位）。
+        assertEquals(outlineOnly.outlineJson, ready.outlineJson)
+
+        // 大纲改写与状态单独更新。
+        val newOutline = """[{"title":"新大纲"}]"""
+        assertEquals(
+            1,
+            dao.updateDeckOutline(id, newOutline, DeckStatus.GENERATING, now + 2000),
+        )
+        assertEquals(newOutline, dao.deckById(id)!!.outlineJson)
+        assertEquals(1, dao.setDeckStatus(id, DeckStatus.FAILED, now + 3000))
+        assertEquals(DeckStatus.FAILED, dao.deckById(id)!!.status)
+        assertEquals(1, dao.renameDeck(id, "新标题", now + 4000))
+        assertEquals("新标题", dao.deckById(id)!!.title)
+
+        // 不存在的 id 更新 0 行，不抛错。
+        assertEquals(0, dao.updateDeckPages(9999, "[]", DeckStatus.READY, now))
+        assertEquals(0, dao.setDeckStatus(9999, DeckStatus.READY, now))
+    }
+
+    @Test
+    fun deckSoftDeleteRestorePurgeAndCounts() = runBlocking {
+        val live = dao.insertDeck(deck("活讲义", updatedAt = now))
+        val older = dao.insertDeck(deck("旧讲义", updatedAt = now - day))
+        // 讲义库按 updatedAt 倒序。
+        assertEquals(
+            listOf(live, older),
+            dao.observeDecks().firstPumped().map { it.id },
+        )
+        assertEquals(2, dao.countLiveDecks())
+        assertEquals(0, dao.countTrashDecks())
+
+        assertEquals(1, dao.softDeleteDeck(live, now))
+        // 重复软删不刷新 deletedAt。
+        assertEquals(0, dao.softDeleteDeck(live, now + day))
+        assertEquals(now, dao.deckById(live)!!.deletedAt)
+        assertEquals(listOf(older), dao.observeDecks().firstPumped().map { it.id })
+        assertEquals(
+            listOf(live),
+            dao.observeTrashDecks().firstPumped().map { it.id },
+        )
+        assertEquals(1, dao.countLiveDecks())
+        assertEquals(1, dao.countTrashDecks())
+        // 回收站总数包含讲义。
+        assertEquals(1, dao.countTrash())
+
+        assertEquals(1, dao.restoreDeck(live))
+        assertEquals(0L, dao.deckById(live)!!.deletedAt)
+        assertEquals(0, dao.countTrash())
+
+        // 到期清理只删回收站里到期的，活行保留。
+        assertEquals(1, dao.softDeleteDeck(live, now - 40 * day))
+        assertEquals(1, dao.softDeleteDeck(older, now))
+        assertEquals(1, dao.purgeExpiredTrashDecks(now - 30 * day))
+        assertNull(dao.deckById(live))
+        assertEquals(now, dao.deckById(older)!!.deletedAt)
+
+        // 硬删（回收站彻底删除路径）。
+        dao.deleteDeck(older)
+        assertNull(dao.deckById(older))
+        assertTrue(dao.allDecksOnce().isEmpty())
+    }
+
+    @Test
+    fun deckSurvivesOriginSessionDeleteAndExportRoundTrip() = runBlocking {
+        val sessionId = dao.insertSession(session())
+        val id = dao.insertDeck(
+            deck(
+                sessionId = sessionId,
+                status = DeckStatus.READY,
+                pagesJson = """[{"title":"页","body":"体","note":""}]""",
+            ),
+        )
+        // sessionId 无外键：硬删来源会话不带走讲义资产。
+        dao.deleteSession(sessionId)
+        assertEquals(id, dao.deckById(id)!!.id)
+        assertEquals(sessionId, dao.deckById(id)!!.sessionId)
+
+        // 导出/导入：allDecksOnce 含回收站行，insertDeckWithId 原样回填。
+        val trashed = dao.insertDeck(deck("回收站讲义", deletedAt = now))
+        val exported = dao.allDecksOnce()
+        assertEquals(listOf(id, trashed), exported.map { it.id })
+        dao.deleteAllDecks()
+        assertTrue(dao.allDecksOnce().isEmpty())
+        exported.forEach { dao.insertDeckWithId(it) }
+        assertEquals(exported, dao.allDecksOnce())
+    }
+
     @Test
     fun dataPolicyNothingToDoReturnsEmpty() = runBlocking {
         dao.insertSession(session("活跃", updatedAt = System.currentTimeMillis()))

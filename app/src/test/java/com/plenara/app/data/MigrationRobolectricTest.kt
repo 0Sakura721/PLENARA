@@ -416,4 +416,80 @@ class MigrationRobolectricTest {
             helper.close()
         }
     }
+
+    @Test
+    fun migration8to9CreatesDecksTableWithDefaultsAndIndices() {
+        val helper = openDb(8)
+        try {
+            val db = helper.writableDatabase
+            // v8 已有表（迁移不触碰它们，只验证旧数据保留）。
+            db.execSQL(
+                "CREATE TABLE sessions (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "title TEXT NOT NULL, createdAt INTEGER NOT NULL, " +
+                    "updatedAt INTEGER NOT NULL)",
+            )
+            db.execSQL(
+                "INSERT INTO sessions VALUES (1, 'v8会话', 1000, 2000)",
+            )
+
+            PlenaraDatabase.MIGRATION_8_9.migrate(db)
+
+            assertTrue("decks" in db.tableNames())
+            assertTrue("index_decks_sessionId" in db.indexNames())
+            assertTrue("index_decks_deletedAt" in db.indexNames())
+            assertEquals("v8会话", db.queryStrings("SELECT title FROM sessions").single())
+
+            // 默认值：status=ready、大纲/页面空数组、活行；sessionId 可空。
+            db.execSQL(
+                "INSERT INTO decks (title, createdAt, updatedAt) " +
+                    "VALUES ('独立讲义', 3000, 4000)",
+            )
+            assertEquals(
+                "ready",
+                db.queryStrings("SELECT status FROM decks").single(),
+            )
+            assertEquals(
+                "[]",
+                db.queryStrings("SELECT outlineJson FROM decks").single(),
+            )
+            assertEquals(
+                "[]",
+                db.queryStrings("SELECT pagesJson FROM decks").single(),
+            )
+            assertEquals(0L, db.queryLong("SELECT deletedAt FROM decks"))
+            assertNull(
+                db.queryStrings("SELECT sessionId FROM decks").single(),
+            )
+
+            // 大纲先行写入 + 软删的实际用法；sessionId 无外键，
+            // 引用不存在的会话也允许（资产独立于会话存活）。
+            db.execSQL(
+                "INSERT INTO decks (title, sessionId, status, outlineJson, " +
+                    "pagesJson, createdAt, updatedAt, deletedAt) VALUES " +
+                    "('大纲讲义', 999, 'outline', '[{\"title\":\"引入\"}]', " +
+                    "'[]', 5000, 6000, 7000)",
+            )
+            assertEquals(
+                "outline",
+                db.queryStrings(
+                    "SELECT status FROM decks WHERE title='大纲讲义'",
+                ).single(),
+            )
+            assertEquals(
+                999L,
+                db.queryLong(
+                    "SELECT sessionId FROM decks WHERE title='大纲讲义'",
+                ),
+            )
+            assertEquals(
+                7000L,
+                db.queryLong(
+                    "SELECT deletedAt FROM decks WHERE title='大纲讲义'",
+                ),
+            )
+        } finally {
+            helper.close()
+        }
+    }
 }
