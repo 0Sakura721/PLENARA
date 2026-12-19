@@ -10,6 +10,10 @@ that restriction ("可以参考任何东西，但必须是原创，可大改"): 
 any product may inspire PLENARA, but code, UI, and prompts must remain
 original — nothing copied from OpenMAIC or anywhere else.
 
+## v0.11.5（2026-12-19）：模型全实力审计
+
+审计结论：工具面 30 内置+MCP+自定义+子代理已全，短板在执行可靠性与上下文工程。修复 >8 tool call 崩溃、MCP allowlist 绕过、同轮读写竞态；上下文注入日期、资料标题、过滤系统发言、图片 mime/超限、追问检索、历史块折叠与旧图降级；length 自动续写、路由难度信号、压缩分段不丢中段。表达层借鉴 OpenMAIC 类理念（原创实现）：讲义朗读同步、PDF/.md 导出、一键整课编排、导出可读渲染。仍缺：后台长任务保活、多选/填空题型、讲义库、PPTX 导出、工具 schema 按需加载。
+
 ## v0.11.4（2026-12-19）：MCP 浏览器 OAuth 授权登录
 
 MCP Authorization 规范流程：受保护资源元数据（RFC9728）与授权服务器元数据发现、动态客户端注册（RFC7591）、PKCE S256 + state 校验、浏览器 ACTION_VIEW 打开授权页、plenara://mcp-oauth 深链回调、code 换 token、过期自动 refresh、401 提示重新授权。token 与 PKCE verifier 经 KeystoreCrypto 加密存储，导出/备份整体省略 oauth 字段；发现/注册/token/授权端点全部 SSRF 校验（非内网强制 https）。手动 Authorization 请求头保留为二选一（手动优先）；不支持发现/注册时明确降级提示改用令牌。Notion 预设默认引导浏览器授权。
