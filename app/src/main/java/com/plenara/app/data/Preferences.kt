@@ -183,7 +183,7 @@ data class AppPreferences(
     /** DeepSeek smart routing: Flash normally, Pro+max for hard modes. */
     val smartRouting: Boolean = false,
     /** Reasoning card default: "expanded" / "collapsed" / "hidden". */
-    val reasoningDisplay: String = "collapsed",
+    val reasoningDisplay: String = "stream",
     // ---- v6 ----
     /** Recently used API endpoints, most recent first, capped at 8. */
     val endpointHistory: List<String> = emptyList(),
@@ -798,7 +798,8 @@ fun appPreferencesFromJson(json: String): AppPreferences {
             ?: defaults.deepSeekThinking,
         smartRouting = bool("smartRouting", defaults.smartRouting),
         reasoningDisplay = str("reasoningDisplay", defaults.reasoningDisplay)
-            .takeIf { it in setOf("expanded", "collapsed", "hidden") }
+            .takeIf { it in setOf("stream", "collapsed", "hidden", "expanded") }
+            ?.let { if (it == "expanded") "stream" else it }
             ?: defaults.reasoningDisplay,
         endpointHistory = endpointHistory,
         motionLevel = str("motionLevel", defaults.motionLevel)
