@@ -73,11 +73,30 @@ class MainActivity : ComponentActivity() {
     /**
      * Translates an incoming intent into a [PlenaraLaunchRequest], or
      * null for a plain launcher / widget-root open. Handles ACTION_SEND
-     * (text and image), ACTION_PROCESS_TEXT, and the widget /
-     * notification extras quick_ask / open_tab.
+     * (text and image), ACTION_PROCESS_TEXT, the widget / notification
+     * extras quick_ask / open_tab, and the MCP OAuth browser callback
+     * plenara://mcp-oauth (code/state/error query params). Cold start
+     * (onCreate) and hot start (onNewIntent) share this one path.
      */
     private fun parseLaunchRequest(intent: Intent?): PlenaraLaunchRequest? {
         intent ?: return null
+        if (intent.action == Intent.ACTION_VIEW) {
+            val uri = intent.data
+            if (uri?.scheme == "plenara" && uri.host == "mcp-oauth") {
+                val code = oauthParam(uri, "code")
+                val state = oauthParam(uri, "state")
+                val error = oauthParam(uri, "error")
+                return PlenaraLaunchRequest(
+                    id = nextRequestId.incrementAndGet(),
+                    mcpOAuthCode = code,
+                    mcpOAuthState = state,
+                    // Bare callback with no params at all still routes
+                    // to the ViewModel, which prompts explicitly.
+                    mcpOAuthError = error
+                        ?: if (code == null && state == null) "" else null,
+                )
+            }
+        }
         var sharedText: String? = null
         var sharedImageUri: String? = null
         when (intent.action) {
@@ -118,6 +137,19 @@ class MainActivity : ComponentActivity() {
             openTab = openTab,
         )
     }
+
+    /** OAuth callback param from the query, fragment as fallback. */
+    private fun oauthParam(uri: Uri, name: String): String? =
+        uri.getQueryParameter(name) ?: uri.fragment
+            ?.split('&')
+            ?.firstNotNullOfOrNull { pair ->
+                val eq = pair.indexOf('=')
+                if (eq > 0 && Uri.decode(pair.substring(0, eq)) == name) {
+                    Uri.decode(pair.substring(eq + 1))
+                } else {
+                    null
+                }
+            }
 
     private fun streamUri(intent: Intent): Uri? {
         val fromExtra = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

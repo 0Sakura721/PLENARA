@@ -7041,6 +7041,12 @@ body.toRequestBody("application/json".toMediaType()),
     private val _mcpEditingDraft = MutableStateFlow<com.plenara.app.ui.McpServerDraft?>(null)
     val mcpEditingDraft: StateFlow<com.plenara.app.ui.McpServerDraft?> = _mcpEditingDraft.asStateFlow()
     private val mcpClients = mutableMapOf<String, com.plenara.app.agent.McpClient>()
+    /** Servers whose browser authorization is being prepared (IO). */
+    private val _mcpOAuthStartingIds = MutableStateFlow<Set<String>>(emptySet())
+    val mcpOAuthStartingIds: StateFlow<Set<String>> =
+        _mcpOAuthStartingIds.asStateFlow()
+    /** Serializes OAuth token refresh so rotation never double-spends. */
+    private val mcpOAuthRefreshMutex = Mutex()
 
     fun mcpServers(): List<com.plenara.app.agent.McpServerConfig> =
         com.plenara.app.agent.McpServers.parse(prefs.value.mcpServersJson)
@@ -7071,7 +7077,19 @@ body.toRequestBody("application/json".toMediaType()),
                 (id to com.plenara.app.ui.McpTestState.Running)
         }
         viewModelScope.launch {
-            val client = com.plenara.app.agent.McpClient(config)
+            val effective = refreshMcpOAuthIfNeeded(config).getOrElse { e ->
+                // Prewarm (quiet) failures stay silent; a manual test
+                // says plainly that re-authorization is needed.
+                if (!quiet) {
+                    _mcpTestStates.value = _mcpTestStates.value +
+                        (id to com.plenara.app.ui.McpTestState.Failure(
+                            "授权已过期或刷新失败，请重新浏览器授权：" +
+                                (e.message ?: "令牌刷新失败"),
+                        ))
+                }
+                return@launch
+            }
+            val client = com.plenara.app.agent.McpClient(effective)
             val result = client.probe()
             result.onSuccess { probe ->
                 mcpClients[id] = client
@@ -7089,6 +7107,190 @@ body.toRequestBody("application/json".toMediaType()),
                         ))
                 }
             }
+        }
+    }
+
+    /**
+     * 浏览器授权登录：IO 做发现/动态注册并生成授权 URL，先把 pending
+     * config 持久化（进程在浏览器期间被杀，冷启动回调也能按
+     * pendingState 对上），再用系统浏览器打开授权页。失败文案由
+     * 核心层给出（含降级改手动令牌提示）；同时走 _error 与 notice，
+     * 因为 _error 只在学习页显示，设置页发起时靠 notice 才看得见。
+     */
+    fun startMcpOAuth(serverId: String) {
+        val config = mcpServers().firstOrNull { it.id == serverId }
+        if (config == null) {
+            _notice.value = "找不到这个 MCP 服务器，请刷新后重试"
+            return
+        }
+        if (serverId in _mcpOAuthStartingIds.value) return
+        _mcpOAuthStartingIds.value = _mcpOAuthStartingIds.value + serverId
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    com.plenara.app.agent.McpOAuth.startAuthorization(config)
+                }
+                result.onSuccess { (pending, authorizeUrl) ->
+                    val current = mcpServers()
+                        .firstOrNull { it.id == serverId }
+                    if (current == null) {
+                        _notice.value = "服务器已被删除，授权已取消"
+                        return@onSuccess
+                    }
+                    if (current.url.trim().trimEnd('/') !=
+                        config.url.trim().trimEnd('/')
+                    ) {
+                        _notice.value = "服务器地址已变更，请重新点" +
+                            "「浏览器授权登录」"
+                        return@onSuccess
+                    }
+                    saveMcpServers(mcpServers().map {
+                        if (it.id == serverId) pending else it
+                    })
+                    // 旧令牌的缓存 client 不再可信，授权后重建。
+                    dropMcpClient(serverId)
+                    val intent = Intent(
+                        Intent.ACTION_VIEW, Uri.parse(authorizeUrl),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching {
+                        getApplication<Application>().startActivity(intent)
+                    }.onFailure {
+                        val message = "无法打开浏览器完成授权，可改在" +
+                            "编辑页手动填 Authorization 令牌。"
+                        _error.value = message
+                        _notice.value = message
+                    }
+                }.onFailure { e ->
+                    val message = e.message
+                        ?: "浏览器授权启动失败，可改在编辑页手动填 " +
+                        "Authorization 令牌。"
+                    _error.value = message
+                    _notice.value = message
+                }
+            } finally {
+                _mcpOAuthStartingIds.value =
+                    _mcpOAuthStartingIds.value - serverId
+            }
+        }
+    }
+
+    /**
+     * plenara://mcp-oauth 回调（冷/热启动同一路径，PlenaraApp 只
+     * 消费一次）：按 pendingState 找等待授权的服务器，换令牌成功后
+     * 保存、丢弃旧 client、提示并自动测试连接。
+     */
+    fun handleMcpOAuthCallback(code: String?, state: String?, error: String?) {
+        viewModelScope.launch {
+            if (!error.isNullOrBlank()) {
+                _notice.value = "浏览器授权未完成（$error），可重新点" +
+                    "「浏览器授权登录」，或改用手动令牌。"
+                return@launch
+            }
+            if (code.isNullOrBlank() || state.isNullOrBlank()) {
+                _notice.value = "授权回调缺少授权码，请回到 MCP 服务器" +
+                    "卡片重新点「浏览器授权登录」。"
+                return@launch
+            }
+            // 冷启动回调时 prefs 可能还没加载完：等 DataStore 首帧。
+            // 乐观层非空时以它为准（pending 可能只在乐观层里）；
+            // 为空说明还没加载，用刚读到的存储值。
+            val stored = runCatching { settingsStore.currentPrefs() }
+                .getOrNull()
+            val storedServers = stored?.let {
+                com.plenara.app.agent.McpServers.parse(it.mcpServersJson)
+            }.orEmpty()
+            val optimistic = mcpServers()
+            val servers = if (optimistic.isNotEmpty()) {
+                optimistic
+            } else {
+                storedServers
+            }
+            val config = servers.firstOrNull {
+                it.oauth?.pendingState == state
+            }
+            if (config == null) {
+                _notice.value = "找不到等待授权的 MCP 服务器（授权可能" +
+                    "已过期或已完成），请重新发起浏览器授权。"
+                return@launch
+            }
+            val result = withContext(Dispatchers.IO) {
+                com.plenara.app.agent.McpOAuth
+                    .completeAuthorization(config, code, state)
+            }
+            result.onSuccess { authorized ->
+                val current = mcpServers()
+                    .firstOrNull { it.id == authorized.id }
+                if (current != null &&
+                    current.url.trim().trimEnd('/') !=
+                    config.url.trim().trimEnd('/')
+                ) {
+                    _notice.value = "服务器地址已变更，授权未保存，" +
+                        "请重新浏览器授权"
+                    return@onSuccess
+                }
+                saveMcpServers(servers.map {
+                    if (it.id == authorized.id) authorized else it
+                })
+                dropMcpClient(authorized.id)
+                _notice.value = "「${authorized.name}」已通过浏览器授权，" +
+                    "正在测试连接"
+                testMcpServer(authorized.id)
+            }.onFailure { e ->
+                _notice.value = "浏览器授权失败：" +
+                    "${e.message ?: "换取令牌失败"}。可重试，或改用手动令牌。"
+            }
+        }
+    }
+
+    /** 解除浏览器授权：清令牌、保存、丢弃缓存 client。 */
+    fun clearMcpOAuth(serverId: String) {
+        val config = mcpServers().firstOrNull { it.id == serverId } ?: return
+        saveMcpServers(mcpServers().map {
+            if (it.id == serverId) {
+                com.plenara.app.agent.McpOAuth.clearAuthorization(it)
+            } else {
+                it
+            }
+        })
+        dropMcpClient(serverId)
+        _notice.value = "已解除「${config.name}」的浏览器授权"
+    }
+
+    /**
+     * 测试连接 / 工具调用前刷新 OAuth 令牌：无授权（手动令牌）直接
+     * 放行；刷新成功且 config 变化则保存并丢弃缓存 client（旧
+     * client 捕获的是旧令牌），调用方用返回的 config 建新 client。
+     * Mutex 串行化，避免并发调用重复刷新、轮换令牌被二次使用；
+     * 刷新期间授权被解除/重做则不回写旧结果。
+     */
+    private suspend fun refreshMcpOAuthIfNeeded(
+        config: com.plenara.app.agent.McpServerConfig,
+    ): Result<com.plenara.app.agent.McpServerConfig> {
+        if (config.oauth == null) return Result.success(config)
+        return mcpOAuthRefreshMutex.withLock {
+            val latest = mcpServers().firstOrNull { it.id == config.id }
+                ?: config
+            if (latest.oauth == null) return@withLock Result.success(latest)
+            val result = withContext(Dispatchers.IO) {
+                com.plenara.app.agent.McpOAuth.refreshIfNeeded(latest)
+            }
+            result.onSuccess { refreshed ->
+                if (refreshed != latest) {
+                    val current = mcpServers()
+                        .firstOrNull { it.id == refreshed.id }
+                    if (current != null && current.oauth == latest.oauth) {
+                        saveMcpServers(mcpServers().map {
+                            if (it.id == refreshed.id) refreshed else it
+                        })
+                        dropMcpClient(refreshed.id)
+                    } else if (current != null) {
+                        // 授权已在刷新期间被解除/重做：以现值为准。
+                        dropMcpClient(refreshed.id)
+                        return@withLock Result.success(current)
+                    }
+                }
+            }
+            result
         }
     }
 
@@ -7134,6 +7336,9 @@ body.toRequestBody("application/json".toMediaType()),
             val existing = mcpServers()
             val id = draft.id ?: com.plenara.app.agent.McpServers.newId()
             val old = existing.firstOrNull { it.id == id }
+            // 编辑不丢浏览器授权；但授权绑定旧地址，url 变更即解除。
+            val urlChanged = old != null &&
+                draft.url.trim().trimEnd('/') != old.url.trim().trimEnd('/')
             val config = com.plenara.app.agent.McpServerConfig(
                 id = id,
                 name = draft.name.trim().ifBlank { "MCP 服务器" },
@@ -7142,6 +7347,7 @@ body.toRequestBody("application/json".toMediaType()),
                 enabled = draft.enabled,
                 allowIntranet = draft.allowIntranet,
                 disabledTools = old?.disabledTools ?: emptySet(),
+                oauth = if (urlChanged) null else old?.oauth,
             )
             saveMcpServers(
                 if (old == null) existing + config
@@ -7149,7 +7355,12 @@ body.toRequestBody("application/json".toMediaType()),
             )
             dropMcpClient(id)
             _mcpEditingDraft.value = null
-            _notice.value = "MCP 服务器已保存"
+            _notice.value = if (urlChanged && old?.oauth != null) {
+                "MCP 服务器已保存；地址已变更，原浏览器授权已解除，" +
+                    "请重新授权"
+            } else {
+                "MCP 服务器已保存"
+            }
             if (config.enabled && prefs.value.mcpEnabled) {
                 testMcpServer(id, quiet = true)
             }
@@ -7213,9 +7424,15 @@ body.toRequestBody("application/json".toMediaType()),
                 com.plenara.app.agent.McpServers.toolName(config, it.name) == call.name &&
                     com.plenara.app.agent.McpServers.isToolEnabled(config, it.name)
             } ?: continue
-            val client = mcpClients[config.id]
-                ?: com.plenara.app.agent.McpClient(config)
-                    .also { mcpClients[config.id] = it }
+            val effective = refreshMcpOAuthIfNeeded(config).getOrElse { e ->
+                return "工具执行失败：MCP 服务器「${config.name}」授权" +
+                    "已过期或刷新失败，请到「我的 → MCP 服务器」重新" +
+                    "浏览器授权后重试。" +
+                    (e.message?.let { "（$it）" } ?: "")
+            }
+            val client = mcpClients[effective.id]
+                ?: com.plenara.app.agent.McpClient(effective)
+                    .also { mcpClients[effective.id] = it }
             return client.callTool(tool.name, toolArgs(call))
                 .getOrElse { "工具执行失败：${it.message ?: "MCP 调用失败"}" }
         }
