@@ -10,6 +10,10 @@ that restriction ("可以参考任何东西，但必须是原创，可大改"): 
 any product may inspire PLENARA, but code, UI, and prompts must remain
 original — nothing copied from OpenMAIC or anywhere else.
 
+## v0.12.0（2026-12-19）：四题型 + 讲义库 + PBL + 后台任务
+
+四组并行（题型/讲义资产/PBL+后台/导出槽位文件夹）后统筹接线：QuizData 四题型（single/multiple/fill/short），简答走出题槽位模型批改、超时降级自评，证据 outcome=scoreRatio（AI 权重 0.9/自评 0.5/本地 1.0），错题本复用现表（题干加题型前缀，填空/简答无选项不可原题重做、可看解析与变式），已判定结果存 prefs 快照防进程死亡丢失。整课改为大纲先行：大纲槽位出大纲、用户增删改确认后内容槽位逐节生成、每节即时落 decks（Room v9，sessionId 仅来源无 FK），出题槽位配混合测验，单节失败占位可单页重生成；对话 deck 块自动落库（同会话标题+页去重）。指着问引用进输入框不自动发；追问 chips 模型 plenara-followups 块优先、本地兜底；@资料/@文件夹 显式提及注入（可突破 sendSources 关）；圆桌 AI 同学默认关。PBL 状态机（讨论/计划/动手/复盘）存 prefs JSON，runCode 走 JsSandbox；后台任务前台服务接整课/长生成/单页重生成，VM collect states 取消真实协程，冷启动 reconcile 提示中断。DeckCard 导出 PPTX/HTML（CreateDocument/分享）；模型槽位大纲/内容/出题真实生效，TTS 槽位仅配置预留（系统 TTS 未切换，界面明示）。导出 v9 含 live decks、导入不信任 deletedAt，回收站讲义分区，密钥/token 剥离不变。
+
 ## v0.11.5（2026-12-19）：模型全实力审计
 
 审计结论：工具面 30 内置+MCP+自定义+子代理已全，短板在执行可靠性与上下文工程。修复 >8 tool call 崩溃、MCP allowlist 绕过、同轮读写竞态；上下文注入日期、资料标题、过滤系统发言、图片 mime/超限、追问检索、历史块折叠与旧图降级；length 自动续写、路由难度信号、压缩分段不丢中段。表达层借鉴 OpenMAIC 类理念（原创实现）：讲义朗读同步、PDF/.md 导出、一键整课编排、导出可读渲染。仍缺：后台长任务保活、多选/填空题型、讲义库、PPTX 导出、工具 schema 按需加载。
