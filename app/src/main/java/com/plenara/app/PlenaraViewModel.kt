@@ -8,7 +8,18 @@ import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.plenara.app.agent.BackgroundTaskStatus
+import com.plenara.app.agent.BackgroundTasks
 import com.plenara.app.agent.BackupCrypto
+import com.plenara.app.agent.DeckData
+import com.plenara.app.agent.PblMilestoneStatus
+import com.plenara.app.agent.PblProject
+import com.plenara.app.agent.PblProjects
+import com.plenara.app.agent.PblTransition
+import com.plenara.app.agent.QuizResult
+import com.plenara.app.agent.QuizType
+import com.plenara.app.agent.ShortAnswerGrade
+import com.plenara.app.agent.SlideData
 import com.plenara.app.agent.BlockParser
 import com.plenara.app.agent.DataPolicy
 import com.plenara.app.agent.DeepSeek
@@ -28,6 +39,9 @@ import com.plenara.app.agent.ReminderScheduler
 import com.plenara.app.agent.SystemPrompt
 import com.plenara.app.data.AppPreferences
 import com.plenara.app.data.ConceptEntity
+import com.plenara.app.data.DeckEntity
+import com.plenara.app.data.DeckStatus
+import com.plenara.app.data.ModelSlot
 import com.plenara.app.data.ConceptEvidenceEntity
 import com.plenara.app.data.FlashcardEntity
 import com.plenara.app.data.GoalEntity
@@ -164,6 +178,22 @@ data class StorageUiState(
     val concepts: Int = 0,
     val trashCount: Int = 0,
     val loading: Boolean = false,
+)
+
+/** One section of a whole-lesson outline draft (v0.12). */
+data class LessonOutlineSection(
+    val title: String,
+    val goal: String = "",
+)
+
+/** Outline-first whole-lesson draft awaiting learner confirmation. */
+data class LessonOutlineDraft(
+    val topic: String,
+    val minutes: Int,
+    val depthLabel: String,
+    val sections: List<LessonOutlineSection>,
+    val loading: Boolean = false,
+    val error: String? = null,
 )
 
 class PlenaraViewModel(application: Application) : AndroidViewModel(application) {
@@ -391,6 +421,40 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         dao.observeTrashCards().stateIn(
             viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList(),
         )
+
+    // ---- v0.12: decks / PBL / lesson outline / background tasks ----
+
+    val decks: StateFlow<List<DeckEntity>> =
+        dao.observeDecks().stateIn(
+            viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList(),
+        )
+    val trashDecks: StateFlow<List<DeckEntity>> =
+        dao.observeTrashDecks().stateIn(
+            viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList(),
+        )
+
+    /** PBL projects, persisted as prefs JSON (PblProjects.listToJson). */
+    val pblProjects: StateFlow<List<PblProject>> = prefs
+        .map { PblProjects.listFromJson(it.pblProjectsJson) }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _lessonOutline = MutableStateFlow<LessonOutlineDraft?>(null)
+    val lessonOutline: StateFlow<LessonOutlineDraft?> =
+        _lessonOutline.asStateFlow()
+
+    private val _deckBusyPage = MutableStateFlow<Pair<Long, Int>?>(null)
+    val deckBusyPage: StateFlow<Pair<Long, Int>?> = _deckBusyPage.asStateFlow()
+
+    private val _pblRunningMilestoneId = MutableStateFlow<String?>(null)
+    val pblRunningMilestoneId: StateFlow<String?> =
+        _pblRunningMilestoneId.asStateFlow()
+
+    /** Background-task states (foreground-service backed, v0.12). */
+    val backgroundTasks = BackgroundTasks.states
+
+    /** Jobs cancellable via BackgroundTasks state changes / UI. */
+    private val backgroundJobs = mutableMapOf<String, Job>()
 
     /** Past backups, newest first, parsed from prefs.backupHistoryJson. */
     val backupHistory: StateFlow<List<BackupRecord>> = prefs
@@ -838,6 +902,8 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
 
     fun stopGeneration() {
         stopRequested = true
+        backgroundJobs["lesson-generate"]?.cancel()
+        backgroundJobs["lesson-outline"]?.cancel()
         _askRequest.value?.deferred?.complete("（学习者停止了生成）")
         _askRequest.value = null
         streamBatcher.flushNow()
@@ -1216,6 +1282,24 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         _streamingToolNames.value = emptyList()
         _toolTimeline.value = emptyList()
         var currentSpeaker: TutorProfile? = null
+        // v0.12: long generations (roundtable / whole lesson / deck)
+        // run under the foreground-service background task so leaving
+        // the app keeps them alive and shows progress/cancel.
+        val longTaskId = if (_selectedRoundtable.value ||
+            userText.contains("整课") || userText.contains("讲义")
+        ) {
+            "generation-$sessionId"
+        } else {
+            null
+        }
+        if (longTaskId != null) {
+            BackgroundTasks.start(
+                getApplication<Application>(), longTaskId,
+                if (_selectedRoundtable.value) "圆桌讨论生成中" else "长内容生成中",
+                userText.take(60),
+            )
+            generationJob?.let { backgroundJobs[longTaskId] = it }
+        }
         try {
             var session = dao.sessionById(sessionId)
             if (session != null && config.summary.enabled) {
@@ -1234,8 +1318,19 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                     "DeepSeek 网络搜索暂不支持圆桌模式，本轮按普通方式生成。",
                 )
             }
-            val sourcesContext = if (config.context.sendSources) {
-                buildSourcesContext(sessionId, currentPrefs, userText)
+            // v0.12: @资料/@文件夹 mentions inject those sources for
+            // this round (and select them, so the UI shows the state).
+            val mentionedIds = mentionedSourceIds(userText, currentPrefs)
+            if (mentionedIds.isNotEmpty()) {
+                _selectedSourceIds.value =
+                    _selectedSourceIds.value + mentionedIds
+            }
+            val sourcesContext = if (config.context.sendSources ||
+                mentionedIds.isNotEmpty()
+            ) {
+                buildSourcesContext(
+                    sessionId, currentPrefs, userText, mentionedIds,
+                )
             } else {
                 ""
             }
@@ -1270,8 +1365,28 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                     forcePro,
                 )
             } else {
-                val roster = currentPrefs.tutors.filter { it.enabled }
+                val baseRoster = currentPrefs.tutors.filter { it.enabled }
                     .ifEmpty { currentPrefs.tutors.take(2) }
+                // v0.12: optional AI classmate joins as a peer voice.
+                val roster = if (currentPrefs.roundtableClassmateEnabled &&
+                    baseRoster.none {
+                        it.id == SystemPrompt.CLASSMATE_TUTOR_ID
+                    }
+                ) {
+                    baseRoster + TutorProfile(
+                        id = SystemPrompt.CLASSMATE_TUTOR_ID,
+                        name = "小满",
+                        role = "AI 同学",
+                        prompt = "你和学习者是同学，一起听课、一起想。" +
+                            "用同伴口吻提问、说出你的理解和困惑、" +
+                            "偶尔猜一个答案请导师确认；不要讲课、" +
+                            "不要下结论，把舞台留给学习者。",
+                        colorArgb = 0xFF2E7D32,
+                        enabled = true,
+                    )
+                } else {
+                    baseRoster
+                }
                 val sequence = speakerSequence(
                     roster, userText, currentPrefs, onlySpeakerId,
                 )
@@ -1337,6 +1452,17 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 _error.value = "出了点问题：${e.message ?: e.javaClass.simpleName}"
             }
         } finally {
+            if (longTaskId != null) {
+                val app = getApplication<Application>()
+                when {
+                    stopRequested -> BackgroundTasks.cancel(app, longTaskId)
+                    _error.value != null -> BackgroundTasks.fail(
+                        app, longTaskId, _error.value.orEmpty(),
+                    )
+                    else -> BackgroundTasks.complete(app, longTaskId, "生成完成")
+                }
+                backgroundJobs.remove(longTaskId)
+            }
             routingUserText = ""
             _isStreaming.value = false
             streamBatcher.reset()
@@ -1487,8 +1613,10 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         sessionId: Long,
         currentPrefs: AppPreferences,
         userText: String,
+        extraIds: Set<Long> = emptySet(),
     ): String {
-        val selected = sources.value.filter { it.id in _selectedSourceIds.value }
+        val wantedIds = _selectedSourceIds.value + extraIds
+        val selected = sources.value.filter { it.id in wantedIds }
         if (selected.isEmpty()) return ""
         val query = retrievalQuery(sessionId, userText)
         // v0.10.0: hybrid keyword + embedding retrieval when configured.
@@ -4511,6 +4639,15 @@ body.toRequestBody("application/json".toMediaType()),
             _notice.value = "已为目标「${goal.title}」排了 ${parsed.tasks.size} 个任务"
         }
 
+        // v0.12: deck blocks become deck-library assets.
+        val parsedDecks = withContext(Dispatchers.Default) {
+            extractBlocks(reply, "plenara-deck")
+                .mapNotNull { body -> BlockParser.parseDeck(body) }
+        }
+        for (deck in parsedDecks) {
+            runCatching { saveDeckFromReply(sessionId, deck) }
+        }
+
         if (!currentPrefs.memoryEnabled) return
         for (update in memoryUpdates) {
             val existing = dao.conceptByName(update.name)
@@ -5385,7 +5522,7 @@ body.toRequestBody("application/json".toMediaType()),
             val liveWrong = dao.allWrongOnce().filter { it.deletedAt == 0L }
             JSONObject().apply {
                 put("app", "PLENARA")
-                put("version", 8)
+                put("version", 9)
                 put("exportedAt", System.currentTimeMillis())
                 put("sessions", JSONArray().apply {
                     liveSessions.forEach { s ->
@@ -5603,6 +5740,27 @@ body.toRequestBody("application/json".toMediaType()),
                         })
                     }
                 })
+                // v0.12 (export v9): live decks; trashed decks excluded
+                // like every other trash table.
+                put("decks", JSONArray().apply {
+                    dao.allDecksOnce()
+                        .filter { it.deletedAt == 0L }
+                        .forEach { d ->
+                            put(JSONObject().apply {
+                                put("id", d.id); put("title", d.title)
+                                put(
+                                    "sessionId",
+                                    d.sessionId?.takeIf { it in liveSessionIds }
+                                        ?: JSONObject.NULL,
+                                )
+                                put("status", d.status)
+                                put("outlineJson", d.outlineJson)
+                                put("pagesJson", d.pagesJson)
+                                put("createdAt", d.createdAt)
+                                put("updatedAt", d.updatedAt)
+                            })
+                        }
+                })
                 // Preferences without any API keys.
                 val safePrefs = prefs.value.copy(
                     profiles = prefs.value.profiles.map { profile ->
@@ -5708,6 +5866,7 @@ body.toRequestBody("application/json".toMediaType()),
                 runCatching { dao.deleteAllReminders() }
                 runCatching { dao.deleteAllDiagnosisRecords() }
                 runCatching { dao.deleteAllWeeklyReports() }
+                runCatching { dao.deleteAllDecks() }
                 root.optJSONArray("sessions")?.let { array ->
                     for (i in 0 until array.length()) {
                         val o = array.optJSONObject(i) ?: continue
@@ -6018,6 +6177,39 @@ body.toRequestBody("application/json".toMediaType()),
                         )
                     }
                 }
+                // v0.12: decks (absent in v8 exports -> none). Trash
+                // markers are never trusted; imported decks are live,
+                // and a sessionId pointing at a missing session is
+                // dropped (provenance only, no FK).
+                root.optJSONArray("decks")?.let { array ->
+                    for (i in 0 until array.length()) {
+                        val o = array.optJSONObject(i) ?: continue
+                        val title = o.optString("title").trim()
+                        if (title.isEmpty()) continue
+                        dao.insertDeckWithId(
+                            DeckEntity(
+                                id = o.optLong("id"),
+                                title = title.take(200),
+                                sessionId = o.optLong("sessionId")
+                                    .takeIf { it in sessionIds },
+                                status = o.optString("status")
+                                    .takeIf { it in DeckStatus.ALL }
+                                    ?: DeckStatus.READY,
+                                outlineJson = o.optString("outlineJson", "[]")
+                                    .takeIf {
+                                        runCatching { JSONArray(it) }.isSuccess
+                                    } ?: "[]",
+                                pagesJson = o.optString("pagesJson", "[]")
+                                    .takeIf {
+                                        runCatching { JSONArray(it) }.isSuccess
+                                    } ?: "[]",
+                                createdAt = o.optLong("createdAt"),
+                                updatedAt = o.optLong("updatedAt"),
+                                deletedAt = 0L,
+                            ),
+                        )
+                    }
+                }
                 root.optJSONObject("prefs")?.let { prefsJson ->
                     val imported = appPreferencesFromJson(prefsJson.toString())
                     // Keep existing profiles/keys; import the rest.
@@ -6121,6 +6313,7 @@ body.toRequestBody("application/json".toMediaType()),
                     runCatching { dao.deleteAllReminders() }
                     runCatching { dao.deleteAllDiagnosisRecords() }
                     runCatching { dao.deleteAllWeeklyReports() }
+                    runCatching { dao.deleteAllDecks() }
                     withContext(Dispatchers.IO) {
                         val app = getApplication<Application>()
                         StorageScanner.clearCache(app)
@@ -6290,7 +6483,8 @@ body.toRequestBody("application/json".toMediaType()),
             val removed = dao.purgeExpiredTrashSessions(Long.MAX_VALUE) +
                 dao.purgeExpiredTrashSources(Long.MAX_VALUE) +
                 dao.purgeExpiredTrashWrong(Long.MAX_VALUE) +
-                dao.purgeExpiredTrashCards(Long.MAX_VALUE)
+                dao.purgeExpiredTrashCards(Long.MAX_VALUE) +
+                dao.purgeExpiredTrashDecks(Long.MAX_VALUE)
             trashedSourceIds.forEach { sourceId ->
                 runCatching { dao.deleteEmbeddingsForSource(sourceId) }
             }
@@ -7891,6 +8085,1123 @@ body.toRequestBody("application/json".toMediaType()),
         val state = _updateState.value
         if (state is com.plenara.app.ui.UpdateUiState.Available) {
             _updateState.value = com.plenara.app.ui.UpdateUiState.Idle
+        }
+    }
+
+
+    // ---------- v0.12 integration: quiz / decks / lesson / PBL / bg ----------
+
+    /**
+     * One-shot completion on the profile configured for [slot]
+     * (大纲/内容/出题/语音； blank slot follows the active profile).
+     * Returns null on any failure or timeout so callers degrade
+     * (self-grade, local outline, keep old page) instead of crashing.
+     */
+    private suspend fun slotOneShot(
+        slot: ModelSlot,
+        prompt: String,
+        timeoutMs: Long = 90_000,
+    ): String? {
+        val currentPrefs = settingsStore.currentPrefs()
+        val config = currentPrefs.profileForSlot(slot) ?: return null
+        if (!configIsConfigured(config)) return null
+        val model = primaryModel(
+            config, currentPrefs, forcePro = false, useRoutingSignal = false,
+        )
+        if (model.isBlank()) return null
+        val key = keyChoices(config).firstOrNull() ?: return null
+        return try {
+            withTimeoutOrNull(timeoutMs) {
+                chatClient.streamCompletion(
+                    settings = ProviderSettings(
+                        baseUrl = normalizeBaseUrl(config.baseUrl),
+                        model = model,
+                        apiKey = key.plain,
+                    ),
+                    turns = listOf(ChatTurn(role = "user", content = prompt)),
+                    params = buildParams(
+                        config, currentPrefs, model, forcePro = false,
+                        toolsJson = null, thinkingOff = true,
+                        streaming = false, useRoutingSignal = false,
+                    ),
+                    options = requestOptions(config),
+                ) { }.text.trim().takeIf { it.isNotBlank() }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** AI short-answer grading (出题槽位）; null degrades to self-grade. */
+    suspend fun gradeShortAnswer(
+        quiz: QuizData,
+        answer: String,
+    ): ShortAnswerGrade? {
+        val prompt = buildString {
+            appendLine("你是简答题批改老师。只输出一个 JSON 对象，不要解释、不要代码块。")
+            appendLine(
+                "{\"score\":0.0到1.0的得分率,\"correct\":true或false," +
+                    "\"feedback\":\"评语：答对了什么、错/缺在哪\"," +
+                    "\"missingPoints\":[\"缺失要点\"]}",
+            )
+            appendLine("题目：${quiz.question}")
+            if (quiz.referenceAnswer.isNotBlank()) {
+                appendLine("参考答案：${quiz.referenceAnswer}")
+            }
+            if (quiz.rubric.isNotBlank()) {
+                appendLine("评分要点：${quiz.rubric}")
+            }
+            appendLine("学习者作答：$answer")
+            append("按评分要点给部分分；意思对但措辞不同也算对；空白或答非所问给 0。")
+        }
+        val raw = slotOneShot(ModelSlot.QUIZ, prompt, timeoutMs = 45_000)
+            ?: return null
+        return BlockParser.parseShortGrade(raw)
+    }
+
+    private val recordedQuizMessageIds = mutableSetOf<Long>()
+
+    /**
+     * Unified quiz-result recording (v0.12, all four types): attempt,
+     * XP, concept evidence with outcome = scoreRatio, wrong-book
+     * collection when not correct, and a persisted result snapshot so
+     * multiple/fill/short cards restore after process death.
+     * Single-choice keeps the legacy path (same numbers as before).
+     */
+    fun recordQuizResult(messageId: Long, result: QuizResult) {
+        synchronized(recordedQuizMessageIds) {
+            if (!recordedQuizMessageIds.add(messageId)) return
+        }
+        viewModelScope.launch {
+            if (quizAttempts.value.containsKey(messageId)) return@launch
+            val quiz = result.quiz
+            if (quiz.type == QuizType.SINGLE) {
+                val selected = result.selectedIndices.firstOrNull() ?: 0
+                applyQuizResult(messageId, selected, result.correct, quiz.concept)
+            } else {
+                val now = System.currentTimeMillis()
+                dao.upsertQuizAttempt(
+                    QuizAttemptEntity(
+                        messageId = messageId,
+                        selectedIndex = result.selectedIndices.firstOrNull() ?: -1,
+                        correct = result.correct,
+                        createdAt = now,
+                        concept = quiz.concept,
+                        source = "quiz-" + quiz.type.id,
+                    ),
+                )
+                val xp = when {
+                    result.correct -> 10
+                    result.scoreRatio > 0.0 -> 5
+                    else -> 2
+                }
+                if (result.correct) {
+                    awardXp(xp) { it.copy(totalQuizCorrect = it.totalQuizCorrect + 1) }
+                } else {
+                    awardXp(xp)
+                }
+                quiz.concept?.takeIf { it.isNotBlank() }?.let { concept ->
+                    applyEvidence(
+                        concept = concept,
+                        kind = com.plenara.app.agent.MasteryEvidenceKind.QUIZ,
+                        outcome = result.scoreRatio,
+                        evidenceText = "${quiz.type.label}得分率 " +
+                            "${(result.scoreRatio * 100).toInt()}%",
+                        weightScale = when (result.source) {
+                            com.plenara.app.agent.QuizGradeSource.AI -> 0.9
+                            com.plenara.app.agent.QuizGradeSource.SELF -> 0.5
+                            com.plenara.app.agent.QuizGradeSource.LOCAL -> 1.0
+                        },
+                    )
+                }
+                persistQuizResultSnapshot(messageId, result)
+            }
+            if (!result.correct) {
+                collectWrongAnswer(result)
+            }
+        }
+    }
+
+    private fun persistQuizResultSnapshot(messageId: Long, result: QuizResult) {
+        updatePrefs { current ->
+            val root = runCatching { JSONObject(current.quizResultsJson) }
+                .getOrDefault(JSONObject())
+            root.put(
+                messageId.toString(),
+                JSONObject().apply {
+                    put("type", result.quiz.type.id)
+                    put("correct", result.correct)
+                    put("score", result.score)
+                    put("maxScore", result.maxScore)
+                    put("selectedIndices", JSONArray(result.selectedIndices))
+                    put("textAnswer", result.textAnswer ?: JSONObject.NULL)
+                    put("feedback", result.feedback ?: JSONObject.NULL)
+                    put("missingPoints", JSONArray(result.missingPoints))
+                    put("source", result.source.id)
+                    put("at", System.currentTimeMillis())
+                },
+            )
+            // Keep the snapshot map bounded (newest 200 by time).
+            if (root.length() > 200) {
+                val entries = mutableListOf<Pair<String, Long>>()
+                val keys = root.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    entries += key to (root.optJSONObject(key)?.optLong("at") ?: 0L)
+                }
+                entries.sortedByDescending { it.second }
+                    .drop(200)
+                    .forEach { root.remove(it.first) }
+            }
+            current.copy(quizResultsJson = root.toString())
+        }
+    }
+
+    /** Restored result for a multiple/fill/short card, or null. */
+    fun restoredQuizResult(
+        messageId: Long,
+        quiz: QuizData,
+        quizResultsJson: String,
+    ): QuizResult? {
+        if (quiz.type == QuizType.SINGLE) return null
+        val entry = runCatching { JSONObject(quizResultsJson) }
+            .getOrNull()
+            ?.optJSONObject(messageId.toString())
+            ?: return null
+        if (entry.optString("type") != quiz.type.id) return null
+        val selected = entry.optJSONArray("selectedIndices")?.let { array ->
+            (0 until array.length()).map { array.optInt(it) }
+        } ?: emptyList()
+        val missing = entry.optJSONArray("missingPoints")?.let { array ->
+            (0 until array.length()).map { array.optString(it) }
+                .filter { it.isNotBlank() }
+        } ?: emptyList()
+        return QuizResult(
+            quiz = quiz,
+            correct = entry.optBoolean("correct"),
+            score = entry.optDouble("score", 0.0),
+            maxScore = entry.optDouble("maxScore", quiz.maxScore)
+                .takeIf { it > 0.0 } ?: quiz.maxScore,
+            selectedIndices = selected,
+            textAnswer = entry.optString("textAnswer")
+                .takeIf { it.isNotBlank() && it != "null" },
+            feedback = entry.optString("feedback")
+                .takeIf { it.isNotBlank() && it != "null" },
+            missingPoints = missing,
+            source = com.plenara.app.agent.QuizGradeSource.entries
+                .firstOrNull { it.id == entry.optString("source") }
+                ?: com.plenara.app.agent.QuizGradeSource.LOCAL,
+        )
+    }
+
+    private suspend fun collectWrongAnswer(result: QuizResult) {
+        val quiz = result.quiz
+        val now = System.currentTimeMillis()
+        val question = if (quiz.type == QuizType.SINGLE) {
+            quiz.question
+        } else {
+            "[${quiz.type.label}] ${quiz.question}"
+        }
+        val explanation = buildString {
+            when (quiz.type) {
+                QuizType.MULTIPLE -> {
+                    append(
+                        "正确答案：" + quiz.effectiveAnswerIndices
+                            .joinToString("") { ('A' + it).toString() } +
+                            "；你选了：" + result.selectedIndices
+                            .joinToString("") { ('A' + it).toString() }
+                            .ifBlank { "（未选）" } + "。\n",
+                    )
+                }
+                QuizType.FILL, QuizType.SHORT -> {
+                    append("你的作答：${result.textAnswer.orEmpty()}\n")
+                    append("参考答案：${quiz.canonicalAnswer}\n")
+                    result.feedback?.takeIf { it.isNotBlank() }?.let {
+                        append("批改评语：$it\n")
+                    }
+                    if (result.missingPoints.isNotEmpty()) {
+                        append(
+                            "缺失要点：" +
+                                result.missingPoints.joinToString("；") + "\n",
+                        )
+                    }
+                }
+                QuizType.SINGLE -> Unit
+            }
+            append(quiz.explanation)
+        }.trim()
+        val existing = dao.openWrongByQuestion(question)
+        if (existing != null) {
+            dao.updateWrongAnswer(
+                existing.copy(
+                    selectedIndex = result.selectedIndices.firstOrNull() ?: -1,
+                    explanation = explanation,
+                    redoCount = existing.redoCount + 1,
+                    createdAt = now,
+                ),
+            )
+        } else {
+            dao.insertWrongAnswer(
+                WrongAnswerEntity(
+                    question = question,
+                    optionsJson = JSONArray(quiz.options).toString(),
+                    selectedIndex = result.selectedIndices.firstOrNull() ?: -1,
+                    answerIndex = quiz.effectiveAnswerIndices.firstOrNull() ?: -1,
+                    explanation = explanation,
+                    concept = quiz.concept,
+                    createdAt = now,
+                ),
+            )
+        }
+        _notice.value = "已收入错题本"
+    }
+
+    // ---- Decks （讲义库） ----
+
+    fun deckDataOf(deck: DeckEntity): DeckData = DeckData(
+        title = deck.title,
+        slides = parseDeckPages(deck.pagesJson),
+    )
+
+    private fun parseDeckPages(pagesJson: String): List<SlideData> =
+        runCatching {
+            val array = JSONArray(pagesJson)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val title = obj.optString("title").trim()
+                    val body = obj.optString("body").trim()
+                    if (title.isEmpty() && body.isEmpty()) continue
+                    add(
+                        SlideData(
+                            title = title,
+                            body = body,
+                            note = obj.optString("note").trim(),
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+
+    private fun deckPagesJson(slides: List<SlideData>): String =
+        JSONArray().apply {
+            slides.forEach { slide ->
+                put(
+                    JSONObject().apply {
+                        put("title", slide.title)
+                        put("body", slide.body)
+                        put("note", slide.note)
+                    },
+                )
+            }
+        }.toString()
+
+    private fun deckOutlineJson(sections: List<LessonOutlineSection>): String =
+        JSONArray().apply {
+            sections.forEach { section ->
+                put(
+                    JSONObject().apply {
+                        put("title", section.title)
+                        put("goal", section.goal)
+                    },
+                )
+            }
+        }.toString()
+
+    private fun parseDeckOutline(outlineJson: String): List<LessonOutlineSection> =
+        runCatching {
+            val array = JSONArray(outlineJson)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val title = obj.optString("title").trim()
+                    if (title.isEmpty()) continue
+                    add(
+                        LessonOutlineSection(
+                            title = title,
+                            goal = obj.optString("goal").trim(),
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+
+    /**
+     * Persists a deck block from a reply into the deck library
+     * (deduplicated per session by title + pages, so regenerating a
+     * reply or the whole-lesson flow never duplicates the asset).
+     */
+    private suspend fun saveDeckFromReply(sessionId: Long, deck: DeckData) {
+        if (deck.slides.isEmpty()) return
+        val pagesJson = deckPagesJson(deck.slides)
+        val title = deck.title.trim().ifBlank { "未命名讲义" }
+        val existing = runCatching {
+            dao.observeDecksForSession(sessionId).first()
+        }.getOrDefault(emptyList())
+        if (existing.any { it.title == title && it.pagesJson == pagesJson }) {
+            return
+        }
+        val now = System.currentTimeMillis()
+        dao.insertDeck(
+            DeckEntity(
+                title = title,
+                sessionId = sessionId,
+                status = DeckStatus.READY,
+                outlineJson = deckOutlineJson(
+                    deck.slides.map { LessonOutlineSection(it.title, "") },
+                ),
+                pagesJson = pagesJson,
+                createdAt = now,
+                updatedAt = now,
+            ),
+        )
+    }
+
+    fun deleteDeck(deckId: Long) {
+        viewModelScope.launch {
+            dao.softDeleteDeck(deckId, System.currentTimeMillis())
+            _notice.value = "讲义已移入回收站，可恢复"
+        }
+    }
+
+    fun restoreTrashDeck(id: Long) {
+        viewModelScope.launch {
+            dao.restoreDeck(id)
+            _notice.value = "讲义已恢复"
+        }
+    }
+
+    fun purgeTrashDeck(id: Long) {
+        viewModelScope.launch {
+            dao.deleteDeck(id)
+            _notice.value = "已彻底删除"
+        }
+    }
+
+    /** Reorders pages (or the outline while pages are not generated). */
+    fun reorderDeckPages(deckId: Long, fromIndex: Int, toIndex: Int) {
+        viewModelScope.launch {
+            val deck = dao.deckById(deckId) ?: return@launch
+            val now = System.currentTimeMillis()
+            val pages = parseDeckPages(deck.pagesJson).toMutableList()
+            if (pages.isNotEmpty()) {
+                if (fromIndex !in pages.indices || toIndex !in pages.indices) {
+                    return@launch
+                }
+                pages.add(toIndex, pages.removeAt(fromIndex))
+                val outline = parseDeckOutline(deck.outlineJson).toMutableList()
+                if (outline.size == pages.size &&
+                    fromIndex in outline.indices && toIndex in outline.indices
+                ) {
+                    outline.add(toIndex, outline.removeAt(fromIndex))
+                    dao.updateDeckOutline(
+                        deckId, deckOutlineJson(outline), deck.status, now,
+                    )
+                }
+                dao.updateDeckPages(
+                    deckId, deckPagesJson(pages), deck.status, now,
+                )
+            } else {
+                val outline = parseDeckOutline(deck.outlineJson).toMutableList()
+                if (fromIndex !in outline.indices ||
+                    toIndex !in outline.indices
+                ) {
+                    return@launch
+                }
+                outline.add(toIndex, outline.removeAt(fromIndex))
+                dao.updateDeckOutline(
+                    deckId, deckOutlineJson(outline), deck.status, now,
+                )
+            }
+        }
+    }
+
+    /** Single-page regeneration on the 内容 slot, as a background task. */
+    fun regenerateDeckPage(deckId: Long, pageIndex: Int) {
+        if (_deckBusyPage.value != null) return
+        _deckBusyPage.value = deckId to pageIndex
+        val taskId = "deck-page-$deckId-$pageIndex"
+        val job = viewModelScope.launch {
+            val app = getApplication<Application>()
+            BackgroundTasks.start(app, taskId, "重生成讲义页", "第 ${pageIndex + 1} 页")
+            try {
+                val deck = dao.deckById(deckId)
+                    ?: throw IllegalStateException("讲义不存在")
+                val pages = parseDeckPages(deck.pagesJson).toMutableList()
+                val outline = parseDeckOutline(deck.outlineJson)
+                val section = outline.getOrNull(pageIndex)
+                val old = pages.getOrNull(pageIndex)
+                val prompt = buildString {
+                    appendLine("重写讲义《${deck.title}》的第 ${pageIndex + 1} 页。")
+                    appendLine(
+                        "本页标题：${section?.title ?: old?.title.orEmpty()}",
+                    )
+                    if (!section?.goal.isNullOrBlank()) {
+                        appendLine("本页目标：${section?.goal}")
+                    }
+                    if (!old?.body.isNullOrBlank()) {
+                        appendLine("旧内容（参考，可推翻）：\n${old?.body}")
+                    }
+                    appendLine(
+                        "只输出一个 JSON 对象：{\"title\":\"页标题\"," +
+                            "\"body\":\"Markdown 正文，每页一个核心要点\"," +
+                            "\"note\":\"可照着朗读的讲授词\"}",
+                    )
+                }
+                BackgroundTasks.updateProgress(app, taskId, 40, "模型生成中")
+                val raw = slotOneShot(ModelSlot.CONTENT, prompt)
+                val slide = raw?.let { parseSlideJson(it) }
+                if (slide == null) {
+                    BackgroundTasks.fail(app, taskId, "生成失败")
+                    _notice.value = "这一页重生成失败，已保留原页，请重试"
+                    return@launch
+                }
+                if (pageIndex in pages.indices) {
+                    pages[pageIndex] = slide
+                } else {
+                    while (pages.size < pageIndex) {
+                        pages += SlideData("", "", "")
+                    }
+                    pages += slide
+                }
+                dao.updateDeckPages(
+                    deckId, deckPagesJson(pages), DeckStatus.READY,
+                    System.currentTimeMillis(),
+                )
+                BackgroundTasks.complete(app, taskId, "第 ${pageIndex + 1} 页已更新")
+                _notice.value = "第 ${pageIndex + 1} 页已重生成"
+            } catch (e: CancellationException) {
+                BackgroundTasks.cancel(
+                    getApplication<Application>(), taskId,
+                )
+                throw e
+            } catch (e: Exception) {
+                BackgroundTasks.fail(
+                    getApplication<Application>(), taskId,
+                    e.message ?: "生成失败",
+                )
+                _notice.value = "这一页重生成失败，已保留原页"
+            } finally {
+                _deckBusyPage.value = null
+                backgroundJobs.remove(taskId)
+            }
+        }
+        backgroundJobs[taskId] = job
+    }
+
+    private fun parseSlideJson(raw: String): SlideData? {
+        val start = raw.indexOf('{')
+        val end = raw.lastIndexOf('}')
+        if (start < 0 || end <= start) return null
+        val obj = runCatching {
+            JSONObject(raw.substring(start, end + 1))
+        }.getOrNull() ?: return null
+        val title = obj.optString("title").trim()
+        val body = obj.optString("body").trim()
+        if (title.isEmpty() && body.isEmpty()) return null
+        return SlideData(
+            title = title,
+            body = body,
+            note = obj.optString("note").trim(),
+        )
+    }
+
+    // ---- Whole lesson: outline first ----
+
+    fun requestLessonOutline(topic: String, minutes: Int, depthLabel: String) {
+        val trimmed = topic.trim()
+        if (trimmed.isEmpty() || _lessonOutline.value?.loading == true) return
+        if (_isStreaming.value) {
+            _notice.value = "正在生成中，先等回复完成再生成整课"
+            return
+        }
+        _lessonOutline.value = LessonOutlineDraft(
+            topic = trimmed, minutes = minutes, depthLabel = depthLabel,
+            sections = emptyList(), loading = true,
+        )
+        val taskId = "lesson-outline"
+        val job = viewModelScope.launch {
+            val app = getApplication<Application>()
+            BackgroundTasks.start(app, taskId, "生成整课大纲", trimmed)
+            try {
+                val count = when (minutes) {
+                    in 0..15 -> "5-6"
+                    in 16..30 -> "7-9"
+                    in 31..45 -> "9-11"
+                    else -> "11-14"
+                }
+                val prompt = buildString {
+                    appendLine("为一节课设计大纲，只输出 JSON 数组，不要解释。")
+                    appendLine("主题：$trimmed；时长约 $minutes 分钟；深度：$depthLabel。")
+                    appendLine("共 $count 节，每节一个核心要点，顺序符合认知梯度。")
+                    append(
+                        "格式：[{\"title\":\"节标题\",\"goal\":\"这一节要让学习者会什么\"}]",
+                    )
+                }
+                val raw = slotOneShot(ModelSlot.OUTLINE, prompt, 60_000)
+                val sections = raw?.let { parseOutlineSections(it) }
+                    .orEmpty()
+                if (sections.isEmpty()) {
+                    BackgroundTasks.fail(app, taskId, "大纲生成失败")
+                    _lessonOutline.value = LessonOutlineDraft(
+                        topic = trimmed, minutes = minutes,
+                        depthLabel = depthLabel,
+                        sections = fallbackOutlineSections(trimmed),
+                        loading = false,
+                        error = "模型大纲生成失败，已给出可编辑的默认大纲，" +
+                            "改好后点「按大纲生成」。",
+                    )
+                } else {
+                    BackgroundTasks.complete(app, taskId, "大纲已生成")
+                    _lessonOutline.value = LessonOutlineDraft(
+                        topic = trimmed, minutes = minutes,
+                        depthLabel = depthLabel,
+                        sections = sections, loading = false,
+                    )
+                }
+            } catch (e: CancellationException) {
+                BackgroundTasks.cancel(app, taskId)
+                _lessonOutline.value = null
+                throw e
+            } finally {
+                backgroundJobs.remove(taskId)
+            }
+        }
+        backgroundJobs[taskId] = job
+    }
+
+    private fun parseOutlineSections(raw: String): List<LessonOutlineSection> {
+        val start = raw.indexOf('[')
+        val end = raw.lastIndexOf(']')
+        if (start < 0 || end <= start) return emptyList()
+        return runCatching {
+            val array = JSONArray(raw.substring(start, end + 1))
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i)
+                    val title = obj?.optString("title")?.trim()
+                        ?: array.optString(i).trim()
+                    if (title.isEmpty()) continue
+                    add(
+                        LessonOutlineSection(
+                            title = title.take(80),
+                            goal = obj?.optString("goal")?.trim()
+                                .orEmpty().take(200),
+                        ),
+                    )
+                }
+            }.take(16)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun fallbackOutlineSections(
+        topic: String,
+    ): List<LessonOutlineSection> = listOf(
+        LessonOutlineSection("为什么学$topic", "说清它解决什么问题"),
+        LessonOutlineSection("核心概念", "建立准确定义与直觉"),
+        LessonOutlineSection("关键原理", "讲清机制与推导"),
+        LessonOutlineSection("典型例子", "用例子验证理解"),
+        LessonOutlineSection("常见误解与边界", "指出易错点与适用范围"),
+        LessonOutlineSection("小结与练习", "收束要点并自测"),
+    )
+
+    fun updateLessonOutline(sections: List<LessonOutlineSection>) {
+        val draft = _lessonOutline.value ?: return
+        _lessonOutline.value = draft.copy(sections = sections)
+    }
+
+    fun dismissLessonOutline() {
+        backgroundJobs["lesson-outline"]?.cancel()
+        _lessonOutline.value = null
+    }
+
+    /**
+     * Confirmed outline -> generate section by section into a deck
+     * asset (pages land incrementally, so interruption keeps what is
+     * done), then quiz/cards/audio, then one assistant message with
+     * the full lesson. Runs as a background task with progress.
+     */
+    fun confirmLessonOutline() {
+        val draft = _lessonOutline.value ?: return
+        val sections = draft.sections
+            .map { it.copy(title = it.title.trim(), goal = it.goal.trim()) }
+            .filter { it.title.isNotEmpty() }
+        if (sections.isEmpty() || draft.loading) return
+        if (_isStreaming.value) {
+            _notice.value = "正在生成中，先等回复完成"
+            return
+        }
+        _lessonOutline.value = null
+        val taskId = "lesson-generate"
+        val job = viewModelScope.launch {
+            val app = getApplication<Application>()
+            val currentPrefs = settingsStore.currentPrefs()
+            var deckId = 0L
+            _isStreaming.value = true
+            _streamingSpeakerName.value = "整课生成"
+            streamBatcher.setText("正在按大纲逐节生成「${draft.topic}」…")
+            BackgroundTasks.start(
+                app, taskId, "生成整课", draft.topic,
+                checkpoint = deckOutlineJson(sections),
+            )
+            try {
+                val now = System.currentTimeMillis()
+                val sessionId = _currentSessionId.value ?: dao.insertSession(
+                    SessionEntity(
+                        title = draft.topic.take(24),
+                        createdAt = now,
+                        updatedAt = now,
+                        mode = _selectedMode.value,
+                        depth = _selectedDepth.value,
+                        roundtable = false,
+                        sourceIdsJson = JSONArray(
+                            _selectedSourceIds.value.sorted(),
+                        ).toString(),
+                        webSearch = _webSearchOn.value,
+                        configId = _selectedConfigId.value,
+                        autoDeleteDays = currentPrefs.autoDeleteDefaultDays,
+                    ),
+                ).also { _currentSessionId.value = it }
+                dao.insertMessage(
+                    MessageEntity(
+                        sessionId = sessionId,
+                        role = "user",
+                        content = "生成整课：${draft.topic}" +
+                            "（约 ${draft.minutes} 分钟，${draft.depthLabel}，" +
+                            "大纲已确认，共 ${sections.size} 节）",
+                        createdAt = now,
+                    ),
+                )
+                deckId = dao.insertDeck(
+                    DeckEntity(
+                        title = draft.topic,
+                        sessionId = sessionId,
+                        status = DeckStatus.OUTLINE,
+                        outlineJson = deckOutlineJson(sections),
+                        pagesJson = "[]",
+                        createdAt = now,
+                        updatedAt = now,
+                    ),
+                )
+                val slides = mutableListOf<SlideData>()
+                for ((index, section) in sections.withIndex()) {
+                    val percent = index * 70 / sections.size
+                    BackgroundTasks.updateProgress(
+                        app, taskId, percent,
+                        "第 ${index + 1}/${sections.size} 节：${section.title}",
+                    )
+                    streamBatcher.setText(
+                        "正在生成第 ${index + 1}/${sections.size} 节：" +
+                            section.title + "…",
+                    )
+                    val prompt = buildString {
+                        appendLine(
+                            "为整课《${draft.topic}》写第 ${index + 1}/" +
+                                "${sections.size} 节讲义页。",
+                        )
+                        appendLine("本节标题：${section.title}")
+                        if (section.goal.isNotBlank()) {
+                            appendLine("本节目标：${section.goal}")
+                        }
+                        appendLine(
+                            "全课大纲：" + sections.joinToString("、") { it.title },
+                        )
+                        appendLine("深度：${draft.depthLabel}。只讲本节，不要重复其他节。")
+                        append(
+                            "只输出一个 JSON 对象：{\"title\":\"页标题\"," +
+                                "\"body\":\"Markdown 正文，适合对比用表格，" +
+                                "公式用 LaTeX\",\"note\":\"可照着朗读的讲授词\"}",
+                        )
+                    }
+                    val raw = slotOneShot(ModelSlot.CONTENT, prompt, 120_000)
+                    val slide = raw?.let { parseSlideJson(it) }
+                        ?: SlideData(
+                            title = section.title,
+                            body = section.goal.ifBlank {
+                                "（这一节生成失败，可在讲义库单页重生成。）"
+                            },
+                            note = "",
+                        )
+                    slides += slide
+                    dao.updateDeckPages(
+                        deckId, deckPagesJson(slides),
+                        DeckStatus.GENERATING, System.currentTimeMillis(),
+                    )
+                    BackgroundTasks.saveCheckpoint(
+                        app, taskId, deckPagesJson(slides),
+                        "已完成 ${slides.size}/${sections.size} 节",
+                    )
+                }
+                dao.updateDeckPages(
+                    deckId, deckPagesJson(slides), DeckStatus.READY,
+                    System.currentTimeMillis(),
+                )
+                // Quiz （出题槽位） + cards/audio （内容槽位）; failures
+                // degrade to a deck-only lesson, never lose the deck.
+                BackgroundTasks.updateProgress(app, taskId, 78, "生成测验")
+                streamBatcher.setText("讲义已完成，正在生成测验…")
+                val quizCount = when (draft.minutes) {
+                    in 0..15 -> 3
+                    in 16..30 -> 4
+                    in 31..45 -> 5
+                    else -> 6
+                }
+                val quizRaw = slotOneShot(
+                    ModelSlot.QUIZ,
+                    "为整课《${draft.topic}》出 $quizCount 道题，只考下面大纲" +
+                        "讲过的内容，题型混合 single/multiple/fill/short，" +
+                        "每题一个 plenara-quiz 代码块（type、question、" +
+                        "options/answerIndex 或 answerIndices 或 answer/" +
+                        "acceptedAnswers 或 referenceAnswer/rubric、" +
+                        "explanation、concept）。大纲：" +
+                        sections.joinToString("、") { it.title },
+                    120_000,
+                )
+                val quizBlocks = quizRaw
+                    ?.let { extractBlocks(it, "plenara-quiz") }
+                    .orEmpty()
+                    .filter { BlockParser.parseQuiz(it) != null }
+                BackgroundTasks.updateProgress(app, taskId, 90, "生成闪卡与音频讲解")
+                val extraRaw = slotOneShot(
+                    ModelSlot.CONTENT,
+                    "为整课《${draft.topic}》生成：1) 一个 plenara-cards " +
+                        "代码块，8 张闪卡（front/back/concept）；" +
+                        "2) 一个 plenara-audio 代码块（title/lines，" +
+                        "speaker/text），按大纲顺序口语化串讲，结尾提醒" +
+                        "先做测验再用闪卡复习。大纲：" +
+                        sections.joinToString("、") { it.title },
+                    120_000,
+                )
+                val cardsBlock = extraRaw
+                    ?.let { extractBlocks(it, "plenara-cards").firstOrNull() }
+                    ?.takeIf { BlockParser.parseCards(it).isNotEmpty() }
+                val audioBlock = extraRaw
+                    ?.let { extractBlocks(it, "plenara-audio").firstOrNull() }
+                    ?.takeIf { BlockParser.parseAudio(it) != null }
+                val deckJson = JSONObject().apply {
+                    put("title", draft.topic)
+                    put(
+                        "slides",
+                        JSONArray().apply {
+                            slides.forEach { slide ->
+                                put(
+                                    JSONObject().apply {
+                                        put("title", slide.title)
+                                        put("body", slide.body)
+                                        put("note", slide.note)
+                                    },
+                                )
+                            }
+                        },
+                    )
+                }
+                val lessonText = buildString {
+                    appendLine(
+                        "「${draft.topic}」整课已按确认的大纲生成，" +
+                            "讲义已存入讲义库，可逐页重生成/重排。",
+                    )
+                    appendLine()
+                    appendLine("```plenara-deck")
+                    appendLine(deckJson.toString())
+                    appendLine("```")
+                    quizBlocks.forEach { block ->
+                        appendLine()
+                        appendLine("```plenara-quiz")
+                        appendLine(block)
+                        appendLine("```")
+                    }
+                    cardsBlock?.let {
+                        appendLine()
+                        appendLine("```plenara-cards")
+                        appendLine(it)
+                        appendLine("```")
+                    }
+                    audioBlock?.let {
+                        appendLine()
+                        appendLine("```plenara-audio")
+                        appendLine(it)
+                        appendLine("```")
+                    }
+                    appendLine()
+                    append("先看讲义，再做测验，最后用闪卡复习。")
+                }
+                persistAssistantReply(
+                    sessionId,
+                    CompletionResult(text = lessonText, model = "整课生成"),
+                    currentPrefs,
+                    null,
+                )
+                awardXp(5)
+                BackgroundTasks.complete(app, taskId, "整课已生成")
+                _notice.value = "整课已生成，讲义已存入讲义库"
+            } catch (e: CancellationException) {
+                if (deckId != 0L) {
+                    runCatching {
+                        dao.setDeckStatus(
+                            deckId, DeckStatus.FAILED,
+                            System.currentTimeMillis(),
+                        )
+                    }
+                }
+                BackgroundTasks.cancel(app, taskId)
+                _notice.value = "整课生成已停止，已生成的页保留在讲义库"
+                throw e
+            } catch (e: Exception) {
+                if (deckId != 0L) {
+                    runCatching {
+                        dao.setDeckStatus(
+                            deckId, DeckStatus.FAILED,
+                            System.currentTimeMillis(),
+                        )
+                    }
+                }
+                BackgroundTasks.fail(app, taskId, e.message ?: "生成失败")
+                _error.value = "整课生成失败：${e.message ?: "请检查模型配置"}"
+            } finally {
+                _isStreaming.value = false
+                _streamingSpeakerName.value = null
+                streamBatcher.reset()
+                backgroundJobs.remove(taskId)
+            }
+        }
+        backgroundJobs[taskId] = job
+        generationJob = job
+    }
+
+    // ---- @资料 / @文件夹 ----
+
+    /**
+     * Resolves @mentions in [userText] to source ids: exact
+     * @资料标题， @文件夹名 (whole folder), or a >=2-char token that
+     * matches a title substring. Unknown mentions are ignored.
+     */
+    private fun mentionedSourceIds(
+        userText: String,
+        currentPrefs: AppPreferences,
+    ): Set<Long> {
+        if (!userText.contains('@')) return emptySet()
+        val allSources = sources.value
+        val ids = mutableSetOf<Long>()
+        for (folder in currentPrefs.sourceFolders) {
+            if (folder.name.isNotBlank() &&
+                userText.contains("@" + folder.name)
+            ) {
+                allSources.forEach { source ->
+                    if (currentPrefs.sourceFolderBySourceId[source.id] ==
+                        folder.id
+                    ) {
+                        ids += source.id
+                    }
+                }
+            }
+        }
+        for (source in allSources) {
+            if (source.title.isNotBlank() &&
+                userText.contains("@" + source.title)
+            ) {
+                ids += source.id
+            }
+        }
+        if (ids.isEmpty()) {
+            val tokens = Regex("@([^\\s@，。；;、]+)")
+                .findAll(userText)
+                .map { it.groupValues[1] }
+                .filter { it.length >= 2 }
+                .toList()
+            for (token in tokens) {
+                allSources.firstOrNull {
+                    it.title.contains(token, ignoreCase = true)
+                }?.let { ids += it.id }
+            }
+        }
+        return ids
+    }
+
+    // ---- PBL ----
+
+    private fun savePblProjects(projects: List<PblProject>) {
+        updatePrefs {
+            it.copy(pblProjectsJson = PblProjects.listToJson(projects))
+        }
+    }
+
+    /** Creates a project and returns its id (for immediate opening). */
+    fun createPblProject(): String {
+        val project = PblProjects.create(title = "新项目", goal = "")
+        savePblProjects(listOf(project) + pblProjects.value)
+        return project.id
+    }
+
+    fun deletePblProject(projectId: String) {
+        savePblProjects(pblProjects.value.filterNot { it.id == projectId })
+        _notice.value = "项目已删除"
+    }
+
+    private fun applyPbl(
+        projectId: String,
+        transition: (PblProject) -> PblTransition,
+    ) {
+        val project = pblProjects.value.firstOrNull { it.id == projectId }
+            ?: return
+        val result = transition(project)
+        if (result.ok) {
+            savePblProjects(
+                pblProjects.value.map {
+                    if (it.id == projectId) result.project else it
+                },
+            )
+        } else if (result.reason.isNotBlank()) {
+            _notice.value = result.reason
+        }
+    }
+
+    fun pblAdvance(projectId: String) =
+        applyPbl(projectId) { PblProjects.advance(it) }
+
+    fun pblRetreat(projectId: String) =
+        applyPbl(projectId) { PblProjects.retreat(it) }
+
+    fun pblAddMilestone(projectId: String, title: String, detail: String) =
+        applyPbl(projectId) { PblProjects.addMilestone(it, title, detail) }
+
+    fun pblRemoveMilestone(projectId: String, milestoneId: String) =
+        applyPbl(projectId) { PblProjects.removeMilestone(it, milestoneId) }
+
+    fun pblMilestoneStatus(
+        projectId: String,
+        milestoneId: String,
+        status: PblMilestoneStatus,
+    ) = applyPbl(projectId) {
+        PblProjects.setMilestoneStatus(it, milestoneId, status)
+    }
+
+    fun pblSaveArtifact(projectId: String, milestoneId: String, text: String) =
+        applyPbl(projectId) { PblProjects.setArtifact(it, milestoneId, text) }
+
+    fun pblSaveCode(projectId: String, milestoneId: String, code: String) =
+        applyPbl(projectId) { PblProjects.setCode(it, milestoneId, code) }
+
+    fun pblSaveReflection(projectId: String, reflection: String) =
+        applyPbl(projectId) { PblProjects.setReflection(it, reflection) }
+
+    fun pblSaveTitleGoal(projectId: String, title: String, goal: String) =
+        applyPbl(projectId) { PblProjects.updateTitleGoal(it, title, goal) }
+
+    /** Runs milestone code in the JS sandbox and writes output back. */
+    fun pblRunCode(projectId: String, milestoneId: String, code: String) {
+        if (_pblRunningMilestoneId.value != null) return
+        val project = pblProjects.value.firstOrNull { it.id == projectId }
+            ?: return
+        val saved = PblProjects.setCode(project, milestoneId, code)
+        if (!saved.ok) {
+            _notice.value = saved.reason
+            return
+        }
+        savePblProjects(
+            pblProjects.value.map {
+                if (it.id == projectId) saved.project else it
+            },
+        )
+        _pblRunningMilestoneId.value = milestoneId
+        viewModelScope.launch {
+            try {
+                val result = JsSandbox.run(getApplication<Application>(), code)
+                val output = if (result.ok) {
+                    result.output.ifBlank { "（无输出）" } +
+                        "\n（${result.durationMs}ms）"
+                } else {
+                    "运行失败：${result.error}" +
+                        if (result.output.isNotBlank()) {
+                            "\n已产生的输出：\n${result.output}"
+                        } else {
+                            ""
+                        }
+                }
+                applyPbl(projectId) {
+                    PblProjects.setOutput(it, milestoneId, output)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _notice.value = "代码运行失败：${e.message ?: "沙箱不可用"}"
+            } finally {
+                _pblRunningMilestoneId.value = null
+            }
+        }
+    }
+
+    /** Opens a fresh session to discuss the project with the tutor. */
+    fun discussPblProject(project: PblProject) {
+        if (_isStreaming.value) {
+            _notice.value = "正在生成中，先等回复完成"
+            return
+        }
+        newSession()
+        val milestones = if (project.milestones.isEmpty()) {
+            "（尚未拆里程碑）"
+        } else {
+            project.milestones.joinToString("\n") {
+                "- [${it.status.label}] ${it.title}" +
+                    if (it.detail.isNotBlank()) "：${it.detail}" else ""
+            }
+        }
+        send(
+            buildString {
+                appendLine("我想推进一个项目式学习（PBL）项目，请陪我讨论。")
+                appendLine("项目：${project.title}")
+                appendLine("目标：${project.goal.ifBlank { "（还没定，请帮我一起定）" }}")
+                appendLine("当前阶段：${project.stage.label}")
+                appendLine("里程碑：\n$milestones")
+                append(
+                    "请先问我一两个关键问题确认方向，再给出下一步建议；" +
+                        "如果目标或里程碑还不清晰，帮我拆解成可执行的里程碑，" +
+                        "我会填回项目页。",
+                )
+            },
+        )
+    }
+
+    // ---- Background tasks ----
+
+    fun cancelBackgroundTask(taskId: String) {
+        BackgroundTasks.cancel(getApplication<Application>(), taskId)
+        backgroundJobs[taskId]?.cancel()
+        if (taskId == "lesson-generate" || taskId == "lesson-outline") {
+            _lessonOutline.value = null
+        }
+    }
+
+
+    init {
+        // v0.12 background tasks: cold-start reconcile (interrupted
+        // tasks from a killed process) + observe cancellations coming
+        // from the notification / other UI and cancel the real jobs.
+        viewModelScope.launch {
+            val interrupted = runCatching {
+                BackgroundTasks.reconcileOnLaunch(getApplication<Application>())
+            }.getOrDefault(emptyList())
+            if (interrupted.isNotEmpty()) {
+                val titles = interrupted.joinToString("、") { it.title }
+                val message = "上次有 ${interrupted.size} 个后台任务被中断" +
+                    "（$titles），已生成的讲义页保留在讲义库，可继续或重试"
+                _notice.value = listOf(_notice.value.orEmpty(), message)
+                    .filter { it.isNotBlank() }
+                    .joinToString("；")
+                runCatching {
+                    BackgroundTasks.clearFinished(getApplication<Application>())
+                }
+            }
+        }
+        viewModelScope.launch {
+            BackgroundTasks.states.collect { states ->
+                states.filter {
+                    it.status == BackgroundTaskStatus.CANCELLED
+                }.forEach { state ->
+                    backgroundJobs[state.taskId]?.cancel()
+                }
+            }
         }
     }
 
