@@ -121,6 +121,8 @@ object DeepSeek {
     fun cacheHitRate(hit: Int, miss: Int): String? {
         val total = hit + miss
         if (total <= 0) return null
-        return "${(hit * 100.0 / total).toInt()}%"
+        val pct = hit * 100.0 / total
+        return if (pct < 10.0) String.format("%.1f%%", pct)
+        else "${pct.toInt()}%"
     }
 }
