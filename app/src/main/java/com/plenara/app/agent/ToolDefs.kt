@@ -83,17 +83,36 @@ object LearningTools {
         put(
             tool(
                 name = "create_quiz",
-                description = "出一道选择题检查学习者理解。一块一题；讲解中需要" +
-                    "验证掌握程度时调用，答错后换变式再考。",
+                description = "出一道题检查学习者理解，支持四种题型：single 单选、" +
+                    "multiple 多选、fill 填空、short 简答（AI 按 rubric 批改）。" +
+                    "一块一题；按考查目的选题型，不要全是单选；答错后换变式再考。",
                 properties = JSONObject().apply {
-                    put("question", stringProp("题干"))
+                    put(
+                        "type",
+                        JSONObject().apply {
+                            put("type", "string")
+                            put(
+                                "enum",
+                                JSONArray(
+                                    listOf(
+                                        "single", "multiple", "fill", "short",
+                                    ),
+                                ),
+                            )
+                            put(
+                                "description",
+                                "题型：single/multiple/fill/short，缺省 single",
+                            )
+                        },
+                    )
+                    put("question", stringProp("题干（填空用 ____ 标空位）"))
                     put(
                         "options",
                         JSONObject().apply {
                             put("type", "array")
                             put("items", JSONObject().apply { put("type", "string") })
                             put("minItems", 2)
-                            put("description", "选项列表，至少两个")
+                            put("description", "单选/多选的选项列表，至少两个")
                         },
                     )
                     put(
@@ -101,13 +120,35 @@ object LearningTools {
                         JSONObject().apply {
                             put("type", "integer")
                             put("minimum", 0)
-                            put("description", "正确选项在 options 中的下标，从 0 开始")
+                            put("description", "单选正确选项下标，从 0 开始")
                         },
                     )
-                    put("explanation", stringProp("为什么选这个、其他选项错在哪"))
+                    put(
+                        "answerIndices",
+                        JSONObject().apply {
+                            put("type", "array")
+                            put(
+                                "items",
+                                JSONObject().apply { put("type", "integer") },
+                            )
+                            put("description", "多选全部正确选项下标")
+                        },
+                    )
+                    put("answer", stringProp("填空的标准答案"))
+                    put(
+                        "acceptedAnswers",
+                        JSONObject().apply {
+                            put("type", "array")
+                            put("items", JSONObject().apply { put("type", "string") })
+                            put("description", "填空的同义答案列表")
+                        },
+                    )
+                    put("referenceAnswer", stringProp("简答的参考答案"))
+                    put("rubric", stringProp("简答评分要点（AI 批改依据）"))
+                    put("explanation", stringProp("为什么这样答、干扰项错在哪"))
                     put("concept", stringProp("这道题考查的概念名"))
                 },
-                required = listOf("question", "options", "answerIndex"),
+                required = listOf("question"),
             ),
         )
         put(
@@ -526,29 +567,52 @@ object LearningTools {
     private fun parseArgs(argumentsJson: String): JSONObject? =
         runCatching { JSONObject(argumentsJson.trim()) }.getOrNull()
 
-    /** {"question","options":[...],"answerIndex","explanation","concept"} */
+    /**
+     * Quiz block for all four types (v0.12). Fields pass through to the
+     * plenara-quiz JSON and the result is validated with the same
+     * parser the renderer uses, so a malformed tool call fails here
+     * (model retries) instead of rendering as raw JSON.
+     */
     private fun quizBlock(argumentsJson: String): String? {
         val root = parseArgs(argumentsJson) ?: return null
         val question = root.optString("question").trim()
         if (question.isEmpty()) return null
-        val optionsArray = root.optJSONArray("options") ?: return null
-        val options = buildList {
-            for (i in 0 until optionsArray.length()) {
-                val option = optionsArray.optString(i).trim()
-                if (option.isNotEmpty()) add(option)
-            }
-        }
-        if (options.size < 2) return null
-        if (!root.has("answerIndex") || root.isNull("answerIndex")) return null
-        val answerIndex = root.optInt("answerIndex", -1)
-        if (answerIndex !in options.indices) return null
         val json = JSONObject().apply {
             put("question", question)
-            put("options", JSONArray().apply { options.forEach { put(it) } })
-            put("answerIndex", answerIndex)
+            root.optString("type").trim().takeIf { it.isNotEmpty() }
+                ?.let { put("type", it) }
+            root.optJSONArray("options")?.let { array ->
+                val options = buildList {
+                    for (i in 0 until array.length()) {
+                        val option = array.optString(i).trim()
+                        if (option.isNotEmpty()) add(option)
+                    }
+                }
+                if (options.isNotEmpty()) {
+                    put("options", JSONArray(options))
+                }
+            }
+            if (root.has("answerIndex") && !root.isNull("answerIndex")) {
+                put("answerIndex", root.optInt("answerIndex", -1))
+            }
+            root.optJSONArray("answerIndices")?.let { put("answerIndices", it) }
+            root.optString("answer").trim().takeIf { it.isNotEmpty() }
+                ?.let { put("answer", it) }
+            root.optJSONArray("acceptedAnswers")?.let {
+                put("acceptedAnswers", it)
+            }
+            root.optString("referenceAnswer").trim()
+                .takeIf { it.isNotEmpty() }
+                ?.let { put("referenceAnswer", it) }
+            root.optString("rubric").trim().takeIf { it.isNotEmpty() }
+                ?.let { put("rubric", it) }
+            if (root.has("maxScore") && !root.isNull("maxScore")) {
+                put("maxScore", root.optDouble("maxScore", 1.0))
+            }
             put("explanation", root.optString("explanation").trim())
             root.optNullableString("concept")?.let { put("concept", it) }
         }
+        if (BlockParser.parseQuiz(json.toString()) == null) return null
         return fence("quiz", json.toString())
     }
 

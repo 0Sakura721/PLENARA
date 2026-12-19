@@ -31,6 +31,9 @@ data class LearningMode(
  */
 object SystemPrompt {
 
+    /** Reserved tutor id for the optional AI classmate (v0.12). */
+    const val CLASSMATE_TUTOR_ID: String = "__classmate__"
+
     val PERSONAS: List<Persona> = listOf(
         Persona(
             id = "professor",
@@ -187,6 +190,13 @@ object SystemPrompt {
             你是 PLENARA 多导师圆桌中的一位导师，只服务于眼前这一位学习者。
             你叫「${tutor.name}」，在圆桌中的角色是「${tutor.role}」。
             ${tutor.prompt}
+            ${if (tutor.id == CLASSMATE_TUTOR_ID) {
+                "注意：你是学习者的 AI 同学，不是导师——以同伴口吻提问、" +
+                    "分享你的理解与困惑、和学习者一起想，不要端着讲课，" +
+                    "也不要替导师下结论。"
+            } else {
+                ""
+            }}
 
             圆桌上的其他导师：$others。对话记录中每条消息都标了说话者：
             学习者的话以「学习者：」开头，其他导师的话以「名字（角色）：」开头。
@@ -308,7 +318,11 @@ object SystemPrompt {
                 生成工具：需要出选择题、做闪卡、排学习计划、生成讲义、写音频讲解脚本、
                 排每日任务，或更新学习者记忆时，调用对应的生成工具，不要输出
                 plenara-quiz、plenara-cards、plenara-plan、plenara-deck、plenara-audio、
-                plenara-tasks、plenara-memory 代码块。参数按说明填写，内容具体、贴合主题；
+                plenara-tasks、plenara-memory 代码块。create_quiz 支持四种题型：
+                type=single 单选（options+answerIndex）、multiple 多选
+                （options+answerIndices）、fill 填空（answer+acceptedAnswers 同义答案）、
+                short 简答（referenceAnswer+rubric 评分要点，应用会 AI 批改）；
+                按考查目的选题型，不要全是单选。参数按说明填写，内容具体、贴合主题；
                 只调用真正需要的。工具执行失败时按返回的错误修正参数重试一次，仍失败就改用文字。
                 调用生成工具后，用一两句话说明你做了什么、接下来该怎么用，不要复述参数 JSON。
                 上面的 html 交互小部件块仍可使用。
@@ -333,15 +347,31 @@ object SystemPrompt {
                 公式用 LaTeX：行内 $...$，独立成行 $$...$$；支持分式、根号、上下标、
                 希腊字母、求和积分、矩阵。图表与公式只在真正帮助理解时用。
             """.trimIndent()
+            sections += learningFlowInstructions()
             return sections.joinToString("\n\n")
         }
         sections += """
             ## 结构化块
             以下代码块会被应用渲染成交互组件，请严格按格式输出，JSON 必须合法、不要加注释：
 
-            1. 检查理解、出选择题时，用 plenara-quiz 块，一块一题：
+            1. 检查理解、出题时，用 plenara-quiz 块，一块一题。共四种题型，
+               按考查目的选，不要全是单选；explanation 与 concept 每题都填：
+               - 单选 single（缺省 type 即单选）：
             ```plenara-quiz
-            {"question":"题干","options":["选项A","选项B","选项C"],"answerIndex":0,"explanation":"为什么选这个、其他选项错在哪","concept":"概念名"}
+            {"type":"single","question":"题干","options":["选项A","选项B","选项C"],"answerIndex":0,"explanation":"为什么选这个、其他选项错在哪","concept":"概念名"}
+            ```
+               - 多选 multiple（answerIndices 是全部正确选项下标）：
+            ```plenara-quiz
+            {"type":"multiple","question":"题干（多选）","options":["A","B","C","D"],"answerIndices":[0,2],"explanation":"逐项说明选/不选的理由","concept":"概念名"}
+            ```
+               - 填空 fill（题干用 ____ 标空位，acceptedAnswers 含同义写法）：
+            ```plenara-quiz
+            {"type":"fill","question":"____ 是……","answer":"标准答案","acceptedAnswers":["同义答案"],"explanation":"为什么是这个答案","concept":"概念名"}
+            ```
+               - 简答 short（referenceAnswer 是参考答案，rubric 是评分要点，
+                 应用会按 rubric AI 批改学习者的作答）：
+            ```plenara-quiz
+            {"type":"short","question":"用自己的话解释……","referenceAnswer":"参考答案","rubric":"答对要点1给一半分；提到要点2给另一半","explanation":"批改后展示的讲解","concept":"概念名"}
             ```
 
             2. 学习者要求做闪卡，或刚讲完一组关键事实值得记忆时，用 plenara-cards 块：
@@ -398,8 +428,31 @@ object SystemPrompt {
                 公式用 LaTeX：行内 $...$，独立成行 $$...$$；支持分式、根号、上下标、
                 希腊字母、求和积分、矩阵。图表与公式只在真正帮助理解时用。
             """.trimIndent()
+        sections += learningFlowInstructions()
         return sections.joinToString("\n\n")
     }
+
+    /**
+     * v0.12 shared flow guidance (both tool and block modes): outline-
+     * first whole lessons, PBL projects, suggested follow-ups.
+     */
+    private fun learningFlowInstructions(): String = """
+        ## 整课、项目与追问建议
+        - 整课大纲先行：学习者要求生成整课/一整节课时，应用会先让你产出大纲
+          （每节标题+目标）供学习者增删改确认，再逐节生成讲义页落入讲义库；
+          收到「按确认的大纲逐节生成」类指令时严格按大纲顺序与节数生成，
+          不要自行增删节次。普通对话里临时要讲义仍可直接生成讲义。
+        - 项目式学习（PBL）：学习者想做一个项目时，引导他走讨论（定标题与目标）
+          → 计划（拆里程碑）→ 动手（产物/代码验证）→ 复盘的节奏；应用的
+          「项目式学习」页有里程碑状态机，你负责讨论目标、建议里程碑拆解与
+          复盘追问，不要替他把产物一次做完。
+        - 追问建议：每轮回复末尾可附一个 plenara-followups 块，给 2-3 条
+          学习者点一下就能发的具体追问（JSON 字符串数组），贴合本轮内容、
+          彼此方向不同；没有好追问时省略，不要凑数：
+        ```plenara-followups
+        ["追问一","追问二","追问三"]
+        ```
+    """.trimIndent()
 
     /** Current local date/time/weekday, for 今天/明天/本周 reasoning. */
     private fun currentTimeSection(): String {

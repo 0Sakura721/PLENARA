@@ -37,7 +37,8 @@ object DataPolicy {
                 val purged = dao.purgeExpiredTrashSessions(cutoff) +
                     dao.purgeExpiredTrashSources(cutoff) +
                     dao.purgeExpiredTrashWrong(cutoff) +
-                    dao.purgeExpiredTrashCards(cutoff)
+                    dao.purgeExpiredTrashCards(cutoff) +
+                    dao.purgeExpiredTrashDecks(cutoff)
                 if (purged > 0) {
                     parts.add("已彻底删除回收站中 $purged 项过期内容")
                 }

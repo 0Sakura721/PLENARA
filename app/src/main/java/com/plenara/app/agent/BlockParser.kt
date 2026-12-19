@@ -3,13 +3,130 @@ package com.plenara.app.agent
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** A parsed plenara-quiz block. */
+/** 题型。id 是 plenara-quiz 块里 `type` 字段的取值。 */
+enum class QuizType(val id: String, val label: String) {
+    SINGLE("single", "单选"),
+    MULTIPLE("multiple", "多选"),
+    FILL("fill", "填空"),
+    SHORT("short", "简答"),
+    ;
+
+    companion object {
+        /** 容错解析：大小写/别名不敏感，未知取值返回 null（由字段推断）。 */
+        fun fromId(raw: String?): QuizType? = when (raw?.trim()?.lowercase()) {
+            "single", "choice", "single-choice", "radio" -> SINGLE
+            "multiple", "multi", "multiple-choice", "checkbox" -> MULTIPLE
+            "fill", "blank", "fill-in", "fill-blank" -> FILL
+            "short", "short-answer", "essay", "open" -> SHORT
+            else -> null
+        }
+    }
+}
+
+/**
+ * A parsed plenara-quiz block.
+ *
+ * 旧单选协议（无 `type`）完全兼容：[options] + [answerIndex]。
+ * 新题型字段全部带默认值，旧构造点（诊断/错题变式/测试）无需改动：
+ * - 多选：[type]=MULTIPLE，正确答案集合在 [answerIndices]（升序），
+ *   [answerIndex] 保留为第一个正确答案，仅供旧代码兜底展示，
+ *   判定必须用 [effectiveAnswerIndices] / [QuizGrader]。
+ * - 填空：[options] 为空、[answerIndex]=-1，[acceptedAnswers] 是
+ *   标准答案 + 同义答案列表（第一个为标准答案）。
+ * - 简答：[options] 为空、[answerIndex]=-1，[referenceAnswer] 是
+ *   参考答案，[rubric] 是可选评分要点（给 AI 批改用）。
+ */
 data class QuizData(
     val question: String,
     val options: List<String>,
     val answerIndex: Int,
     val explanation: String,
     val concept: String?,
+    val type: QuizType = QuizType.SINGLE,
+    val answerIndices: List<Int> = emptyList(),
+    val acceptedAnswers: List<String> = emptyList(),
+    val referenceAnswer: String = "",
+    val rubric: String = "",
+    /** 本题满分，默认 1；结果得分按此缩放，证据校准用得分率。 */
+    val maxScore: Double = 1.0,
+) {
+    /** 选择题的正确答案集合；旧单选构造（未填 answerIndices）自动回退。 */
+    val effectiveAnswerIndices: List<Int>
+        get() = when {
+            answerIndices.isNotEmpty() -> answerIndices
+            answerIndex >= 0 -> listOf(answerIndex)
+            else -> emptyList()
+        }
+
+    /** 填空标准答案 / 简答参考答案（展示用），无则空串。 */
+    val canonicalAnswer: String
+        get() = when (type) {
+            QuizType.FILL -> acceptedAnswers.firstOrNull().orEmpty()
+            QuizType.SHORT -> referenceAnswer
+            else -> effectiveAnswerIndices
+                .joinToString("") { ('A' + it).toString() }
+        }
+}
+
+/** 一次作答的判定来源，供证据权重/错题本区分可信度。 */
+enum class QuizGradeSource(val id: String) {
+    /** 本地确定性判定（单选/多选/填空）。 */
+    LOCAL("local"),
+
+    /** AI 批改（简答）。 */
+    AI("ai"),
+
+    /** 无 AI 回调或批改失败时学习者自评（简答降级）。 */
+    SELF("self"),
+}
+
+/**
+ * 统一作答结果：所有题型判定后都产出这一份，供证据校准
+ * （outcome 用 [scoreRatio]）与错题本（[correct]=false 时收录，
+ * 题面/所选/文本答案都在这里）。Cards 只回调一次。
+ */
+data class QuizResult(
+    val quiz: QuizData,
+    /** 是否算答对：客观题要求满分；简答由批改/自评给出。 */
+    val correct: Boolean,
+    /** 本次得分（0..maxScore），多选漏选/简答部分答对给部分分。 */
+    val score: Double,
+    val maxScore: Double = quiz.maxScore,
+    /** 选择题所选下标（升序）；填空/简答为空。 */
+    val selectedIndices: List<Int> = emptyList(),
+    /** 填空/简答的文本作答原文；选择题为 null。 */
+    val textAnswer: String? = null,
+    /** AI 批改评语 / 自评说明；本地判定为 null。 */
+    val feedback: String? = null,
+    /** AI 批改指出的缺失要点。 */
+    val missingPoints: List<String> = emptyList(),
+    val source: QuizGradeSource = QuizGradeSource.LOCAL,
+) {
+    /** 得分率 0..1，证据校准的 outcome 直接用它。 */
+    val scoreRatio: Double
+        get() = if (maxScore > 0.0) {
+            (score / maxScore).coerceIn(0.0, 1.0)
+        } else {
+            0.0
+        }
+
+    val type: QuizType get() = quiz.type
+    val concept: String? get() = quiz.concept
+}
+
+/**
+ * 简答 AI 批改结果。统筹层实现批改时让模型输出 JSON 后用
+ * [BlockParser.parseShortGrade] 解析，或直接构造本类返回 Cards。
+ */
+data class ShortAnswerGrade(
+    /** 得分率 0..1（不是绝对分，Cards 按题目 maxScore 缩放）。 */
+    val scoreRatio: Double,
+    /** 是否算答对；缺省由得分率 >= 0.6 推导。 */
+    val correct: Boolean = scoreRatio >= 0.6,
+    /** 评语：答对了什么、错/缺在哪。 */
+    val feedback: String = "",
+    /** 缺失或答错的要点列表。 */
+    val missingPoints: List<String> = emptyList(),
 )
 
 /** One parsed card from a plenara-cards block. */
@@ -69,28 +186,160 @@ data class TasksData(
  */
 object BlockParser {
 
+    /**
+     * 解析 plenara-quiz 块。协议（`type` 缺省 = single，旧格式不变）：
+     * - single:   {"question","options":[...],"answerIndex":0,...}
+     * - multiple: {"type":"multiple","question","options":[...],
+     *              "answerIndices":[0,2],...}
+     * - fill:     {"type":"fill","question":"…____…","answer":"标准答案",
+     *              "acceptedAnswers":["同义答案",...],...}
+     * - short:    {"type":"short","question","referenceAnswer":"参考答案",
+     *              "rubric":"评分要点（可选）",...}
+     * 通用可选字段：explanation / concept / maxScore（默认 1）。
+     * `type` 缺失或未知时按字段推断：有 answerIndices(>1)->multiple，
+     * 有 acceptedAnswers/answer 且无 options->fill，
+     * 有 referenceAnswer/rubric 且无 options->short，否则 single。
+     * 畸形输入返回 null，渲染层回退原文。
+     */
     fun parseQuiz(json: String): QuizData? {
         val root = runCatching { JSONObject(json.trim()) }.getOrNull() ?: return null
         val question = root.optString("question").trim()
         if (question.isEmpty()) return null
-        val optionsArray = root.optJSONArray("options") ?: return null
-        val rawAnswerIndex = root.optInt("answerIndex", -1)
+        val explanation = root.optString("explanation").trim()
+        val concept = root.optNullableString("concept")
+        val maxScore = root.optDouble("maxScore", root.optDouble("score", 1.0))
+            .takeIf { it > 0.0 && it <= 100.0 } ?: 1.0
+
+        // 选项：空白项丢弃并记录旧下标 -> 新下标映射，答案随之重映射。
         val options = mutableListOf<String>()
-        var answerIndex = -1
-        for (i in 0 until optionsArray.length()) {
-            val option = optionsArray.optString(i).trim()
-            if (option.isEmpty()) continue
-            if (i == rawAnswerIndex) answerIndex = options.size
-            options += option
+        val remap = mutableMapOf<Int, Int>()
+        val optionsArray = root.optJSONArray("options")
+        if (optionsArray != null) {
+            for (i in 0 until optionsArray.length()) {
+                val option = optionsArray.optString(i).trim()
+                if (option.isEmpty()) continue
+                remap[i] = options.size
+                options += option
+            }
         }
-        if (options.size < 2) return null
-        if (answerIndex !in options.indices) return null
-        return QuizData(
-            question = question,
-            options = options,
-            answerIndex = answerIndex,
-            explanation = root.optString("explanation").trim(),
-            concept = root.optNullableString("concept"),
+        val rawIndices = root.optIntList("answerIndices")
+            .ifEmpty { root.optIntList("answers") }
+        val rawAnswerIndex = root.optInt("answerIndex", -1)
+        val accepted = root.optStringList("acceptedAnswers")
+            .ifEmpty { root.optStringList("aliases") }
+            .ifEmpty { root.optStringList("synonyms") }
+        // answer 可能是数组（同义列表），只取字符串形态，避免把
+        // JSONArray.toString() 当成一个答案。
+        val answerText = (root.opt("answer") as? String)?.trim().orEmpty()
+        val reference = root.optString("referenceAnswer").trim()
+            .ifEmpty { root.optString("reference").trim() }
+        val rubric = root.optString("rubric").trim()
+
+        val type = QuizType.fromId(root.optString("type")) ?: when {
+            options.size >= 2 && rawIndices.size > 1 -> QuizType.MULTIPLE
+            options.size < 2 && (reference.isNotEmpty() || rubric.isNotEmpty()) ->
+                QuizType.SHORT
+            options.size < 2 && (accepted.isNotEmpty() || answerText.isNotEmpty()) ->
+                QuizType.FILL
+            else -> QuizType.SINGLE
+        }
+
+        return when (type) {
+            QuizType.SINGLE, QuizType.MULTIPLE -> {
+                if (options.size < 2) return null
+                val raw = rawIndices.ifEmpty {
+                    if (rawAnswerIndex >= 0) listOf(rawAnswerIndex) else emptyList()
+                }
+                // 任一答案指向空白（已丢弃）或越界选项，整题作废，避免错判。
+                if (raw.isEmpty() || raw.any { it !in remap }) return null
+                val indices = raw.map { remap.getValue(it) }.distinct().sorted()
+                if (type == QuizType.SINGLE && indices.size != 1) return null
+                QuizData(
+                    question = question,
+                    options = options,
+                    answerIndex = indices.first(),
+                    explanation = explanation,
+                    concept = concept,
+                    type = type,
+                    answerIndices = indices,
+                    maxScore = maxScore,
+                )
+            }
+
+            QuizType.FILL -> {
+                // 标准答案在前，同义答案去重保序；answer 也可写成数组。
+                val fromAnswer = root.optStringList("answer")
+                val all = (listOf(answerText) + fromAnswer + accepted)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinctBy { QuizGrader.normalizeFillAnswer(it) }
+                if (all.isEmpty()) return null
+                QuizData(
+                    question = question,
+                    options = emptyList(),
+                    answerIndex = -1,
+                    explanation = explanation,
+                    concept = concept,
+                    type = type,
+                    acceptedAnswers = all,
+                    maxScore = maxScore,
+                )
+            }
+
+            QuizType.SHORT -> {
+                val ref = reference.ifEmpty { answerText }
+                if (ref.isEmpty() && rubric.isEmpty()) return null
+                QuizData(
+                    question = question,
+                    options = emptyList(),
+                    answerIndex = -1,
+                    explanation = explanation,
+                    concept = concept,
+                    type = type,
+                    referenceAnswer = ref,
+                    rubric = rubric,
+                    maxScore = maxScore,
+                )
+            }
+        }
+    }
+
+    /**
+     * 解析简答 AI 批改的模型输出。约定 JSON：
+     * {"score":0.8,"correct":true,"feedback":"评语","missingPoints":["要点"]}
+     * score 可为 0..1 得分率或 0..100 百分制（>1 时按百分制换算）；
+     * 也接受 scoreRatio 字段名。correct 缺省按得分率 >= 0.6 推导。
+     * 容忍 JSON 前后带围栏/废话（取首个 { 到末个 }）。解析失败返回 null，
+     * 调用方应降级自评而不是把作答判错。
+     */
+    fun parseShortGrade(raw: String): ShortAnswerGrade? {
+        val start = raw.indexOf('{')
+        val end = raw.lastIndexOf('}')
+        if (start < 0 || end <= start) return null
+        val root = runCatching {
+            JSONObject(raw.substring(start, end + 1))
+        }.getOrNull() ?: return null
+        val ratio = when {
+            // scoreRatio 明确是得分率，超界直接钳制。
+            root.has("scoreRatio") ->
+                root.optDouble("scoreRatio", Double.NaN)
+            // score 可能是百分制：>1 时按百分换算。
+            root.has("score") -> root.optDouble("score", Double.NaN)
+                .let { if (it > 1.0) it / 100.0 else it }
+            else -> Double.NaN
+        }.coerceIn(0.0, 1.0)
+        if (ratio.isNaN()) return null
+        return ShortAnswerGrade(
+            scoreRatio = ratio,
+            correct = if (root.has("correct")) {
+                root.optBoolean("correct", ratio >= 0.6)
+            } else {
+                ratio >= 0.6
+            },
+            feedback = root.optString("feedback").trim()
+                .ifEmpty { root.optString("comment").trim() },
+            missingPoints = root.optStringList("missingPoints")
+                .ifEmpty { root.optStringList("missing") },
         )
     }
 
@@ -220,5 +469,161 @@ object BlockParser {
         if (!has(key) || isNull(key)) return null
         return optString(key).trim()
             .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+    }
+
+    /** JSON 数组 -> Int 列表；非数字元素跳过，字段缺失/非数组返回空。 */
+    private fun JSONObject.optIntList(key: String): List<Int> {
+        val array = optJSONArray(key) ?: return emptyList()
+        return buildList {
+            for (i in 0 until array.length()) {
+                val value = array.opt(i)
+                when (value) {
+                    is Number -> add(value.toInt())
+                    is String -> value.trim().toIntOrNull()?.let { add(it) }
+                }
+            }
+        }
+    }
+
+    /** JSON 数组 -> 非空字符串列表；字段缺失/非数组返回空。 */
+    private fun JSONObject.optStringList(key: String): List<String> {
+        val array = optJSONArray(key) ?: return emptyList()
+        return buildList {
+            for (i in 0 until array.length()) {
+                val value = array.optString(i).trim()
+                if (value.isNotEmpty()) add(value)
+            }
+        }
+    }
+}
+
+/**
+ * 本地确定性判定（单选/多选/填空）与简答结果组装。纯函数、无 Android
+ * 依赖，Cards 与统筹层（证据/错题本）共用同一套口径。
+ *
+ * 多选计分：选对一个 +1、选错一个 -1，除以正确答案数后钳制到 0..1
+ * （漏选给部分分，错选扣分）；[QuizResult.correct] 仅当集合完全相等。
+ * 填空：归一化后与任一同义答案相等即满分，否则 0 分。
+ */
+object QuizGrader {
+
+    fun gradeSingle(quiz: QuizData, selected: Int): QuizResult {
+        val correct = selected == quiz.answerIndex
+        return QuizResult(
+            quiz = quiz,
+            correct = correct,
+            score = if (correct) quiz.maxScore else 0.0,
+            selectedIndices = listOf(selected),
+        )
+    }
+
+    fun gradeMultiple(quiz: QuizData, selected: Set<Int>): QuizResult {
+        val answers = quiz.effectiveAnswerIndices.toSet()
+        val hits = selected.count { it in answers }
+        val wrongPicks = selected.size - hits
+        val ratio = if (answers.isEmpty()) {
+            0.0
+        } else {
+            ((hits - wrongPicks).toDouble() / answers.size)
+                .coerceIn(0.0, 1.0)
+        }
+        return QuizResult(
+            quiz = quiz,
+            correct = selected == answers,
+            score = ratio * quiz.maxScore,
+            selectedIndices = selected.sorted(),
+        )
+    }
+
+    fun gradeFill(quiz: QuizData, input: String): QuizResult {
+        val correct = isFillCorrect(quiz, input)
+        return QuizResult(
+            quiz = quiz,
+            correct = correct,
+            score = if (correct) quiz.maxScore else 0.0,
+            textAnswer = input.trim(),
+        )
+    }
+
+    /** 填空容错判定：归一化后命中任一同义答案，或数值等价。 */
+    fun isFillCorrect(quiz: QuizData, input: String): Boolean {
+        val normalized = normalizeFillAnswer(input)
+        if (normalized.isEmpty()) return false
+        return quiz.acceptedAnswers.any { accepted ->
+            val target = normalizeFillAnswer(accepted)
+            normalized == target || numericEquals(normalized, target)
+        }
+    }
+
+    /**
+     * 填空答案归一化：全角转半角、去全部空白（含全角空格）、小写、
+     * 去首尾引号/书名号与句末标点。内部标点保留，避免误判
+     * （如 "1,000" 与 "1000" 不等价，除非同义列表里写了）。
+     */
+    fun normalizeFillAnswer(raw: String): String {
+        val halfWidth = buildString(raw.length) {
+            for (ch in raw) {
+                append(
+                    when (ch) {
+                        in '！'..'～' -> (ch.code - 0xFEE0).toChar()
+                        '　' -> ' '
+                        else -> ch
+                    },
+                )
+            }
+        }
+        val punctuation = charArrayOf(
+            '.', '。', '!', '！', '?', '？', ',', '，', ';', '；', ':', '：', '、',
+        )
+        return halfWidth
+            .filterNot { it.isWhitespace() }
+            .lowercase()
+            // 先去句末标点再去引号，否则《答案》。的》会被。挡住。
+            .trimEnd(*punctuation)
+            .trim('"', '\'', '“', '”', '‘', '’', '《', '》', '「', '」')
+            .trimEnd(*punctuation)
+    }
+
+    private fun numericEquals(a: String, b: String): Boolean {
+        val x = a.toDoubleOrNull() ?: return false
+        val y = b.toDoubleOrNull() ?: return false
+        return kotlin.math.abs(x - y) < 1e-9
+    }
+
+    /** AI 批改结果 -> 统一结果（得分率按题目满分缩放）。 */
+    fun shortResult(
+        quiz: QuizData,
+        answer: String,
+        grade: ShortAnswerGrade,
+    ): QuizResult {
+        val ratio = grade.scoreRatio.coerceIn(0.0, 1.0)
+        return QuizResult(
+            quiz = quiz,
+            correct = grade.correct,
+            score = ratio * quiz.maxScore,
+            textAnswer = answer.trim(),
+            feedback = grade.feedback.takeIf { it.isNotBlank() },
+            missingPoints = grade.missingPoints,
+            source = QuizGradeSource.AI,
+        )
+    }
+
+    /**
+     * 简答自评降级（无 AI 回调/批改失败）：ratio 取 1.0 完全掌握 /
+     * 0.5 部分答对 / 0.0 没掌握；仅完全掌握算答对。
+     */
+    fun shortSelfResult(
+        quiz: QuizData,
+        answer: String,
+        ratio: Double,
+    ): QuizResult {
+        val clamped = ratio.coerceIn(0.0, 1.0)
+        return QuizResult(
+            quiz = quiz,
+            correct = clamped >= 0.999,
+            score = clamped * quiz.maxScore,
+            textAnswer = answer.trim(),
+            source = QuizGradeSource.SELF,
+        )
     }
 }
