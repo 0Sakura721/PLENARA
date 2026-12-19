@@ -375,9 +375,7 @@ fun ReviewScreen(
                                             style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round),
                                         )
                                         drawArc(
-                                            brush = Brush.sweepGradient(
-                                                listOf(ringColor, ringColor.shiftHue(-36f), ringColor),
-                                            ),
+                                            color = ringColor,
                                             startAngle = -90f,
                                             sweepAngle = if (total == 0) {
                                                 0f
@@ -941,7 +939,7 @@ private fun ReviewFlatCard(
         0.8.dp,
         MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
     )
-    val elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+    val elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     if (onClick != null) {
         Card(
             onClick = onClick,
@@ -972,7 +970,7 @@ private fun ReviewSectionTitle(text: String, modifier: Modifier = Modifier) {
                 .size(7.dp)
                 .clip(androidx.compose.foundation.shape.CircleShape)
                 .background(
-                    Brush.linearGradient(listOf(accent, accent.shiftHue(-30f))),
+                    accent,
                 ),
         )
         Spacer(Modifier.width(8.dp))
@@ -1283,7 +1281,6 @@ private fun ConceptEditDialog(
 @Composable
 private fun ReviewBars(values: List<Int>) {
     val barColor = MaterialTheme.colorScheme.primary
-    val barColor2 = MaterialTheme.colorScheme.tertiary
     val baseline = MaterialTheme.colorScheme.outlineVariant
     val maxValue = (values.maxOrNull() ?: 0).coerceAtLeast(1)
     Canvas(modifier = Modifier.fillMaxWidth().height(96.dp)) {
@@ -1300,16 +1297,7 @@ private fun ReviewBars(values: List<Int>) {
             val barHeight = size.height * value / maxValue
             val visibleHeight = maxOf(barHeight, 4.dp.toPx())
             drawRoundRect(
-                brush = if (value == 0) {
-                    Brush.verticalGradient(
-                        listOf(
-                            baseline.copy(alpha = 0.55f),
-                            baseline.copy(alpha = 0.55f),
-                        ),
-                    )
-                } else {
-                    Brush.verticalGradient(listOf(barColor2, barColor))
-                },
+                color = if (value == 0) baseline.copy(alpha = 0.55f) else barColor,
                 topLeft = Offset(
                     x = slot * index + (slot - barWidth) / 2f,
                     y = size.height - visibleHeight,

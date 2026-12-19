@@ -84,14 +84,14 @@ fun GrowthCard(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         border = BorderStroke(
             0.6.dp,
             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
         ),
     ) {
         Column {
-            // Gradient hero band with a level progress ring.
+            // Flat hero band with a level progress ring.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -162,12 +162,7 @@ fun GrowthCard(viewModel: PlenaraViewModel, modifier: Modifier = Modifier) {
                         }
                         .clip(CircleShape)
                         .background(
-                            Brush.linearGradient(
-                                listOf(
-                                    Color(0xFFFF9E57),
-                                    Color(0xFFE5484D),
-                                ),
-                            ),
+                            Color(0xFFF0763C),
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -258,7 +253,7 @@ private fun LevelRing(level: Int, title: String, progress: Float, sizeDp: Int) {
             )
             if (animatedProgress > 0f) {
                 drawArc(
-                    brush = Brush.sweepGradient(listOf(primary, secondary, primary)),
+                    color = primary,
                     startAngle = -90f,
                     sweepAngle = 360f * animatedProgress,
                     useCenter = false,
@@ -309,12 +304,7 @@ private fun GrowthStat(value: String, label: String, color: Color, modifier: Mod
         shape = RoundedCornerShape(16.dp),
         color = Color.Transparent,
         modifier = modifier.background(
-            Brush.linearGradient(
-                listOf(
-                    color.copy(alpha = 0.16f),
-                    color.shiftHue(-28f).copy(alpha = 0.08f),
-                ),
-            ),
+            color.copy(alpha = 0.12f),
             shape = RoundedCornerShape(16.dp),
         ),
     ) {
@@ -507,12 +497,7 @@ private fun BadgeTile(
             .then(
                 if (unlocked) {
                     Modifier.background(
-                        Brush.linearGradient(
-                            listOf(
-                                MaterialTheme.colorScheme.growthColor.copy(alpha = 0.16f),
-                                Color.Transparent,
-                            ),
-                        ),
+                        MaterialTheme.colorScheme.growthColor.copy(alpha = 0.12f),
                     )
                 } else {
                     Modifier
@@ -552,14 +537,7 @@ private fun BadgeIcon(badge: BadgeDef, unlocked: Boolean, sizeDp: Int) {
                 .then(
                     if (unlocked) {
                         Modifier
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(
-                                        MaterialTheme.colorScheme.growthColor,
-                                        MaterialTheme.colorScheme.primary,
-                                    ),
-                                ),
-                            )
+                            .background(MaterialTheme.colorScheme.growthColor)
                             .border(
                                 width = 1.5.dp,
                                 brush = rememberAccentBrush(),

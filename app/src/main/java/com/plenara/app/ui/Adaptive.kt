@@ -134,7 +134,7 @@ fun avatarColorFor(name: String): Color {
     return AvatarPalette[abs(hash) % AvatarPalette.size]
 }
 
-/** Round avatar: tonal gradient disc with hairline ring, optional badge. */
+/** Round avatar (v0.11.3 flat): solid disc, hairline ring, optional badge. */
 @Composable
 fun ChatAvatar(
     name: String,
@@ -149,15 +149,7 @@ fun ChatAvatar(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(CircleShape)
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            blendColor(color, Color.White, 0.18f),
-                            color,
-                            color.shiftHue(-32f),
-                        ),
-                    ),
-                )
+                .background(color)
                 .border(
                     1.2.dp,
                     Color.White.copy(alpha = 0.38f),
@@ -165,15 +157,6 @@ fun ChatAvatar(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            // Gloss highlight so the disc reads as a lit bead, not flat paint.
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = size * 0.10f)
-                    .size(width = size * 0.46f, height = size * 0.22f)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.20f)),
-            )
             Text(
                 text = name.trim().firstOrNull()?.toString() ?: "学",
                 style = MaterialTheme.typography.titleMedium,
@@ -363,8 +346,8 @@ fun PillSearchField(
 @Composable
 fun ChatBackground(style: String, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
-    val top = scheme.primary.copy(alpha = 0.09f)
-    val bottom = scheme.tertiary.copy(alpha = 0.08f)
+    val top = scheme.primary.copy(alpha = 0.05f)
+    val bottom = scheme.tertiary.copy(alpha = 0.04f)
     val ink = scheme.primary
     Box(
         modifier = modifier

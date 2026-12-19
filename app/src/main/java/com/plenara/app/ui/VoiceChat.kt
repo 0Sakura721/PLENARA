@@ -581,13 +581,13 @@ private fun VoiceOrb(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val center = Offset(size.width / 2f, size.height / 2f)
             val coreR = size.minDimension * 0.30f * breath
-            // Aurora halo rings.
+            // Flat concentric rings (v0.11.3, weaker halo).
             for (ring in 3 downTo 1) {
                 val ringR = coreR * (1f + ring * 0.34f)
                 val alpha = when (phase) {
-                    VoicePhase.Listening -> 0.16f - ring * 0.035f + rmsLevel * 0.10f
-                    VoicePhase.Speaking -> 0.13f - ring * 0.03f
-                    else -> 0.09f - ring * 0.02f
+                    VoicePhase.Listening -> 0.09f - ring * 0.02f + rmsLevel * 0.06f
+                    VoicePhase.Speaking -> 0.07f - ring * 0.018f
+                    else -> 0.05f - ring * 0.012f
                 }.coerceAtLeast(0.02f)
                 drawCircle(
                     color = phaseColor.copy(alpha = alpha),
@@ -595,17 +595,9 @@ private fun VoiceOrb(
                     center = center,
                 )
             }
-            // Core with a manual two-stop aurora gradient.
+            // Flat solid core (v0.11.3).
             drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        lerpColor(phaseColor, Color.White, 0.35f),
-                        phaseColor,
-                        lerpColor(phaseColor, Color.Black, 0.18f),
-                    ),
-                    center = Offset(center.x - coreR * 0.3f, center.y - coreR * 0.3f),
-                    radius = coreR * 1.6f,
-                ),
+                color = phaseColor,
                 radius = coreR,
                 center = center,
             )

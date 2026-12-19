@@ -365,9 +365,9 @@ private fun ColorScheme.withAccent(accent: Color, dark: Boolean): ColorScheme {
 fun ColorScheme.accentGradientColors(): List<Color> =
     listOf(primary, tertiary, secondary)
 
-/** Diagonal accent gradient brush from this scheme's accent trio. */
+/** Flat accent brush (v0.11.3): solid primary, API kept for callers. */
 fun ColorScheme.accentGradient(): Brush = Brush.linearGradient(
-    colors = accentGradientColors(),
+    colors = listOf(primary, primary),
     start = Offset.Zero,
     end = Offset.Infinite,
 )
@@ -381,12 +381,9 @@ fun rememberAccentGradient(): Brush {
     }
 }
 
-/**
- * Vertical tonal-depth brush: background easing through the low container
- * tone and back. Layered depth without blur or image assets.
- */
+/** Flat surface brush (v0.11.3): solid background, API kept. */
 fun ColorScheme.surfaceGradient(): Brush = Brush.verticalGradient(
-    colors = listOf(background, surfaceContainerLow, background),
+    colors = listOf(background, background),
 )
 
 /** Cached [surfaceGradient] for the current [MaterialTheme] scheme. */

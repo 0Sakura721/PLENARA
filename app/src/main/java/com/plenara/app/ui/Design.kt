@@ -37,7 +37,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -108,53 +107,18 @@ val ColorScheme.sourcesColor: Color
     get() = if (background.luminance() < 0.5f) Color(0xFF45C8D8) else Color(0xFF0B6E7D)
 
 /**
- * Aurora page backdrop (v0.10.2): warm porcelain / ink base with two
- * soft accent light pools (top-end primary, bottom-start tertiary)
- * plus a faint warm secondary glow. Drawn once per size/theme via
- * drawBehind — no animation, no per-frame cost (perf red-lines).
+ * Page backdrop (v0.11.3 flat): plain theme background, no light pools
+ * or glow. Hierarchy comes from flat color blocks, hairline borders and
+ * whitespace. Kept as a Modifier so call sites stay unchanged.
  */
 @Composable
 fun Modifier.auroraBackdrop(): Modifier {
-    val scheme = MaterialTheme.colorScheme
-    val dark = scheme.background.luminance() < 0.5f
-    val base = scheme.background
-    // v0.11.2: light pools drop ~40% and shrink toward the corners.
-    // At 0.16/0.13/0.10 over near-white porcelain the glow lifted the
-    // whole page toward white and erased card edges mid-screen; the
-    // centre now stays clean porcelain so cards keep their contrast.
-    // Dark pools are unchanged (glow on ink is the identity).
-    val poolA = scheme.primary.copy(alpha = if (dark) 0.20f else 0.10f)
-    val poolB = scheme.tertiary.copy(alpha = if (dark) 0.16f else 0.08f)
-    val poolC = scheme.secondary.copy(alpha = if (dark) 0.10f else 0.05f)
-    return this.drawBehind {
-        drawRect(base)
-        val r = size.maxDimension * (if (dark) 0.72f else 0.60f)
-        drawRect(
-            brush = Brush.radialGradient(
-                colors = listOf(poolA, Color.Transparent),
-                center = Offset(size.width * 1.02f, -size.height * 0.06f),
-                radius = r,
-            ),
-        )
-        drawRect(
-            brush = Brush.radialGradient(
-                colors = listOf(poolB, Color.Transparent),
-                center = Offset(-size.width * 0.08f, size.height * 1.02f),
-                radius = r,
-            ),
-        )
-        drawRect(
-            brush = Brush.radialGradient(
-                colors = listOf(poolC, Color.Transparent),
-                center = Offset(size.width * 0.12f, size.height * 0.34f),
-                radius = r * 0.62f,
-            ),
-        )
-    }
+    val base = MaterialTheme.colorScheme.background
+    return this.drawBehind { drawRect(base) }
 }
 
 /**
- * Progress bar without the Material stop-dot (v0.10.2): gradient fill
+ * Progress bar without the Material stop-dot: flat solid fill
  * with round caps over a soft track; zero progress still shows a
  * small nub so the bar never reads as a stray hairline.
  */
@@ -167,9 +131,6 @@ fun PProgressBar(
     trackColor: Color = MaterialTheme.colorScheme.surfaceVariant,
 ) {
     val fraction = progress.coerceIn(0f, 1f)
-    val fillBrush = remember(color) {
-        Brush.horizontalGradient(listOf(color, color.shiftHue(-26f)))
-    }
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -182,7 +143,7 @@ fun PProgressBar(
                 .fillMaxWidth(fraction.coerceAtLeast(0.035f))
                 .height(height)
                 .clip(CircleShape)
-                .background(fillBrush),
+                .background(color),
         )
     }
 }
@@ -792,14 +753,7 @@ fun PIconChip(
         modifier = modifier
             .size(size)
             .clip(RoundedCornerShape(size * 0.32f))
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        color.copy(alpha = if (dark) 0.30f else 0.17f),
-                        color.shiftHue(-28f).copy(alpha = if (dark) 0.18f else 0.10f),
-                    ),
-                ),
-            )
+            .background(color.copy(alpha = if (dark) 0.24f else 0.14f))
             .border(
                 PDim.hairline,
                 color.copy(alpha = if (dark) 0.45f else 0.48f),
@@ -811,7 +765,7 @@ fun PIconChip(
     }
 }
 
-/** The standard card: layered surface, soft colored shadow, hairline. */
+/** The standard card (v0.11.3 flat): solid surface + hairline, no shadow. */
 @Composable
 fun PCard(
     modifier: Modifier = Modifier,
@@ -826,16 +780,6 @@ fun PCard(
     val shape = RoundedCornerShape(PDim.radiusL)
     Box(
         modifier = modifier
-            .shadow(
-                // Light: 2dp with a whisper of accent tint (was 3dp at
-                // 0.10/0.16, a colored haze). Dark: 0dp — depth comes
-                // from the ink tone steps, never a glow shadow.
-                elevation = if (dark) 0.dp else 2.dp,
-                shape = shape,
-                clip = false,
-                ambientColor = scheme.primary.copy(alpha = 0.06f),
-                spotColor = scheme.primary.copy(alpha = 0.10f),
-            )
             .clip(shape)
             .background(containerColor)
             .border(
@@ -850,11 +794,7 @@ fun PCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(3.dp)
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(accent, accent.shiftHue(-32f)),
-                        ),
-                    ),
+                    .background(accent),
             )
         }
         Column(modifier = Modifier.padding(contentPadding)) {
@@ -882,26 +822,13 @@ fun PSectionTitle(
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Haloed accent dot: solid core + faint ring, so the section
-        // marker holds its own against the aurora backdrop.
+        // Flat accent dot (v0.11.3): solid, no halo ring.
         Box(
             modifier = Modifier
-                .size(14.dp)
+                .size(8.dp)
                 .clip(CircleShape)
-                .background(accent.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.linearGradient(
-                            listOf(accent, accent.shiftHue(-30f)),
-                        ),
-                    ),
-            )
-        }
+                .background(accent),
+        )
         Spacer(Modifier.width(9.dp))
         Text(
             text = text,
@@ -1131,23 +1058,11 @@ fun PPrimaryButton(
 ) {
     val scheme = MaterialTheme.colorScheme
     val interactionSource = remember { MutableInteractionSource() }
-    val brush = remember(scheme.primary, scheme.tertiary) {
-        Brush.horizontalGradient(listOf(scheme.primary, scheme.tertiary))
-    }
     Box(
         modifier = modifier
             .heightIn(min = 50.dp)
-            .shadow(
-                elevation = if (enabled) 4.dp else 0.dp,
-                shape = CircleShape,
-                clip = false,
-                ambientColor = scheme.primary.copy(alpha = 0.16f),
-                spotColor = scheme.primary.copy(alpha = 0.26f),
-            )
             .clip(CircleShape)
-            .background(if (enabled) brush else Brush.linearGradient(
-                listOf(scheme.surfaceVariant, scheme.surfaceVariant),
-            ))
+            .background(if (enabled) scheme.primary else scheme.surfaceVariant)
             .border(
                 PDim.hairline,
                 if (enabled) {
@@ -1291,8 +1206,8 @@ fun PTopBar(
 }
 
 /**
- * Gradient ring around an avatar (v0.11.2): sweep of the DIY accent
- * trio. [active] gets the full-strength ring (selected tab / brand
+ * Flat ring around an avatar (v0.11.3): solid DIY accent.
+ * [active] gets the full-strength ring (selected tab / brand
  * header); inactive keeps a faint rim so the avatar still separates
  * from the bar behind it. Pure border + padding, no animation.
  */
@@ -1309,14 +1224,7 @@ fun PAvatarRing(
             .clip(CircleShape)
             .border(
                 width = if (active) 2.dp else 1.4.dp,
-                brush = Brush.sweepGradient(
-                    listOf(
-                        scheme.primary.copy(alpha = ringAlpha),
-                        scheme.tertiary.copy(alpha = ringAlpha),
-                        scheme.secondary.copy(alpha = ringAlpha),
-                        scheme.primary.copy(alpha = ringAlpha),
-                    ),
-                ),
+                color = scheme.primary.copy(alpha = ringAlpha),
                 shape = CircleShape,
             )
             .padding(if (active) 2.5.dp else 2.dp),
@@ -1326,23 +1234,15 @@ fun PAvatarRing(
     }
 }
 
-/** Status dot with soft halo (model ready / error / idle). */
+/** Flat status dot (model ready / error / idle), no halo. */
 @Composable
 fun PStatusDot(color: Color, modifier: Modifier = Modifier, size: Dp = 10.dp) {
     Box(
         modifier = modifier
-            .size(size + 6.dp)
+            .size(size)
             .clip(CircleShape)
-            .background(color.copy(alpha = 0.24f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(size)
-                .clip(CircleShape)
-                .background(color),
-        )
-    }
+            .background(color),
+    )
 }
 
 @Composable

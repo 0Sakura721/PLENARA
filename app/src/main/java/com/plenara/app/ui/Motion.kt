@@ -262,36 +262,35 @@ fun SkeletonBox(
     ShimmerSkeleton(modifier = modifier, shape = shape)
 }
 
-/** Soft diagonal tonal gradient for hero / header areas (no blur). */
+/**
+ * Flat hero fill (v0.11.3): one solid accent tone deepened toward ink,
+ * no gradient. White text sits on this in both themes. Returned as a
+ * Brush so existing `.background(rememberHeroBrush())` call sites and
+ * the DIY accent derivation stay unchanged.
+ */
 @Composable
 fun rememberHeroBrush(): Brush {
     val scheme = MaterialTheme.colorScheme
     val dark = scheme.background.luminance() < 0.5f
     return remember(scheme, dark) {
-        // v0.10.2: a real focal gradient — saturated accent deepened
-        // toward ink, flowing into the tertiary hue. White text sits
-        // on this in both themes.
-        Brush.linearGradient(
-            listOf(
-                blendColor(scheme.primary, Color(0xFF0A1220), if (dark) 0.34f else 0.22f),
-                blendColor(scheme.primary.shiftHue(-24f), Color(0xFF0A1220), if (dark) 0.42f else 0.30f),
-                blendColor(scheme.tertiary, Color(0xFF0A1220), if (dark) 0.46f else 0.34f),
-            ),
+        val flat = blendColor(
+            scheme.primary, Color(0xFF0A1220), if (dark) 0.38f else 0.26f,
         )
+        Brush.linearGradient(listOf(flat, flat))
     }
 }
 
-/** Accent gradient (primary -> secondary) for chips, badges, strips. */
+/** Flat accent fill for chips, badges, strips (solid primary). */
 @Composable
 fun rememberAccentBrush(): Brush {
     val scheme = MaterialTheme.colorScheme
     return remember(scheme) {
-        Brush.linearGradient(listOf(scheme.primary, scheme.secondary))
+        Brush.linearGradient(listOf(scheme.primary, scheme.primary))
     }
 }
 
 /**
- * Rounded gradient hero container with a hairline accent border.
+ * Rounded flat hero container with a hairline accent border.
  * Content is padded; pass [contentPadding] 0.dp to manage it yourself.
  */
 @Composable

@@ -107,13 +107,7 @@ fun QuizCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
-                        Brush.horizontalGradient(
-                            listOf(
-                                scheme.primaryContainer.copy(alpha = 0.75f),
-                                scheme.secondaryContainer.copy(alpha = 0.45f),
-                                Color.Transparent,
-                            ),
-                        ),
+                        scheme.primaryContainer.copy(alpha = 0.55f),
                     )
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -359,13 +353,7 @@ fun CardsPreview(cards: List<CardData>, modifier: Modifier = Modifier) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
-                        Brush.horizontalGradient(
-                            listOf(
-                                scheme.secondaryContainer.copy(alpha = 0.8f),
-                                scheme.primaryContainer.copy(alpha = 0.45f),
-                                Color.Transparent,
-                            ),
-                        ),
+                        scheme.secondaryContainer.copy(alpha = 0.55f),
                     )
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -397,12 +385,7 @@ fun CardsPreview(cards: List<CardData>, modifier: Modifier = Modifier) {
                             .entrance(index)
                             .clip(RoundedCornerShape(16.dp))
                             .background(
-                                Brush.linearGradient(
-                                    listOf(
-                                        scheme.secondaryContainer.copy(alpha = 0.5f),
-                                        scheme.surfaceContainerLow,
-                                    ),
-                                ),
+                                scheme.secondaryContainer.copy(alpha = 0.35f),
                             )
                             .border(
                                 0.8.dp,
@@ -476,13 +459,7 @@ fun PlanCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
-                        Brush.horizontalGradient(
-                            listOf(
-                                scheme.primaryContainer.copy(alpha = 0.7f),
-                                scheme.tertiaryContainer.copy(alpha = 0.45f),
-                                Color.Transparent,
-                            ),
-                        ),
+                        scheme.primaryContainer.copy(alpha = 0.55f),
                     )
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,

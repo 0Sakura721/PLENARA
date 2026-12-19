@@ -65,7 +65,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -475,7 +474,7 @@ fun SettingsScreen(
                 "资料库 · $backup · 存储用量"
             }
         }
-        SettingsCategory.ABOUT -> "PLENARA 0.11.2 · 新手引导"
+        SettingsCategory.ABOUT -> "PLENARA 0.11.3 · 新手引导"
     }
 
     @Composable
@@ -492,7 +491,7 @@ fun SettingsScreen(
             subtitle = "模型、外观、人格与数据，改动即时生效",
         )
 
-        // 个人资料头：accent 渐变卡（头像 / 等级 / 连续天数 / XP）
+        // 个人资料头：accent 纯色卡（扁平）（头像 / 等级 / 连续天数 / XP）
         val level = Growth.levelForXp(growth.xp).coerceAtLeast(1)
         val accent = Color(prefs.accentColor)
         val scheme = MaterialTheme.colorScheme
@@ -502,19 +501,12 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp)
-                    .shadow(
-                        elevation = 10.dp,
-                        shape = RoundedCornerShape(26.dp),
-                        clip = false,
-                        ambientColor = scheme.primary.copy(alpha = 0.22f),
-                        spotColor = scheme.primary.copy(alpha = 0.38f),
-                    )
-                    .clip(RoundedCornerShape(26.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .background(heroBrush)
                     .border(
                         0.8.dp,
                         Color.White.copy(alpha = 0.24f),
-                        RoundedCornerShape(26.dp),
+                        RoundedCornerShape(20.dp),
                     )
                     .padding(horizontal = 20.dp, vertical = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2370,7 +2362,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(top = 4.dp),
             )
             Text(
-                "版本 0.11.2",
+                "版本 0.11.3",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 8.dp),
             )
@@ -2463,7 +2455,7 @@ fun SettingsScreen(
                 testStates = mcpTestStates,
                 toolsByServer = mcpTools,
                 editingDraft = mcpDraft,
-                onAddServer = { viewModel.addMcpServer() },
+                onAddPreset = { viewModel.addMcpServer(it) },
                 onEditServer = { viewModel.editMcpServer(it) },
                 onSaveServer = { viewModel.saveMcpServer(it) },
                 onDismissEditor = { viewModel.dismissMcpEditor() },

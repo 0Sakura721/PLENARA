@@ -1,5 +1,8 @@
 package com.plenara.app.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,6 +32,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,6 +66,43 @@ data class McpServerDraft(
     val allowIntranet: Boolean = false,
 )
 
+/**
+ * One-tap server preset (v0.11.3): pre-fills the editor draft; the user
+ * still reviews, adds credentials and saves. [authHint] is shown in the
+ * picker and again in the editor, because hosted servers need an
+ * OAuth-issued token pasted as an Authorization header — PLENARA does
+ * not run the OAuth browser flow itself.
+ */
+data class McpServerPreset(
+    val name: String,
+    val url: String,
+    val description: String,
+    val authHint: String? = null,
+    val icon: PIconKind = PIconKind.Plug,
+) {
+    fun toDraft(): McpServerDraft = McpServerDraft(id = null, name = name, url = url)
+}
+
+val McpServerPresets: List<McpServerPreset> = listOf(
+    McpServerPreset(
+        name = "Notion",
+        url = "https://mcp.notion.com/mcp",
+        description = "Notion 官方托管 MCP：搜索、读取与编辑你的页面和数据库",
+        authHint = "官方托管服务，需授权后才能访问你的工作区：在请求头里填 " +
+            "Authorization: Bearer <令牌>（令牌经 Notion OAuth 授权获得）。" +
+            "PLENARA 不代跑 OAuth 浏览器流程；没有令牌时测试连接会返回未授权。",
+        icon = PIconKind.Note,
+    ),
+    McpServerPreset(
+        name = "GitHub",
+        url = "https://api.githubcopilot.com/mcp/",
+        description = "GitHub 官方远程 MCP：仓库、Issue、PR 与代码搜索",
+        authHint = "在请求头里填 Authorization: Bearer <GitHub 个人访问令牌>，" +
+            "令牌权限决定模型能触达的仓库范围，请只给必要权限。",
+        icon = PIconKind.Code,
+    ),
+)
+
 /** Per-server "测试连接" state, owned by the coordinator. */
 sealed interface McpTestState {
     data object Idle : McpTestState
@@ -86,7 +128,7 @@ fun McpSettingsSection(
     testStates: Map<String, McpTestState>,
     toolsByServer: Map<String, List<McpToolInfo>>,
     editingDraft: McpServerDraft?,
-    onAddServer: () -> Unit,
+    onAddPreset: (McpServerDraft) -> Unit,
     onEditServer: (String) -> Unit,
     onSaveServer: (McpServerDraft) -> Unit,
     onDismissEditor: () -> Unit,
@@ -98,6 +140,7 @@ fun McpSettingsSection(
 ) {
     var expandedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var deleting by remember { mutableStateOf<McpServerConfig?>(null) }
+    var showPresets by remember { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
 
     // Editor form state is hoisted here, outside the dialog, and kept in
@@ -202,8 +245,19 @@ fun McpSettingsSection(
 
         PPrimaryButton(
             text = "添加服务器",
-            onClick = onAddServer,
+            onClick = { showPresets = true },
             modifier = Modifier.fillMaxWidth(),
+        )
+    }
+
+    if (showPresets) {
+        McpPresetPickerDialog(
+            existingUrls = servers.map { it.url.trim().trimEnd('/') }.toSet(),
+            onPick = { draft ->
+                showPresets = false
+                onAddPreset(draft)
+            },
+            onDismiss = { showPresets = false },
         )
     }
 
@@ -609,6 +663,17 @@ private fun McpServerEditorDialogContent(
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
                 )
+                val presetHint = McpServerPresets.firstOrNull {
+                    it.url.trimEnd('/') == url.trim().trimEnd('/')
+                }?.authHint
+                if (presetHint != null) {
+                    Spacer(Modifier.height(PDim.gapS))
+                    Text(
+                        presetHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.warningColor,
+                    )
+                }
                 Spacer(Modifier.height(PDim.gapM))
                 OutlinedTextField(
                     value = name,
@@ -680,6 +745,126 @@ private fun McpServerEditorDialogContent(
                 Text("保存")
             }
         },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+/**
+ * Preset picker shown by "添加服务器": official hosted presets first,
+ * blank custom last. Picking only seeds the editor draft — nothing is
+ * saved until the user confirms in the editor, so existing servers and
+ * their encrypted headers are never touched.
+ */
+@Composable
+private fun McpPresetPickerDialog(
+    existingUrls: Set<String>,
+    onPick: (McpServerDraft) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("添加 MCP 服务器") },
+        text = {
+            Column {
+                Text(
+                    "选一个预设快速填好名称和地址，或从空白自定义。" +
+                        "保存前都可以在编辑页改。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(PDim.gapM))
+                McpServerPresets.forEach { preset ->
+                    val alreadyAdded =
+                        preset.url.trimEnd('/') in existingUrls
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(PDim.radiusM))
+                            .background(scheme.surfaceContainerLow)
+                            .border(
+                                PDim.hairline,
+                                scheme.outlineVariant,
+                                RoundedCornerShape(PDim.radiusM),
+                            )
+                            .clickable { onPick(preset.toDraft()) }
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                    ) {
+                        PIconChip(kind = preset.icon, color = scheme.sourcesColor)
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    preset.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                if (alreadyAdded) {
+                                    Spacer(Modifier.width(8.dp))
+                                    PBadge(text = "已添加", color = scheme.infoColor)
+                                }
+                            }
+                            Text(
+                                preset.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                            )
+                            Text(
+                                preset.url,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        PIcon(
+                            kind = PIconKind.ChevronRight,
+                            color = scheme.onSurfaceVariant,
+                            size = 18.dp,
+                        )
+                    }
+                    Spacer(Modifier.height(PDim.gapS))
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(PDim.radiusM))
+                        .background(scheme.surfaceContainerLow)
+                        .border(
+                            PDim.hairline,
+                            scheme.outlineVariant,
+                            RoundedCornerShape(PDim.radiusM),
+                        )
+                        .clickable { onPick(McpServerDraft(id = null)) }
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                ) {
+                    PIconChip(kind = PIconKind.Plus, color = scheme.primary)
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "自定义服务器",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            "空白开始，自己填 Streamable HTTP 地址与请求头",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant,
+                        )
+                    }
+                    PIcon(
+                        kind = PIconKind.ChevronRight,
+                        color = scheme.onSurfaceVariant,
+                        size = 18.dp,
+                    )
+                }
+            }
+        },
+        confirmButton = {},
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }
         },

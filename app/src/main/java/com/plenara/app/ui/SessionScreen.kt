@@ -1648,17 +1648,10 @@ color = MaterialTheme.colorScheme.primary,
                     )
                     Spacer(Modifier.width(8.dp))
                     val sendPrimary = MaterialTheme.colorScheme.primary
+                    // Flat send fill (v0.11.3): solid deepened primary.
                     val sendBrush = remember(sendPrimary) {
-                        Brush.linearGradient(
-                            listOf(
-                                blendColor(sendPrimary, Color(0xFF0A1220), 0.06f),
-                                blendColor(
-                                    sendPrimary.shiftHue(-28f),
-                                    Color(0xFF0A1220),
-                                    0.14f,
-                                ),
-                            ),
-                        )
+                        val flat = blendColor(sendPrimary, Color(0xFF0A1220), 0.10f)
+                        Brush.linearGradient(listOf(flat, flat))
                     }
                     AnimatedContent(
                         modifier = Modifier.padding(bottom = 4.dp),
@@ -3021,17 +3014,13 @@ private fun MessageRow(
                     .fillMaxWidth()
                     .padding(vertical = 6.dp, horizontal = 2.dp)
                 else -> {
+                    // Flat user bubble (v0.11.3): solid deepened primary.
+                    val userFlat = blendColor(
+                        MaterialTheme.colorScheme.primary,
+                        Color(0xFF0A1220), 0.10f,
+                    )
                     val userBrush = Brush.linearGradient(
-                        listOf(
-                            blendColor(
-                                MaterialTheme.colorScheme.primary,
-                                Color(0xFF0A1220), 0.08f,
-                            ),
-                            blendColor(
-                                MaterialTheme.colorScheme.primary.shiftHue(-28f),
-                                Color(0xFF0A1220), 0.16f,
-                            ),
-                        ),
+                        listOf(userFlat, userFlat),
                     )
                     val base = Modifier
                         .fillMaxWidth(if (isUser) 0.84f else 1f)
@@ -3655,7 +3644,7 @@ private fun AttachSheetRow(
     }
 }
 
-/** Avatar wrapped in an accent gradient ring (tutor / header). */
+/** Avatar wrapped in a flat accent ring (tutor / header). */
 @Composable
 private fun GradientRingAvatar(
     name: String,
@@ -3669,9 +3658,7 @@ private fun GradientRingAvatar(
         else -> avatarColorFor(name)
     }
     val ringBrush = remember(ringColor) {
-        Brush.linearGradient(
-            listOf(ringColor, ringColor.copy(alpha = 0.45f)),
-        )
+        Brush.linearGradient(listOf(ringColor, ringColor))
     }
     Box(
         modifier = Modifier

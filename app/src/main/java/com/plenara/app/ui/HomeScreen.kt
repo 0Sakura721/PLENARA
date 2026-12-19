@@ -49,7 +49,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -189,22 +188,14 @@ fun HomeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = if (adaptive.shortHeight) 8.dp else 16.dp)
-                            .shadow(
-                                elevation = 10.dp,
-                                shape = RoundedCornerShape(26.dp),
-                                clip = false,
-                                ambientColor = scheme.primary.copy(alpha = 0.22f),
-                                spotColor = scheme.primary.copy(alpha = 0.38f),
-                            )
-                            .clip(RoundedCornerShape(26.dp))
+                            .clip(RoundedCornerShape(20.dp))
                             .background(rememberHeroBrush())
                             .border(
                                 0.8.dp,
-                                Color.White.copy(alpha = 0.24f),
-                                RoundedCornerShape(26.dp),
+                                Color.White.copy(alpha = 0.20f),
+                                RoundedCornerShape(20.dp),
                             ),
                     ) {
-                        HomeHeroDecor()
                         Column(
                             modifier = Modifier.padding(
                                 horizontal = 20.dp, vertical = 20.dp,
@@ -232,10 +223,10 @@ fun HomeScreen(
                                     modifier = Modifier
                                         .padding(top = 12.dp)
                                         .clip(RoundedCornerShape(999.dp))
-                                        .background(Color.White.copy(alpha = 0.20f))
+                                        .background(Color.White.copy(alpha = 0.16f))
                                         .border(
                                             0.7.dp,
-                                            Color.White.copy(alpha = 0.38f),
+                                            Color.White.copy(alpha = 0.28f),
                                             RoundedCornerShape(999.dp),
                                         )
                                         .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -262,30 +253,20 @@ fun HomeScreen(
                                     }
                                 }
                             }
-                            // 等级环：粗环 + 发光层 + 端点，0 进度也有存在感
+                            // 等级环（扁平）：纯色细环，无发光层/端点
                             Box(
                                 modifier = Modifier.size(84.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                val ringGlow = Color.White.copy(alpha = 0.20f)
-                                val ringTrack = Color.White.copy(alpha = 0.36f)
+                                val ringTrack = Color.White.copy(alpha = 0.30f)
                                 Canvas(modifier = Modifier.size(84.dp)) {
-                                    val stroke = 9.dp.toPx()
+                                    val stroke = 7.dp.toPx()
                                     val inset = stroke / 2f + 3.dp.toPx()
                                     val arcSize = Size(
                                         size.width - inset * 2,
                                         size.height - inset * 2,
                                     )
                                     val arcTopLeft = Offset(inset, inset)
-                                    drawArc(
-                                        color = ringGlow,
-                                        startAngle = -90f,
-                                        sweepAngle = 360f,
-                                        useCenter = false,
-                                        topLeft = arcTopLeft,
-                                        size = arcSize,
-                                        style = Stroke(width = stroke + 7.dp.toPx()),
-                                    )
                                     drawArc(
                                         color = ringTrack,
                                         startAngle = -90f,
@@ -297,13 +278,7 @@ fun HomeScreen(
                                     )
                                     if (levelProgress > 0f) {
                                         drawArc(
-                                            brush = Brush.sweepGradient(
-                                                listOf(
-                                                    Color.White,
-                                                    Color(0xFFFFD98A),
-                                                    Color.White,
-                                                ),
-                                            ),
+                                            color = Color(0xFFFFD98A),
                                             startAngle = -90f,
                                             sweepAngle = 360f * levelProgress,
                                             useCenter = false,
@@ -314,26 +289,6 @@ fun HomeScreen(
                                             ),
                                         )
                                     }
-                                    val endAngle = Math.toRadians(
-                                        (-90f + 360f * levelProgress).toDouble(),
-                                    )
-                                    val radius = arcSize.width / 2f
-                                    val endCenter = Offset(
-                                        x = size.width / 2f +
-                                            (cos(endAngle) * radius).toFloat(),
-                                        y = size.height / 2f +
-                                            (sin(endAngle) * radius).toFloat(),
-                                    )
-                                    drawCircle(
-                                        color = Color.White,
-                                        radius = 5.5.dp.toPx(),
-                                        center = endCenter,
-                                    )
-                                    drawCircle(
-                                        color = Color(0xFFFFB25E),
-                                        radius = 3.dp.toPx(),
-                                        center = endCenter,
-                                    )
                                 }
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Text(
@@ -868,7 +823,6 @@ fun HomeScreen(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 val barColor = MaterialTheme.colorScheme.primary
-                                val barColor2 = MaterialTheme.colorScheme.tertiary
                                 val maxCount = (last7.maxOrNull() ?: 0)
                                     .coerceAtLeast(1)
                                 Canvas(
@@ -886,15 +840,8 @@ fun HomeScreen(
                                             size.height * count / maxCount
                                         }
                                         drawRoundRect(
-                                            brush = Brush.verticalGradient(
-                                                listOf(
-                                                    barColor2.copy(
-                                                        alpha = if (index == last7.lastIndex) 1f else 0.78f,
-                                                    ),
-                                                    barColor.copy(
-                                                        alpha = if (index == last7.lastIndex) 1f else 0.78f,
-                                                    ),
-                                                ),
+                                            color = barColor.copy(
+                                                alpha = if (index == last7.lastIndex) 1f else 0.55f,
                                             ),
                                             topLeft = Offset(
                                                 x = slot * index +
@@ -938,9 +885,7 @@ fun HomeScreen(
                                             style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round),
                                         )
                                         drawArc(
-                                            brush = Brush.sweepGradient(
-                                                listOf(ringColor, ringColor.shiftHue(-36f), ringColor),
-                                            ),
+                                            color = ringColor,
                                             startAngle = -90f,
                                             sweepAngle = 360f * averageMastery / 100f,
                                             useCenter = false,
@@ -1302,7 +1247,7 @@ private fun AddGoalTaskDialog(
     )
 }
 
-/** Flat card: soft elevation, defined hairline border, 20dp radius. */
+/** Flat card (v0.11.3): zero elevation, hairline border, 20dp radius. */
 @Composable
 private fun HomeFlatCard(
     modifier: Modifier = Modifier,
@@ -1320,7 +1265,7 @@ private fun HomeFlatCard(
         0.8.dp,
         scheme.outline.copy(alpha = 0.55f),
     )
-    val elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+    val elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     if (onClick != null) {
         Card(
             onClick = onClick,
@@ -1350,9 +1295,7 @@ private fun HomeSectionTitle(text: String, modifier: Modifier = Modifier) {
             modifier = Modifier
                 .size(7.dp)
                 .clip(androidx.compose.foundation.shape.CircleShape)
-                .background(
-                    Brush.linearGradient(listOf(accent, accent.shiftHue(-30f))),
-                ),
+                .background(accent),
         )
         Spacer(Modifier.width(8.dp))
         Text(
@@ -1360,55 +1303,6 @@ private fun HomeSectionTitle(text: String, modifier: Modifier = Modifier) {
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurface,
-        )
-    }
-}
-
-/** Original hero decoration: orbit rings, stars and a soft wave. */
-@Composable
-private fun HomeHeroDecor() {
-    Canvas(modifier = Modifier.fillMaxSize()) {
-        val ringColor = Color.White.copy(alpha = 0.13f)
-        val center = Offset(size.width * 0.92f, size.height * 0.08f)
-        listOf(46.dp, 78.dp, 112.dp).forEach { radius ->
-            drawCircle(
-                color = ringColor,
-                radius = radius.toPx(),
-                center = center,
-                style = Stroke(width = 1.4.dp.toPx()),
-            )
-        }
-        drawCircle(
-            color = Color(0xFFFFD98A).copy(alpha = 0.85f),
-            radius = 3.5.dp.toPx(),
-            center = Offset(size.width * 0.70f, size.height * 0.20f),
-        )
-        drawCircle(
-            color = Color.White.copy(alpha = 0.65f),
-            radius = 2.4.dp.toPx(),
-            center = Offset(size.width * 0.56f, size.height * 0.12f),
-        )
-        drawCircle(
-            color = Color.White.copy(alpha = 0.45f),
-            radius = 2.dp.toPx(),
-            center = Offset(size.width * 0.82f, size.height * 0.52f),
-        )
-        // Soft wave along the bottom edge.
-        val wave = androidx.compose.ui.graphics.Path().apply {
-            moveTo(0f, size.height * 0.94f)
-            quadraticBezierTo(
-                size.width * 0.28f, size.height * 0.80f,
-                size.width * 0.55f, size.height * 0.94f,
-            )
-            quadraticBezierTo(
-                size.width * 0.80f, size.height * 1.06f,
-                size.width, size.height * 0.90f,
-            )
-        }
-        drawPath(
-            path = wave,
-            color = Color.White.copy(alpha = 0.16f),
-            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
         )
     }
 }
@@ -1436,12 +1330,8 @@ private fun HomeQuickEntryCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(4.dp)
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(entry.color, entry.color.shiftHue(-32f)),
-                    ),
-                ),
+                .height(3.dp)
+                .background(entry.color),
         )
         Column(modifier = Modifier.padding(16.dp)) {
             PIconChip(kind = entry.icon, color = entry.color, size = 40.dp)
@@ -1483,7 +1373,6 @@ private fun StatCard(value: String, label: String, modifier: Modifier = Modifier
 @Composable
 private fun MasteryBars(buckets: List<Int>) {
     val barColor = MaterialTheme.colorScheme.primary
-    val barColor2 = MaterialTheme.colorScheme.tertiary
     val baseline = MaterialTheme.colorScheme.outlineVariant
     val maxCount = (buckets.maxOrNull() ?: 0).coerceAtLeast(1)
     Canvas(modifier = Modifier.fillMaxWidth().height(96.dp)) {
@@ -1499,15 +1388,10 @@ private fun MasteryBars(buckets: List<Int>) {
             val barHeight = size.height * count / maxCount
             val visibleHeight = maxOf(barHeight, 4.dp.toPx())
             drawRoundRect(
-                brush = if (count == 0) {
-                    Brush.verticalGradient(
-                        listOf(
-                            baseline.copy(alpha = 0.55f),
-                            baseline.copy(alpha = 0.55f),
-                        ),
-                    )
+                color = if (count == 0) {
+                    baseline.copy(alpha = 0.55f)
                 } else {
-                    Brush.verticalGradient(listOf(barColor2, barColor))
+                    barColor
                 },
                 topLeft = Offset(
                     x = slot * index + (slot - barWidth) / 2f,

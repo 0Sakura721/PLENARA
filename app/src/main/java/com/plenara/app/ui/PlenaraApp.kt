@@ -1009,7 +1009,7 @@ private fun SidePanel(
             .navigationBarsPadding()
             .padding(horizontal = 14.dp, vertical = 14.dp),
     ) {
-        // Gradient hero header: tonal depth without blur.
+        // Flat hero header: solid accent block.
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1107,12 +1107,7 @@ private fun SidePanelItem(
             .padding(vertical = 2.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(
-                Brush.horizontalGradient(
-                    listOf(
-                        scheme.primary.copy(alpha = 0.22f * highlightState.value),
-                        scheme.primary.copy(alpha = 0.07f * highlightState.value),
-                    ),
-                ),
+                scheme.primary.copy(alpha = 0.14f * highlightState.value),
             )
             .border(
                 PDim.hairline,
@@ -1180,14 +1175,7 @@ private fun TabBadge(count: Int, modifier: Modifier = Modifier) {
                 scaleY = value
             }
             .clip(CircleShape)
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        MaterialTheme.colorScheme.primary,
-                        MaterialTheme.colorScheme.secondary,
-                    ),
-                ),
-            )
+            .background(MaterialTheme.colorScheme.primary)
             // Separation rim so the badge lifts off icon and bar alike.
             .border(
                 1.5.dp,
@@ -1280,33 +1268,10 @@ private fun FloatingBottomBar(
             .navigationBarsPadding()
             .padding(horizontal = 16.dp)
             .padding(bottom = 10.dp)
-            // v0.11.2: light bar goes near-opaque white porcelain with
-            // a defined outline rim and a restrained tinted shadow —
-            // the old 0.84-alpha warm container melted into the
-            // backdrop. Dark keeps the lifted ink tone steps.
-            .shadow(
-                elevation = if (dark) 9.dp else 7.dp,
-                shape = shape,
-                clip = false,
-                ambientColor = scheme.primary.copy(alpha = 0.10f),
-                spotColor = scheme.primary.copy(alpha = 0.18f),
-            )
+            // v0.11.3 flat: no shadow / no gradient — solid near-opaque
+            // surface with a hairline rim separates the bar.
             .clip(shape)
-            .background(
-                Brush.verticalGradient(
-                    if (dark) {
-                        listOf(
-                            scheme.surfaceContainerHigh.copy(alpha = 0.94f),
-                            scheme.surfaceContainer.copy(alpha = 0.92f),
-                        )
-                    } else {
-                        listOf(
-                            scheme.surfaceContainerLow.copy(alpha = 0.96f),
-                            scheme.surfaceContainer.copy(alpha = 0.94f),
-                        )
-                    },
-                ),
-            )
+            .background(scheme.surfaceContainerLow.copy(alpha = 0.97f))
             .border(
                 width = PDim.hairline,
                 color = scheme.outline.copy(alpha = if (dark) 0.45f else 0.55f),
@@ -1327,16 +1292,7 @@ private fun FloatingBottomBar(
                     .graphicsLayer { alpha = indicatorAlphaState.value }
                     .clip(RoundedCornerShape(50))
                     .background(
-                        Brush.horizontalGradient(
-                            listOf(
-                                scheme.primary.copy(
-                                    alpha = if (dark) 0.32f else 0.19f,
-                                ),
-                                scheme.tertiary.copy(
-                                    alpha = if (dark) 0.24f else 0.13f,
-                                ),
-                            ),
-                        ),
+                        scheme.primary.copy(alpha = if (dark) 0.28f else 0.16f),
                     )
                     .border(
                         width = PDim.hairline,
