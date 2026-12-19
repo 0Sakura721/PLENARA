@@ -6,6 +6,7 @@ import android.os.Looper
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import com.plenara.app.data.ConceptEntity
+import com.plenara.app.data.DeckEntity
 import com.plenara.app.data.ConceptEvidenceEntity
 import com.plenara.app.data.FlashcardEntity
 import com.plenara.app.data.HeaderEntry
@@ -96,6 +97,7 @@ class ExportImportRobolectricTest {
         dao.deleteAllReminders()
         dao.deleteAllDiagnosisRecords()
         dao.deleteAllWeeklyReports()
+        dao.deleteAllDecks()
     }
 
     /**
@@ -264,6 +266,15 @@ class ExportImportRobolectricTest {
                 masteryAfter = 0.7, createdAt = now, kind = "quiz", weight = 0.5,
             ),
         )
+        dao.insertDeck(
+            DeckEntity(title = "活讲义", createdAt = now, updatedAt = now),
+        )
+        dao.insertDeck(
+            DeckEntity(
+                title = "回收站讲义", createdAt = now, updatedAt = now,
+                deletedAt = now,
+            ),
+        )
         store.update {
             it.copy(
                 profiles = listOf(
@@ -321,7 +332,7 @@ class ExportImportRobolectricTest {
 
         val root = JSONObject(exported)
         assertEquals("PLENARA", root.getString("app"))
-        assertEquals(8, root.getInt("version"))
+        assertEquals(9, root.getInt("version"))
         assertEquals(listOf("活会话"), titles(root.getJSONArray("sessions")))
         assertEquals(
             "活草稿",
@@ -343,6 +354,7 @@ class ExportImportRobolectricTest {
         // 挂在回收站会话消息下的 quiz/plan 一并过滤。
         assertEquals(1, root.getJSONArray("quizAttempts").length())
         assertEquals(1, root.getJSONArray("planStates").length())
+        assertEquals(listOf("活讲义"), titles(root.getJSONArray("decks")))
         assertEquals(1, root.getJSONArray("concepts").length())
         assertEquals(1, root.getJSONArray("evidence").length())
 
@@ -417,6 +429,7 @@ class ExportImportRobolectricTest {
         assertEquals(listOf("活资料"), dao.allSourcesOnce().map { it.title })
         assertEquals(listOf("活错题"), dao.allWrongOnce().map { it.question })
         assertEquals(listOf("活卡"), dao.allCardsOnce().map { it.front })
+        assertEquals(listOf("活讲义"), dao.allDecksOnce().map { it.title })
         assertEquals(0, dao.countTrash())
         assertEquals(1, dao.allEvidenceOnce().size)
         assertEquals("函数", dao.allConceptsOnce().single().name)
