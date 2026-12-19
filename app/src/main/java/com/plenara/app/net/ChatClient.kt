@@ -1,6 +1,7 @@
 package com.plenara.app.net
 
 import com.plenara.app.agent.DeepSeek
+import com.plenara.app.agent.ThinkTags
 import com.plenara.app.data.ProviderSettings
 import com.plenara.app.data.normalizeBaseUrl
 import com.plenara.app.data.resolvedChatUrl
@@ -67,7 +68,7 @@ data class ModelParams(
      */
     val sendSamplingParams: Boolean = true,
     /** Ask streaming responses to include a final usage chunk. */
-    val includeUsage: Boolean = false,
+    val includeUsage: Boolean = true,
     // v0.6.0 additions; null/empty = omit the field entirely.
     val presencePenalty: Double? = null,
     val frequencyPenalty: Double? = null,
@@ -857,7 +858,23 @@ class ChatClient(
             if (data == "[DONE]") break
             val chunk = parseChunk(data) ?: continue
             if (chunk.model.isNotBlank()) model = chunk.model
-            if (chunk.usage.hasData) usage = chunk.usage
+            if (chunk.usage.hasData) {
+                usage = UsageInfo(
+                    promptTokens = maxOf(usage.promptTokens, chunk.usage.promptTokens),
+                    completionTokens = maxOf(
+                        usage.completionTokens, chunk.usage.completionTokens,
+                    ),
+                    reasoningTokens = maxOf(
+                        usage.reasoningTokens, chunk.usage.reasoningTokens,
+                    ),
+                    cacheHitTokens = maxOf(
+                        usage.cacheHitTokens, chunk.usage.cacheHitTokens,
+                    ),
+                    cacheMissTokens = maxOf(
+                        usage.cacheMissTokens, chunk.usage.cacheMissTokens,
+                    ),
+                )
+            }
             if (chunk.finishReason.isNotBlank()) finishReason = chunk.finishReason
             for (toolDelta in chunk.toolDeltas) {
                 val acc = toolAccumulators.getOrPut(toolDelta.index) {
@@ -889,9 +906,11 @@ class ChatClient(
         if (full.isEmpty() && reasoning.isEmpty() && toolCalls.isEmpty()) {
             throw ChatException("模型返回了空回复，请检查模型名称后重试。")
         }
+        val (visibleText, thinkText) = ThinkTags.split(full.toString())
         return CompletionResult(
-            text = full.toString(),
-            reasoning = reasoning.toString(),
+            text = visibleText,
+            reasoning = listOf(reasoning.toString(), thinkText)
+                .filter { it.isNotBlank() }.joinToString("\n"),
             usage = usage,
             model = model,
             toolCalls = toolCalls,
@@ -945,7 +964,9 @@ class ChatClient(
             content = fieldText(delta, "content")
                 .ifEmpty { fieldText(message, "content") },
             reasoning = fieldText(delta, "reasoning_content")
-                .ifEmpty { fieldText(message, "reasoning_content") },
+                .ifEmpty { fieldText(delta, "reasoning") }
+                .ifEmpty { fieldText(message, "reasoning_content") }
+                .ifEmpty { fieldText(message, "reasoning") },
             usage = usage,
             model = model,
             finishReason = finishReason,
@@ -1027,7 +1048,8 @@ class ChatClient(
             }
         CompletionResult(
             text = fieldText(message, "content"),
-            reasoning = fieldText(message, "reasoning_content"),
+            reasoning = fieldText(message, "reasoning_content")
+                .ifEmpty { fieldText(message, "reasoning") },
             usage = parseUsage(root.optJSONObject("usage")),
             model = root.optString("model"),
             toolCalls = toolCalls,
@@ -1054,9 +1076,26 @@ class ChatClient(
             reasoningTokens = completionDetails?.optInt("reasoning_tokens")
                 ?: outputDetails?.optInt("reasoning_tokens")
                 ?: 0,
-            cacheHitTokens = obj.optInt("prompt_cache_hit_tokens"),
-            cacheMissTokens = obj.optInt("prompt_cache_miss_tokens"),
+            cacheHitTokens = cacheHit(obj),
+            cacheMissTokens = cacheMiss(obj),
         )
+    }
+
+    private fun cacheHit(obj: JSONObject): Int {
+        val direct = obj.optInt("prompt_cache_hit_tokens")
+        if (direct > 0) return direct
+        // OpenAI-style: prompt_tokens_details.cached_tokens
+        return obj.optJSONObject("prompt_tokens_details")
+            ?.optInt("cached_tokens") ?: 0
+    }
+
+    private fun cacheMiss(obj: JSONObject): Int {
+        val direct = obj.optInt("prompt_cache_miss_tokens")
+        if (direct > 0) return direct
+        val prompt = obj.optInt("prompt_tokens")
+            .takeIf { it > 0 } ?: obj.optInt("input_tokens")
+        val hit = cacheHit(obj)
+        return if (prompt > 0 && hit > 0) (prompt - hit).coerceAtLeast(0) else 0
     }
 
     companion object {
