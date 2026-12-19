@@ -8379,6 +8379,9 @@ body.toRequestBody("application/json".toMediaType()),
                             title = title,
                             body = body,
                             note = obj.optString("note").trim(),
+                            script = BlockParser.parseSlideScript(
+                                obj.optJSONArray("script"),
+                            ),
                         ),
                     )
                 }
@@ -8393,6 +8396,21 @@ body.toRequestBody("application/json".toMediaType()),
                         put("title", slide.title)
                         put("body", slide.body)
                         put("note", slide.note)
+                        if (slide.script.isNotEmpty()) {
+                            put(
+                                "script",
+                                JSONArray().apply {
+                                    slide.script.forEach { step ->
+                                        put(
+                                            JSONObject().apply {
+                                                put("focus", step.focus)
+                                                put("say", step.say)
+                                            },
+                                        )
+                                    }
+                                },
+                            )
+                        }
                     },
                 )
             }
@@ -8546,8 +8564,11 @@ body.toRequestBody("application/json".toMediaType()),
                     }
                     appendLine(
                         "只输出一个 JSON 对象：{\"title\":\"页标题\"," +
-                            "\"body\":\"Markdown 正文，每页一个核心要点\"," +
-                            "\"note\":\"可照着朗读的讲授词\"}",
+                            "\"body\":\"Markdown 正文（段落间空行），每页一个核心要点\"," +
+                            "\"note\":\"整页讲授词\"," +
+                            "\"script\":[{\"focus\":0,\"say\":\"聚光标题时讲的话\"}," +
+                            "{\"focus\":1,\"say\":\"聚光第一段时讲的话\"}]}" +
+                            "。script 按元素顺序写满，say 为聚光该元素时的讲解词",
                     )
                 }
                 BackgroundTasks.updateProgress(app, taskId, 40, "模型生成中")
@@ -8605,6 +8626,7 @@ body.toRequestBody("application/json".toMediaType()),
             title = title,
             body = body,
             note = obj.optString("note").trim(),
+            script = BlockParser.parseSlideScript(obj.optJSONArray("script")),
         )
     }
 
@@ -8811,8 +8833,12 @@ body.toRequestBody("application/json".toMediaType()),
                         appendLine("深度：${draft.depthLabel}。只讲本节，不要重复其他节。")
                         append(
                             "只输出一个 JSON 对象：{\"title\":\"页标题\"," +
-                                "\"body\":\"Markdown 正文，适合对比用表格，" +
-                                "公式用 LaTeX\",\"note\":\"可照着朗读的讲授词\"}",
+                                "\"body\":\"Markdown 正文（段落间空行），适合对比用表格，" +
+                                "公式用 LaTeX\",\"note\":\"整页讲授词\"," +
+                                "\"script\":[{\"focus\":0,\"say\":\"聚光标题时讲的话\"}," +
+                                "{\"focus\":1,\"say\":\"聚光第一段时讲的话\"}]}" +
+                                "。script 按元素顺序写满：focus 0=标题，1 起为 body 段落，" +
+                                "say 是聚光该元素时朗读的讲解词",
                         )
                     }
                     val raw = slotOneShot(ModelSlot.CONTENT, prompt, 120_000)
@@ -8891,6 +8917,21 @@ body.toRequestBody("application/json".toMediaType()),
                                         put("title", slide.title)
                                         put("body", slide.body)
                                         put("note", slide.note)
+                                        if (slide.script.isNotEmpty()) {
+                                            put(
+                                                "script",
+                                                JSONArray().apply {
+                                                    slide.script.forEach { step ->
+                                                        put(
+                                                            JSONObject().apply {
+                                                                put("focus", step.focus)
+                                                                put("say", step.say)
+                                                            },
+                                                        )
+                                                    }
+                                                },
+                                            )
+                                        }
                                     },
                                 )
                             }
