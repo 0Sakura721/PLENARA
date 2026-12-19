@@ -555,12 +555,13 @@ interface PlenaraDao {
     @Query("UPDATE sessions SET autoDeleteDays = :days WHERE id = :id")
     suspend fun setSessionAutoDelete(id: Long, days: Int): Int
 
-    /** Total trash items across the four soft-deletable tables. */
+    /** Total trash items across the five soft-deletable tables. */
     @Query(
         "SELECT (SELECT COUNT(*) FROM sessions WHERE deletedAt > 0) + " +
             "(SELECT COUNT(*) FROM sources WHERE deletedAt > 0) + " +
             "(SELECT COUNT(*) FROM wrong_answers WHERE deletedAt > 0) + " +
-            "(SELECT COUNT(*) FROM flashcards WHERE deletedAt > 0)",
+            "(SELECT COUNT(*) FROM flashcards WHERE deletedAt > 0) + " +
+            "(SELECT COUNT(*) FROM decks WHERE deletedAt > 0)",
     )
     suspend fun countTrash(): Int
 
@@ -595,6 +596,103 @@ interface PlenaraDao {
 
     @Query("SELECT COUNT(*) FROM concepts")
     suspend fun countConcepts(): Int
+
+    // ---- DB v9: decks （讲义库，大纲先行） ----
+    // Soft delete mirrors the v8 trash tables: observe* hides trashed
+    // rows, deckById stays unfiltered for trash preview / restore, and
+    // deleteDeck is the hard "delete forever" path. Outline / pages are
+    // rewritten as whole JSON by the caller (single-page regenerate and
+    // reorder both land as one updateDeckPages), so a half-written page
+    // can never be observed.
+
+    @Query(
+        "SELECT * FROM decks WHERE deletedAt = 0 " +
+            "ORDER BY updatedAt DESC, id DESC",
+    )
+    fun observeDecks(): Flow<List<DeckEntity>>
+
+    /** Live decks that originated from one session, newest first. */
+    @Query(
+        "SELECT * FROM decks WHERE deletedAt = 0 AND sessionId = :sessionId " +
+            "ORDER BY updatedAt DESC, id DESC",
+    )
+    fun observeDecksForSession(sessionId: Long): Flow<List<DeckEntity>>
+
+    @Query(
+        "SELECT * FROM decks WHERE deletedAt > 0 " +
+            "ORDER BY deletedAt DESC, id DESC",
+    )
+    fun observeTrashDecks(): Flow<List<DeckEntity>>
+
+    @Query("SELECT * FROM decks WHERE id = :id")
+    suspend fun deckById(id: Long): DeckEntity?
+
+    @Insert
+    suspend fun insertDeck(deck: DeckEntity): Long
+
+    @Update
+    suspend fun updateDeck(deck: DeckEntity)
+
+    /** Hard delete (trash "delete forever"); UI delete is soft. */
+    @Query("DELETE FROM decks WHERE id = :id")
+    suspend fun deleteDeck(id: Long)
+
+    @Query("UPDATE decks SET deletedAt = :now WHERE id = :id AND deletedAt = 0")
+    suspend fun softDeleteDeck(id: Long, now: Long): Int
+
+    @Query("UPDATE decks SET deletedAt = 0 WHERE id = :id")
+    suspend fun restoreDeck(id: Long): Int
+
+    @Query("DELETE FROM decks WHERE deletedAt > 0 AND deletedAt <= :cutoff")
+    suspend fun purgeExpiredTrashDecks(cutoff: Long): Int
+
+    @Query("SELECT COUNT(*) FROM decks WHERE deletedAt > 0")
+    suspend fun countTrashDecks(): Int
+
+    @Query("SELECT COUNT(*) FROM decks WHERE deletedAt = 0")
+    suspend fun countLiveDecks(): Int
+
+    @Query("UPDATE decks SET title = :title, updatedAt = :now WHERE id = :id")
+    suspend fun renameDeck(id: Long, title: String, now: Long): Int
+
+    /** Outline-first step 1: persist the outline before any page exists. */
+    @Query(
+        "UPDATE decks SET outlineJson = :outlineJson, status = :status, " +
+            "updatedAt = :now WHERE id = :id",
+    )
+    suspend fun updateDeckOutline(
+        id: Long,
+        outlineJson: String,
+        status: String,
+        now: Long,
+    ): Int
+
+    /**
+     * Outline-first step 2 / single-page regenerate / reorder: replace
+     * the whole pages JSON and status atomically in one row update.
+     */
+    @Query(
+        "UPDATE decks SET pagesJson = :pagesJson, status = :status, " +
+            "updatedAt = :now WHERE id = :id",
+    )
+    suspend fun updateDeckPages(
+        id: Long,
+        pagesJson: String,
+        status: String,
+        now: Long,
+    ): Int
+
+    @Query(
+        "UPDATE decks SET status = :status, updatedAt = :now WHERE id = :id",
+    )
+    suspend fun setDeckStatus(id: Long, status: String, now: Long): Int
+
+    /** Export / import: every row, trash included (caller filters). */
+    @Query("SELECT * FROM decks ORDER BY id ASC")
+    suspend fun allDecksOnce(): List<DeckEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDeckWithId(deck: DeckEntity): Long
 
     // ---- Clear all ----
 
@@ -648,6 +746,9 @@ interface PlenaraDao {
 
     @Query("DELETE FROM weekly_reports")
     suspend fun deleteAllWeeklyReports()
+
+    @Query("DELETE FROM decks")
+    suspend fun deleteAllDecks()
 }
 
 /** DB v7: evidence aggregate per concept (Room POJO). */

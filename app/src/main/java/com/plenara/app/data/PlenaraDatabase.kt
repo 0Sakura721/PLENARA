@@ -26,8 +26,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ReminderEntity::class,
         DiagnosisRecordEntity::class,
         WeeklyReportEntity::class,
+        DeckEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false,
 )
 abstract class PlenaraDatabase : RoomDatabase() {
@@ -332,6 +333,37 @@ abstract class PlenaraDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v8 -> v9: decks table （讲义库）. Purely additive: one new
+         * table plus its sessionId / deletedAt indices; no existing
+         * table is touched and all v8 data is preserved. sessionId
+         * has no foreign key on purpose (deck assets outlive their
+         * origin session), so no FK clause here either.
+         */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS decks (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "title TEXT NOT NULL, sessionId INTEGER, " +
+                        "status TEXT NOT NULL DEFAULT 'ready', " +
+                        "outlineJson TEXT NOT NULL DEFAULT '[]', " +
+                        "pagesJson TEXT NOT NULL DEFAULT '[]', " +
+                        "createdAt INTEGER NOT NULL, " +
+                        "updatedAt INTEGER NOT NULL, " +
+                        "deletedAt INTEGER NOT NULL DEFAULT 0)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_decks_sessionId " +
+                        "ON decks (sessionId)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_decks_deletedAt " +
+                        "ON decks (deletedAt)",
+                )
+            }
+        }
+
         @Volatile
         private var instance: PlenaraDatabase? = null
 
@@ -344,9 +376,10 @@ abstract class PlenaraDatabase : RoomDatabase() {
                 ).addMigrations(
                     MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
                     MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
+                    MIGRATION_8_9,
                 )
                     // Last resort only (e.g. downgrade / unknown version):
-                    // the 2->3 .. 7->8 paths above preserve all data.
+                    // the 2->3 .. 8->9 paths above preserve all data.
                     .fallbackToDestructiveMigration()
                     .build().also { instance = it }
             }

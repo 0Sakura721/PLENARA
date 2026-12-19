@@ -385,3 +385,69 @@ data class WeeklyReportEntity(
     /** Optional model commentary; null = pure local report. */
     val modelComment: String? = null,
 )
+
+/**
+ * DB v9 讲义生成状态（大纲先行）：先落大纲、再逐页填充。
+ * 取值存 decks.status。
+ */
+object DeckStatus {
+    /** 只有大纲，页面尚未生成。 */
+    const val OUTLINE = "outline"
+
+    /** 页面生成中（pagesJson 可能只填了一部分）。 */
+    const val GENERATING = "generating"
+
+    /** 页面已生成完，可直接打开。 */
+    const val READY = "ready"
+
+    /** 生成失败；outlineJson 保留，可按大纲重试。 */
+    const val FAILED = "failed"
+
+    val ALL: List<String> = listOf(OUTLINE, GENERATING, READY, FAILED)
+
+    fun label(status: String): String = when (status) {
+        OUTLINE -> "大纲待生成"
+        GENERATING -> "生成中"
+        FAILED -> "生成失败"
+        else -> "已就绪"
+    }
+}
+
+/**
+ * DB v9: one saved slide deck （讲义资产）, independent of the chat
+ * message that produced it. Outline-first generation writes
+ * [outlineJson] with status=outline, then fills [pagesJson] page by
+ * page (status generating -> ready), so a deck survives interruption
+ * and single pages can be regenerated / reordered without redoing
+ * the whole deck.
+ *
+ * [outlineJson]: JSON array of {"title","goal"} (goal optional).
+ * [pagesJson]: JSON array of {"title","body","note"}, the same slide
+ * shape as a plenara-deck block, so existing deck rendering / export
+ * code can consume it unchanged.
+ *
+ * [sessionId] is provenance only, deliberately NOT a foreign key:
+ * deleting (or trashing) the origin session must not destroy the
+ * deck asset. Null = created outside a session.
+ */
+@Entity(
+    tableName = "decks",
+    indices = [Index("sessionId"), Index("deletedAt")],
+)
+data class DeckEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    /** Origin session id, provenance only (no FK); null = standalone. */
+    val sessionId: Long? = null,
+    /** One of [DeckStatus]. */
+    @ColumnInfo(defaultValue = "'ready'")
+    val status: String = DeckStatus.READY,
+    /** JSON array of {"title","goal"} outline entries. */
+    @ColumnInfo(defaultValue = "'[]'") val outlineJson: String = "[]",
+    /** JSON array of {"title","body","note"} pages (plenara-deck shape). */
+    @ColumnInfo(defaultValue = "'[]'") val pagesJson: String = "[]",
+    val createdAt: Long,
+    val updatedAt: Long,
+    /** DB v9: soft-delete time (trash); 0 = live. */
+    @ColumnInfo(defaultValue = "0") val deletedAt: Long = 0,
+)

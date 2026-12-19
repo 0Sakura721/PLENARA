@@ -93,6 +93,33 @@ data class TutorProfile(
     }
 }
 
+/**
+ * Model slots (v0.12): different lesson-generation stages may use
+ * different provider profiles (e.g. a fast model for the outline, a
+ * strong one for content, a cheap one for quizzes). A blank slot id in
+ * [AppPreferences] means "follow the active profile".
+ */
+enum class ModelSlot(val key: String, val label: String) {
+    OUTLINE("outline", "大纲"),
+    CONTENT("content", "内容"),
+    QUIZ("quiz", "出题"),
+    TTS("tts", "语音"),
+}
+
+/**
+ * One user folder in the source library （资料文件夹， v0.12). Folders
+ * live in preferences (not the database): [AppPreferences.sourceFolders]
+ * holds the folder list and
+ * [AppPreferences.sourceFolderBySourceId] maps source id -> folder id,
+ * so grouping needs no schema migration.
+ */
+data class SourceFolder(
+    val id: String,
+    val name: String,
+    /** ARGB accent color for the folder chip / header. */
+    val colorArgb: Long = 0xFF0E7C86,
+)
+
 /** All user-customizable app preferences, persisted as one JSON string. */
 data class AppPreferences(
     /** "system" / "light" / "dark". */
@@ -241,10 +268,100 @@ data class AppPreferences(
     val appLockTimeoutMinutes: Int = 0,
     /** FLAG_SECURE: block screenshots / recents preview. */
     val flagSecureEnabled: Boolean = false,
+    // ---- v0.12: model slots + source folders ----
+    /**
+     * Provider profile id for the outline stage; blank = follow
+     * [activeProfileId]. See [ModelSlot] / [profileForSlot].
+     */
+    val modelSlotOutlineProfileId: String = "",
+    /** Provider profile id for lesson content; blank = follow active. */
+    val modelSlotContentProfileId: String = "",
+    /** Provider profile id for quiz generation; blank = follow active. */
+    val modelSlotQuizProfileId: String = "",
+    /** Provider profile id for TTS / narration; blank = follow active. */
+    val modelSlotTtsProfileId: String = "",
+    /** Source-library folders, in display order (capped at 50). */
+    val sourceFolders: List<SourceFolder> = emptyList(),
+    /** Source id -> folder id; sources absent here are ungrouped. */
+    val sourceFolderBySourceId: Map<Long, String> = emptyMap(),
+    // ---- v0.12 integration: PBL / roundtable classmate / quiz results ----
+    /** PBL projects JSON (shape owned by agent.PblProjects.listToJson). */
+    val pblProjectsJson: String = "",
+    /** AI classmate joins the roundtable (default off, v0.12). */
+    val roundtableClassmateEnabled: Boolean = false,
+    /**
+     * Graded new-type quiz results by message id (JSON object, shape
+     * owned by the ViewModel) so multiple/fill/short answers restore
+     * after process death; single-choice keeps using quiz_attempts.
+     */
+    val quizResultsJson: String = "{}",
 ) {
     /** The active profile, falling back to the first one if the id is stale. */
     fun activeProfile(): ProviderProfile? =
         profiles.firstOrNull { it.id == activeProfileId } ?: profiles.firstOrNull()
+
+    /** Configured profile id for [slot]; blank means follow the active one. */
+    fun modelSlotProfileId(slot: ModelSlot): String = when (slot) {
+        ModelSlot.OUTLINE -> modelSlotOutlineProfileId
+        ModelSlot.CONTENT -> modelSlotContentProfileId
+        ModelSlot.QUIZ -> modelSlotQuizProfileId
+        ModelSlot.TTS -> modelSlotTtsProfileId
+    }.trim()
+
+    /**
+     * Profile to use for [slot]: the slot's own profile when configured
+     * and still present, otherwise [activeProfile] (so deleting a
+     * profile never breaks a stage).
+     */
+    fun profileForSlot(slot: ModelSlot): ProviderProfile? {
+        val slotId = modelSlotProfileId(slot)
+        if (slotId.isNotEmpty()) {
+            profiles.firstOrNull { it.id == slotId }?.let { return it }
+        }
+        return activeProfile()
+    }
+
+    /** Copy with [slot] pointed at [profileId] (blank = follow active). */
+    fun withModelSlot(slot: ModelSlot, profileId: String): AppPreferences {
+        val cleaned = profileId.trim().take(128)
+        return when (slot) {
+            ModelSlot.OUTLINE -> copy(modelSlotOutlineProfileId = cleaned)
+            ModelSlot.CONTENT -> copy(modelSlotContentProfileId = cleaned)
+            ModelSlot.QUIZ -> copy(modelSlotQuizProfileId = cleaned)
+            ModelSlot.TTS -> copy(modelSlotTtsProfileId = cleaned)
+        }
+    }
+
+    /** Folder containing [sourceId], or null when ungrouped / stale. */
+    fun sourceFolderOf(sourceId: Long): SourceFolder? {
+        val folderId = sourceFolderBySourceId[sourceId] ?: return null
+        return sourceFolders.firstOrNull { it.id == folderId }
+    }
+
+    /**
+     * Copy with [sourceId] moved into [folderId] (null/blank/unknown
+     * folder = ungrouped). Pure; the caller persists via updatePrefs.
+     */
+    fun withSourceInFolder(
+        sourceId: Long,
+        folderId: String?,
+    ): AppPreferences {
+        val target = folderId?.trim().orEmpty()
+        val next = sourceFolderBySourceId.toMutableMap()
+        if (target.isEmpty() || sourceFolders.none { it.id == target }) {
+            next.remove(sourceId)
+        } else {
+            next[sourceId] = target
+        }
+        return copy(sourceFolderBySourceId = next)
+    }
+
+    /** Copy without folder [folderId]; its sources become ungrouped. */
+    fun withoutSourceFolder(folderId: String): AppPreferences = copy(
+        sourceFolders = sourceFolders.filterNot { it.id == folderId },
+        sourceFolderBySourceId = sourceFolderBySourceId
+            .filterValues { it != folderId },
+    )
 
     companion object {
         val DEFAULT_QUICK_PROMPTS: List<String> = listOf(
@@ -256,6 +373,49 @@ data class AppPreferences(
             "做成闪卡",
         )
     }
+}
+
+private const val MAX_SOURCE_FOLDERS = 50
+private const val MAX_SOURCE_FOLDER_ASSIGNMENTS = 2_000
+
+/** Trims / caps a stored model-slot profile id; non-strings become blank. */
+private fun cleanSlotProfileId(value: Any?): String =
+    (value as? String)?.trim()?.take(128) ?: ""
+
+/**
+ * Normalizes a folder list for storage: trims, caps name/id length,
+ * drops blanks and duplicate ids/names, caps the count. Applied on
+ * both write and read so a hand-edited or stale payload stays sane.
+ */
+private fun cleanSourceFolders(folders: List<SourceFolder>): List<SourceFolder> {
+    val seenIds = HashSet<String>()
+    val seenNames = HashSet<String>()
+    return buildList {
+        for (folder in folders) {
+            if (size >= MAX_SOURCE_FOLDERS) break
+            val name = folder.name.trim().take(40)
+            if (name.isEmpty()) continue
+            val id = folder.id.trim().take(64).ifBlank { name }
+            if (!seenIds.add(id) || !seenNames.add(name.lowercase())) continue
+            add(SourceFolder(id = id, name = name, colorArgb = folder.colorArgb))
+        }
+    }
+}
+
+/** Keeps only assignments pointing at a known folder; caps the count. */
+private fun cleanSourceFolderAssignments(
+    assignments: Map<Long, String>,
+    folders: List<SourceFolder>,
+): Map<Long, String> {
+    val folderIds = folders.mapTo(HashSet()) { it.id }
+    if (folderIds.isEmpty()) return emptyMap()
+    val out = LinkedHashMap<Long, String>()
+    for ((sourceId, folderId) in assignments) {
+        if (out.size >= MAX_SOURCE_FOLDER_ASSIGNMENTS) break
+        val cleaned = folderId.trim()
+        if (sourceId > 0 && cleaned in folderIds) out[sourceId] = cleaned
+    }
+    return out
 }
 
 fun AppPreferences.toJson(): String {
@@ -401,6 +561,54 @@ fun AppPreferences.toJson(): String {
         appLockTimeoutMinutes.takeIf { it in setOf(0, 1, 5) } ?: 0,
     )
     root.put("flagSecureEnabled", flagSecureEnabled)
+    root.put(
+        "modelSlotOutlineProfileId",
+        cleanSlotProfileId(modelSlotOutlineProfileId),
+    )
+    root.put(
+        "modelSlotContentProfileId",
+        cleanSlotProfileId(modelSlotContentProfileId),
+    )
+    root.put("modelSlotQuizProfileId", cleanSlotProfileId(modelSlotQuizProfileId))
+    root.put("modelSlotTtsProfileId", cleanSlotProfileId(modelSlotTtsProfileId))
+    val cleanedFolders = cleanSourceFolders(sourceFolders)
+    root.put(
+        "sourceFolders",
+        JSONArray().apply {
+            cleanedFolders.forEach { folder ->
+                put(
+                    JSONObject().apply {
+                        put("id", folder.id)
+                        put("name", folder.name)
+                        put("colorArgb", folder.colorArgb)
+                    },
+                )
+            }
+        },
+    )
+    root.put(
+        "pblProjectsJson",
+        pblProjectsJson.takeIf {
+            runCatching { JSONObject(it).optJSONArray("projects") != null }
+                .getOrDefault(false)
+        } ?: "",
+    )
+    root.put("roundtableClassmateEnabled", roundtableClassmateEnabled)
+    root.put(
+        "quizResultsJson",
+        quizResultsJson.takeIf {
+            runCatching { JSONObject(it) }.isSuccess
+        } ?: "{}",
+    )
+    root.put(
+        "sourceFolderBySourceId",
+        JSONObject().apply {
+            cleanSourceFolderAssignments(sourceFolderBySourceId, cleanedFolders)
+                .forEach { (sourceId, folderId) ->
+                    put(sourceId.toString(), folderId)
+                }
+        },
+    )
     return root.toString()
 }
 
@@ -484,6 +692,57 @@ fun appPreferencesFromJson(json: String): AppPreferences {
             }
         }.takeIf { it.isNotEmpty() }
     } ?: defaults.tutors
+
+    // v0.12 source folders. Tolerant shapes: folder entries may be
+    // objects {id,name,colorArgb} or bare name strings; assignments may
+    // be an object {sourceId: folderId} or an array of
+    // {sourceId, folderId}. Anything else degrades to ungrouped.
+    val sourceFolders = cleanSourceFolders(
+        root.optJSONArray("sourceFolders")?.let { array ->
+            buildList {
+                for (i in 0 until array.length()) {
+                    when (val item = array.opt(i)) {
+                        is JSONObject -> add(
+                            SourceFolder(
+                                id = item.optString("id"),
+                                name = item.optString("name"),
+                                colorArgb = item.optLong(
+                                    "colorArgb",
+                                    0xFF0E7C86,
+                                ),
+                            ),
+                        )
+                        is String -> add(
+                            SourceFolder(id = item, name = item),
+                        )
+                        else -> Unit
+                    }
+                }
+            }
+        } ?: defaults.sourceFolders,
+    )
+    val rawAssignments = LinkedHashMap<Long, String>()
+    root.optJSONObject("sourceFolderBySourceId")?.let { obj ->
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val sourceId = key.toLongOrNull() ?: continue
+            val folderId = obj.opt(key) as? String ?: continue
+            rawAssignments[sourceId] = folderId
+        }
+    }
+    if (rawAssignments.isEmpty()) {
+        root.optJSONArray("sourceFolderBySourceId")?.let { array ->
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val sourceId = obj.optLong("sourceId", 0L)
+                val folderId = obj.opt("folderId") as? String ?: continue
+                if (sourceId > 0) rawAssignments[sourceId] = folderId
+            }
+        }
+    }
+    val sourceFolderBySourceId =
+        cleanSourceFolderAssignments(rawAssignments, sourceFolders)
 
     return AppPreferences(
         themeMode = str("themeMode", defaults.themeMode),
@@ -625,5 +884,27 @@ fun appPreferencesFromJson(json: String): AppPreferences {
         ).takeIf { it in setOf(0, 1, 5) }
             ?: defaults.appLockTimeoutMinutes,
         flagSecureEnabled = bool("flagSecureEnabled", defaults.flagSecureEnabled),
+        modelSlotOutlineProfileId =
+            cleanSlotProfileId(root.opt("modelSlotOutlineProfileId")),
+        modelSlotContentProfileId =
+            cleanSlotProfileId(root.opt("modelSlotContentProfileId")),
+        modelSlotQuizProfileId =
+            cleanSlotProfileId(root.opt("modelSlotQuizProfileId")),
+        modelSlotTtsProfileId =
+            cleanSlotProfileId(root.opt("modelSlotTtsProfileId")),
+        sourceFolders = sourceFolders,
+        sourceFolderBySourceId = sourceFolderBySourceId,
+        pblProjectsJson = str("pblProjectsJson", defaults.pblProjectsJson)
+            .takeIf {
+                runCatching { JSONObject(it).optJSONArray("projects") != null }
+                    .getOrDefault(false)
+            } ?: defaults.pblProjectsJson,
+        roundtableClassmateEnabled = bool(
+            "roundtableClassmateEnabled",
+            defaults.roundtableClassmateEnabled,
+        ),
+        quizResultsJson = str("quizResultsJson", defaults.quizResultsJson)
+            .takeIf { runCatching { JSONObject(it) }.isSuccess }
+            ?: defaults.quizResultsJson,
     )
 }
