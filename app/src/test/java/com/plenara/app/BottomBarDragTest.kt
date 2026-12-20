@@ -22,5 +22,8 @@ class BottomBarDragTest {
         assertEquals(2, bottomBarTabIndexForOffset(240f, 100f, 4))
         assertEquals(3, bottomBarTabIndexForOffset(999f, 100f, 4))
         assertEquals(0, bottomBarTabIndexForOffset(-999f, 100f, 4))
+        // Five-tab bar: 问老师 is the center tab (index 2).
+        assertEquals(2, bottomBarTabIndexForOffset(200f, 100f, 5))
+        assertEquals(400f, clampBottomBarOffset(999f, 100f, 5), 0.001f)
     }
 }
