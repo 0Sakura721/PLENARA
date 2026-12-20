@@ -233,6 +233,9 @@ private fun PlenaraAppContent(
     // Screens pad their scrollable content / chat input by this much so
     // nothing hides behind the floating pill bar.
     val bottomBarInset = if (floatingBar) 96.dp else 0.dp
+    // Classic-bar live scrubbing (v0.14.6): bar width for mapping
+    // finger x to a tab while sliding across the classic bar.
+    var classicBarWidthPx by remember { mutableIntStateOf(0) }
 
     // Keep-alive navigation: a tab (or sources) mounts on first visit
     // and then stays composed, preserving scroll / input state. Only
@@ -507,6 +510,32 @@ private fun PlenaraAppContent(
                         color = MaterialTheme.colorScheme.outlineVariant,
                     )
                     NavigationBar(
+                        modifier = Modifier
+                            .onSizeChanged { classicBarWidthPx = it.width }
+                            .pointerInput(classicBarWidthPx) {
+                                if (classicBarWidthPx <= 0) return@pointerInput
+                                val itemWidthPx =
+                                    classicBarWidthPx / visibleTabs.size.toFloat()
+                                var lastScrubIndex = -1
+                                detectHorizontalDragGestures(
+                                    onDragStart = { lastScrubIndex = -1 },
+                                ) { change, _ ->
+                                    change.consume()
+                                    // Finger x -> indicator-offset space
+                                    // (subtract half a tab) so nearest-
+                                    // tab rounding = tab under finger.
+                                    val scrub = bottomBarScrubIndex(
+                                        lastScrubIndex,
+                                        change.position.x - itemWidthPx / 2f,
+                                        itemWidthPx,
+                                        visibleTabs.size,
+                                    )
+                                    if (scrub != null) {
+                                        lastScrubIndex = scrub
+                                        selectFromBar(visibleTabs[scrub])
+                                    }
+                                }
+                            },
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         tonalElevation = 0.dp,
                         // Freeze height across IME animation so the
@@ -1458,6 +1487,24 @@ internal fun bottomBarTabIndexForOffset(offsetPx: Float, itemWidthPx: Float, cou
 }
 
 /**
+ * Live scrubbing (v0.14.6, WeChat-style): while the finger slides
+ * across the bar, returns the tab index to select *now* when the
+ * nearest tab changed, or null to avoid re-selecting the same tab.
+ * [previousIndex] may be -1 (e.g. sources overlay showing) so the
+ * first movement always selects.
+ */
+internal fun bottomBarScrubIndex(
+    previousIndex: Int,
+    offsetPx: Float,
+    itemWidthPx: Float,
+    count: Int,
+): Int? {
+    if (itemWidthPx <= 0f || count <= 0) return null
+    val index = bottomBarTabIndexForOffset(offsetPx, itemWidthPx, count)
+    return if (index != previousIndex) index else null
+}
+
+/**
  * Telegram-style floating pill bottom bar: a rounded-full translucent
  * bar hovering above the bottom edge with side margins. A shared
  * gradient indicator pill springs between tabs; the selected icon
@@ -1489,11 +1536,19 @@ private fun FloatingBottomBar(
     val shape = RoundedCornerShape(50)
     var barWidthPx by remember { mutableIntStateOf(0) }
     val itemWidthPx = if (barWidthPx > 0) barWidthPx / visibleTabs.size.toFloat() else 0f
-    // Telegram-style finger sliding (v0.14.1): dragging horizontally
-    // across the pill moves the indicator with the finger (relative,
-    // clamped); release selects the nearest tab and settles <=160ms.
+    // Finger sliding (v0.14.1) + live page scrubbing (v0.14.6,
+    // WeChat-style): dragging across the pill moves the indicator
+    // with the finger and selects each tab the moment the finger
+    // crosses into it — the page switches mid-drag, not on release.
+    // Fight avoidance: while dragging, indicatorOffsetPx is purely
+    // dragOffsetPx (finger-driven) and the settle LaunchedEffect is
+    // guarded by !dragging, so onSelect changing `tab` mid-drag only
+    // retargets a dormant animation; pointerInput keys
+    // (imeVisible, itemWidthPx) don't change on tab switch, so the
+    // gesture and dragOffsetPx are never reset mid-drag.
     val indicatorAnim = remember { Animatable(0f) }
     var dragging by remember { mutableStateOf(false) }
+    var lastLiveIndex by remember { mutableIntStateOf(-1) }
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }
     var settleNonce by remember { mutableIntStateOf(0) }
     var settleFromPx by remember { mutableFloatStateOf(0f) }
@@ -1595,17 +1650,31 @@ private fun FloatingBottomBar(
                             dragOffsetPx = clampBottomBarOffset(
                                 startIndicator, itemWidthPx, visibleTabs.size,
                             )
+                            // Sources overlay: no tab is current, so
+                            // the first movement selects live.
+                            lastLiveIndex = if (showSources) {
+                                -1
+                            } else {
+                                bottomBarTabIndexForOffset(
+                                    dragOffsetPx, itemWidthPx, visibleTabs.size,
+                                )
+                            }
                         },
                         onDragEnd = {
+                            // Page already scrubbed live; release
+                            // only settles the capsule.
                             val index = bottomBarTabIndexForOffset(
                                 dragOffsetPx, itemWidthPx, visibleTabs.size,
                             )
                             settleFromPx = dragOffsetPx
                             dragging = false
-                            onSelect(visibleTabs[index])
+                            if (index != lastLiveIndex) {
+                                onSelect(visibleTabs[index])
+                            }
                             settleNonce++
                         },
                         onDragCancel = {
+                            // Keep the page scrubbed to; just settle.
                             settleFromPx = dragOffsetPx
                             dragging = false
                             settleNonce++
@@ -1618,6 +1687,16 @@ private fun FloatingBottomBar(
                             itemWidthPx,
                             visibleTabs.size,
                         )
+                        val scrub = bottomBarScrubIndex(
+                            lastLiveIndex,
+                            dragOffsetPx,
+                            itemWidthPx,
+                            visibleTabs.size,
+                        )
+                        if (scrub != null) {
+                            lastLiveIndex = scrub
+                            onSelect(visibleTabs[scrub])
+                        }
                     }
                 },
             // No spacing: equal weights keep the sliding indicator
