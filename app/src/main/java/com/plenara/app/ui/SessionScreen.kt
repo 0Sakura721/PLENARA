@@ -316,6 +316,7 @@ suspend fun focusComposerInput() {
 var showHistory by remember { mutableStateOf(false)}
     androidx.activity.compose.BackHandler(showHistory && LocalPageVisible.current) { showHistory = false }
 var showControlSheet by remember { mutableStateOf(false)}
+var showModelSheet by remember { mutableStateOf(false)}
 var showAttachSheet by remember { mutableStateOf(false)}
 var showWholeLessonForm by remember { mutableStateOf(false)}
 var wholeLessonTopic by remember { mutableStateOf("")}
@@ -765,46 +766,51 @@ modifier = Modifier
 .padding(start = 14.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
 verticalAlignment = Alignment.CenterVertically,
 ) {
-GradientRingAvatar(name = headerTitle, size = 38.dp, accentArgb = prefs.accentColor)
-Spacer(Modifier.width(11.dp))
-Column(modifier = Modifier.weight(1f)) {
+// v0.16 状态胶囊：绿点 + 会话名 + 模式，点按展开/收起历史。
+Row(
+modifier = Modifier
+.weight(1f)
+.clip(CircleShape)
+.background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.58f))
+.border(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.34f), CircleShape)
+.plenaraPressScaleClickable(prefs.motionLevel) {
+if (!showSessionPane) showHistory = !showHistory
+}
+.padding(horizontal = 13.dp, vertical = 8.dp),
+verticalAlignment = Alignment.CenterVertically,
+) {
+Box(
+modifier = Modifier.size(8.dp).clip(CircleShape)
+.background(if (isStreaming) MaterialTheme.colorScheme.primary else Color(0xFF2FBF71)),
+)
+Spacer(Modifier.width(8.dp))
+Column(modifier = Modifier.weight(1f, fill = false)) {
 Text(
 text = headerTitle,
-style = MaterialTheme.typography.titleMedium
-.copy(letterSpacing = (-0.2).sp),
+style = MaterialTheme.typography.titleSmall.copy(letterSpacing = (-0.2).sp),
 fontWeight = FontWeight.SemiBold,
 maxLines = 1,
 overflow = TextOverflow.Ellipsis,
 )
 Text(
 text = headerSubtitle,
-style = MaterialTheme.typography.bodySmall
-.copy(fontSize = 12.sp, lineHeight = 15.sp),
-color = MaterialTheme.colorScheme.onSurfaceVariant
-.copy(alpha = 0.88f),
+style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 13.sp),
+color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f),
 maxLines = 1,
 overflow = TextOverflow.Ellipsis,
-modifier = Modifier.padding(top = 1.dp),
 )
 }
-if (!showSessionPane) {
+}
+Spacer(Modifier.width(8.dp))
+// v0.16 模型胶囊：当前模型 + 思考深度，点开选择模型面板。
 HeaderPillButton(
-text = if (showHistory) "收起" else "历史",
-motionLevel = prefs.motionLevel,
-) { showHistory = !showHistory }
-Spacer(Modifier.width(6.dp))
-HeaderPillButton(
-text = "新建",
+text = (if (effectiveModel.isBlank()) "选择模型" else
+    if (isDeepSeek) DeepSeek.displayName(effectiveModel) else effectiveModel) +
+    " · 思考" + DeepSeek.thinkingLabel(prefs.deepSeekThinking) + " ▾",
 primary = true,
-enabled = !isStreaming,
 motionLevel = prefs.motionLevel,
-) {
-flushCurrentDraft()
-viewModel.newSession()
-showHistory = false
-}
+) { if (effectiveConfigured) showModelSheet = true else showSetupWizard = true }
 Spacer(Modifier.width(6.dp))
-}
 Box {
 HeaderPillButton(
 text = "更多",
@@ -814,6 +820,22 @@ DropdownMenu(
 expanded = headerMenuExpanded,
 onDismissRequest = { headerMenuExpanded = false},
 ) {
+if (!showSessionPane) {
+DropdownMenuItem(
+text = { Text(if (showHistory) "收起历史会话" else "历史会话") },
+onClick = { headerMenuExpanded = false; showHistory = !showHistory },
+)
+}
+DropdownMenuItem(
+text = { Text("新建会话") },
+enabled = !isStreaming,
+onClick = {
+headerMenuExpanded = false
+flushCurrentDraft()
+viewModel.newSession()
+showHistory = false
+},
+)
 DropdownMenuItem(
 text = { Text("重命名")},
 enabled = currentSession!= null,
@@ -962,20 +984,7 @@ append(" · 思考")
 append(DeepSeek.thinkingLabel(prefs.deepSeekThinking))
 if (prefs.smartRouting) append(" · 智能路由")
 }
-effectiveConfig?.let { config ->
-append(" · ")
-append(config.name.ifBlank { "模型配置" })
-if (effectiveModel.isNotBlank()) {
-append(" / ")
-append(
-if (isDeepSeek) {
-DeepSeek.displayName(effectiveModel)
-} else {
-effectiveModel
-},
-)
-}
-}
+
 }
 } else {
 "还没填 API 密钥，点按填入就可以开始"
@@ -1136,7 +1145,9 @@ color = MaterialTheme.colorScheme.primary,
                                     accent = Color(prefs.accentColor),
                                 )
                                 Text(
-                                    "你想真正搞懂什么？",
+                                    StudyCabinLogic.greetingForHour(
+                                        java.time.LocalTime.now().hour,
+                                    ) + "，今天想真正搞懂什么？",
                                     style = MaterialTheme.typography.headlineMedium,
                                     fontWeight = FontWeight.Bold,
                                     textAlign = TextAlign.Center,
@@ -1153,6 +1164,30 @@ color = MaterialTheme.colorScheme.primary,
                                         .widthIn(max = 420.dp)
                                         .padding(top = 8.dp),
                                 )
+                                // v0.16 模式筹码行：点选学习方式/深度。
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(top = 16.dp),
+                                ) {
+                                    items(SystemPrompt.MODES, key = { it.id }) { mode ->
+                                        FilterChip(
+                                            selected = selectedMode == mode.id,
+                                            onClick = { viewModel.setMode(mode.id) },
+                                            label = { Text(mode.name) },
+                                        )
+                                    }
+                                    item {
+                                        AssistChip(
+                                            onClick = { showControlSheet = true },
+                                            label = {
+                                                Text(
+                                                    "深度 · " + depthLabels
+                                                        .getOrElse(selectedDepth) { "" },
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
                             }
                         }
                         Spacer(Modifier.height(22.dp))
@@ -2359,6 +2394,114 @@ border = assistBorder,
         }
     }
 
+
+    // v0.16 选择模型面板：配置卡片 + 思考深度分段 + 管理模型。
+    if (showModelSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showModelSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 680.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .padding(bottom = 20.dp),
+            ) {
+                Text(
+                    "选择模型",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(vertical = 6.dp),
+                )
+                val activeName = prefs.activeProfile()?.name?.ifBlank { null }
+                ModelChoiceRow(
+                    title = if (activeName != null) "跟随默认（$activeName）" else "跟随默认",
+                    subtitle = "使用「我的」里设定的默认配置",
+                    selected = boundConfigId == null,
+                    motionLevel = prefs.motionLevel,
+                ) { viewModel.setSessionConfig(null) }
+                prefs.profiles.forEach { profile ->
+                    val modelName = profile.modelList().firstOrNull().orEmpty()
+                    ModelChoiceRow(
+                        title = profile.name.ifBlank { "未命名配置" },
+                        subtitle = if (DeepSeek.isDeepSeek(profile.baseUrl)) {
+                            DeepSeek.displayName(modelName)
+                        } else {
+                            modelName.ifBlank { "未填模型" }
+                        },
+                        selected = boundConfigId == profile.id,
+                        motionLevel = prefs.motionLevel,
+                    ) { viewModel.setSessionConfig(profile.id) }
+                }
+                SheetSectionTitle("思考深度")
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.62f))
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    listOf(
+                        DeepSeek.THINKING_OFF to "不思考",
+                        DeepSeek.THINKING_LOW to "低",
+                        DeepSeek.THINKING_HIGH to "高",
+                        DeepSeek.THINKING_MAX to "最高",
+                    ).forEach { (level, label) ->
+                        val selected = prefs.deepSeekThinking == level
+                        Box(
+                            modifier = Modifier.weight(1f)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (selected) MaterialTheme.colorScheme.primary
+                                    else Color.Transparent,
+                                )
+                                .plenaraPressScaleClickable(prefs.motionLevel) {
+                                    viewModel.updatePrefs {
+                                        it.copy(
+                                            deepSeekThinking = level,
+                                            reasoningEnabled =
+                                                level != DeepSeek.THINKING_OFF,
+                                            reasoningEffort = when (level) {
+                                                DeepSeek.THINKING_LOW -> "low"
+                                                DeepSeek.THINKING_MAX -> "high"
+                                                else -> "medium"
+                                            },
+                                        )
+                                    }
+                                }
+                                .padding(vertical = 9.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
+                }
+                Text(
+                    "思考越深想得越久也越贵；日常学习用「高」，难题开「最高」。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+                Spacer(Modifier.height(14.dp))
+                OutlinedButton(
+                    onClick = { showModelSheet = false; onOpenSettings() },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) { Text("管理模型") }
+            }
+        }
+    }
+
     // + 面板：附件与生成动作
     if (showVoiceChat) {
         val latestAssistant = messages.lastOrNull { it.role == "assistant" }
@@ -3358,6 +3501,51 @@ private fun formatSessionTime(timestamp: Long): String {
 }
 
 /** Compact tonal pill for the conversation header actions. */
+
+/** v0.16 选择模型面板的一行配置卡片。 */
+@Composable
+private fun ModelChoiceRow(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    motionLevel: String,
+    onClick: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                if (selected) scheme.primaryContainer.copy(alpha = 0.55f)
+                else scheme.surfaceContainerLow,
+            )
+            .border(
+                0.8.dp,
+                if (selected) scheme.primary.copy(alpha = 0.55f)
+                else scheme.outline.copy(alpha = 0.34f),
+                RoundedCornerShape(16.dp),
+            )
+            .plenaraPressScaleClickable(motionLevel) { onClick() }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+        }
+        if (selected) {
+            Text("✓", style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold, color = scheme.primary)
+        }
+    }
+}
+
 @Composable
 private fun HeaderPillButton(
     text: String,

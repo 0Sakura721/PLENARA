@@ -74,6 +74,8 @@ import com.plenara.app.agent.BlockParser
 import com.plenara.app.agent.CardData
 import com.plenara.app.agent.DeckData
 import com.plenara.app.agent.PlanData
+import com.plenara.app.agent.PlotData
+import com.plenara.app.agent.PlotParser
 import com.plenara.app.agent.MemoryParser
 import com.plenara.app.agent.QuizData
 import com.plenara.app.agent.QuizResult
@@ -112,6 +114,8 @@ private sealed interface Segment {
     @Immutable
     data class Diagram(val body: String) : Segment
     @Immutable
+    data class Plot(val body: String) : Segment
+    @Immutable
     data class GeneratedFile(val body: String) : Segment
     @Immutable
     data class GeneratedImage(val body: String) : Segment
@@ -136,6 +140,7 @@ private val planCache = BoundedParseCache<PlanData?>(64)
 private val deckCache = BoundedParseCache<DeckData?>(64)
 private val audioCache = BoundedParseCache<AudioData?>(64)
 private val tasksCache = BoundedParseCache<TasksData?>(64)
+private val plotCache = BoundedParseCache<PlotData?>(64)
 private val toolChipCache = BoundedParseCache<List<ToolChipInfo>>(64)
 private val widgetHtmlCache = BoundedParseCache<String>(32)
 
@@ -182,6 +187,7 @@ private fun parseSegments(raw: String): List<Segment> {
                 "plenara-audio" -> Segment.Audio(content)
                 "plenara-tasks" -> Segment.Tasks(content)
                 "plenara-diagram" -> Segment.Diagram(content)
+                "plenara-plot" -> Segment.Plot(content)
                 "plenara-file" -> Segment.GeneratedFile(content)
                 "plenara-image" -> Segment.GeneratedImage(content)
                 "plenara-ask" -> Segment.Ask(content)
@@ -367,6 +373,34 @@ fun MessageContent(
                     modifier = Modifier.padding(vertical = 2.dp),
                 )
 
+                is Segment.Plot -> {
+                    val plot = remember(segment.body) {
+                        plotCache.getOrPut(segment.body) {
+                            PlotParser.parse(segment.body)
+                        }
+                    }
+                    when {
+                        plot != null -> key(messageId, segment.body) {
+                            PlotCard(
+                                plot = plot,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+                        }
+                        // Still-streaming JSON (fence opened, object not
+                        // closed yet): placeholder instead of raw text.
+                        segment.body.isBlank() ||
+                            segment.body.trim().let {
+                                it.startsWith("{") && !it.endsWith("}")
+                            } -> PlotPlaceholder(
+                            modifier = Modifier.padding(vertical = 4.dp),
+                        )
+                        else -> CodeBlock(
+                            language = "plenara-plot",
+                            code = segment.body,
+                        )
+                    }
+                }
+
                 is Segment.GeneratedFile -> GeneratedFileCard(
                     body = segment.body,
                     onFileAction = onFileAction,
@@ -385,6 +419,33 @@ fun MessageContent(
                 is Segment.Followups -> Unit
             }
         }
+    }
+}
+
+/** Streaming placeholder while a plenara-plot JSON body is incomplete. */
+@Composable
+private fun PlotPlaceholder(modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(PDim.radiusM))
+            .background(scheme.onSurface.copy(alpha = 0.04f))
+            .border(
+                width = PDim.hairline,
+                color = scheme.outlineVariant.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(PDim.radiusM),
+            )
+            .padding(horizontal = 14.dp, vertical = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PIcon(kind = PIconKind.Chart, color = scheme.primary, size = 18.dp)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = "正在生成图像…",
+            style = MaterialTheme.typography.bodyMedium,
+            color = scheme.onSurfaceVariant,
+        )
     }
 }
 
