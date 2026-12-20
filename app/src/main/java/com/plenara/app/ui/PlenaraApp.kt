@@ -900,7 +900,7 @@ private fun PlenaraAppContent(
             onSelect = { selectFromBar(it) },
             onScrubStart = {
                 if (showSources) showSources = false
-                pagerScope.launch { pagerState.stopScroll() }
+                pagerScope.launch { pagerState.scroll { } }
             },
             onScrub = { scrubPagerTo(it) },
             onScrubEnd = { settlePager() },
