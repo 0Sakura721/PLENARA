@@ -498,7 +498,7 @@ return text.substring(0, end).trimEnd() + "…"
  */
 class McpClient(
     private val config: McpServerConfig,
-    private val clientVersion: String = "0.14.3",
+    private val clientVersion: String = "0.14.4",
 ) {
 
     @Volatile
