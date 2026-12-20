@@ -257,19 +257,61 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     // v0.10.1 zero-latency: optimistic prefs overlay. A tap updates
     // the UI in the same frame; DataStore writes are coalesced
     // (sliders fire dozens of transforms per drag) and flushed in
-    // order shortly after. The overlay clears once the stored value
-    // catches up, or after a short timeout so direct store writes
-    // (saveConfig etc.) are never masked for long.
+    // order shortly after.
+    //
+    // v0.18 fix: the overlay is always the queued transforms folded
+    // over the LATEST stored value, recomputed on every stored
+    // emission. The old overlay was transform(prefs.value) captured
+    // at tap time: an updatePrefs landing before the first DataStore
+    // emission (cold start, feed auto-generate finishing early)
+    // folded over the default AppPreferences and masked every real
+    // stored field (profiles, keys, passwords) until the overlay
+    // timed out, and repeated taps kept re-folding the stale base.
+    // Now a pre-load transform simply queues and applies on top of
+    // the stored value the moment it arrives; it can never hide it.
     private val optimisticPrefs = MutableStateFlow<AppPreferences?>(null)
     private val pendingPrefTransforms =
         mutableListOf<(AppPreferences) -> AppPreferences>()
+    // Transforms already written to the store but held in the
+    // overlay until the stored flow catches up (short timeout, so
+    // direct store writes like saveConfig are never masked long).
+    // All updatePrefs transforms are idempotent copy-style updates,
+    // so folding them over the caught-up stored value is a no-op.
+    private val flushedPrefTransforms =
+        mutableListOf<(AppPreferences) -> AppPreferences>()
     private var prefFlushJob: Job? = null
 
+    /** Latest stored prefs; null until the first DataStore emission. */
+    private val storedPrefs: StateFlow<AppPreferences?> =
+        settingsStore.prefs.stateIn(
+            viewModelScope, SharingStarted.Eagerly, null,
+        )
+
     val prefs: StateFlow<AppPreferences> = combine(
-        settingsStore.prefs, optimisticPrefs,
-    ) { stored, optimistic -> optimistic ?: stored }.stateIn(
+        storedPrefs, optimisticPrefs,
+    ) { stored, optimistic ->
+        optimistic ?: stored ?: AppPreferences()
+    }.stateIn(
         viewModelScope, SharingStarted.Eagerly, AppPreferences(),
     )
+
+    /** Re-folds queued transforms over the latest stored value. */
+    private fun recomputeOptimisticPrefs() {
+        val stored = storedPrefs.value
+        optimisticPrefs.value = if (stored == null) {
+            null
+        } else {
+            val transforms = synchronized(pendingPrefTransforms) {
+                flushedPrefTransforms.toList() +
+                    pendingPrefTransforms.toList()
+            }
+            if (transforms.isEmpty()) {
+                null
+            } else {
+                transforms.fold(stored) { acc, t -> t(acc) }
+            }
+        }
+    }
 
     /** Active provider profile as connection settings (key decrypted in memory). */
     val settings: StateFlow<ProviderSettings> = prefs.map { p ->
@@ -580,6 +622,11 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     private var pendingWebdavRestoreName: String? = null
 
     init {
+        // Keep the optimistic overlay rebased on the latest stored
+        // prefs (see recomputeOptimisticPrefs).
+        viewModelScope.launch {
+            storedPrefs.collect { recomputeOptimisticPrefs() }
+        }
         // Re-arm one-time reminders (boot / process death recovery).
         viewModelScope.launch {
             runCatching {
@@ -5396,29 +5443,39 @@ body.toRequestBody("application/json".toMediaType()),
     // ---------- Preferences, tutors, profiles ----------
 
     fun updatePrefs(transform: (AppPreferences) -> AppPreferences) {
-        optimisticPrefs.value = transform(prefs.value)
         synchronized(pendingPrefTransforms) {
             pendingPrefTransforms += transform
         }
+        // Same-frame UI update, folded over the latest stored value
+        // (never over a stale/default base; see overlay comment).
+        recomputeOptimisticPrefs()
         prefFlushJob?.cancel()
         prefFlushJob = viewModelScope.launch {
             delay(180)
+            // Move the batch to the flushed list atomically so the
+            // overlay never loses its effect while the store write
+            // is in flight.
             val batch = synchronized(pendingPrefTransforms) {
                 val copy = pendingPrefTransforms.toList()
                 pendingPrefTransforms.clear()
+                flushedPrefTransforms += copy
                 copy
             }
-            if (batch.isNotEmpty()) {
-                settingsStore.update { current ->
-                    batch.fold(current) { acc, t -> t(acc) }
-                }
+            if (batch.isEmpty()) return@launch
+            settingsStore.update { current ->
+                batch.fold(current) { acc, t -> t(acc) }
             }
-            // Give the stored flow a moment to catch up, then drop
-            // the overlay (unless a newer tap replaced it meanwhile).
-            val applied = optimisticPrefs.value
-            delay(600)
-            if (optimisticPrefs.value == applied) {
-                optimisticPrefs.value = null
+            // Hold the batch in the overlay until the stored flow
+            // catches up, then drop it. Separate job: a newer tap
+            // cancelling prefFlushJob must not strand this batch in
+            // the overlay forever.
+            recomputeOptimisticPrefs()
+            viewModelScope.launch {
+                delay(600)
+                synchronized(pendingPrefTransforms) {
+                    flushedPrefTransforms.removeAll(batch)
+                }
+                recomputeOptimisticPrefs()
             }
         }
     }
@@ -6704,6 +6761,7 @@ body.toRequestBody("application/json".toMediaType()),
                     prefFlushJob?.cancel()
                     synchronized(pendingPrefTransforms) {
                         pendingPrefTransforms.clear()
+                        flushedPrefTransforms.clear()
                     }
                     optimisticPrefs.value = null
                     runCatching {
