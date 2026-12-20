@@ -19,6 +19,11 @@ import com.plenara.app.ui.SettingsSection
 import com.plenara.app.ui.StorageUsageSettingsContent
 import com.plenara.app.ui.TrashSettingsContent
 import com.plenara.app.ui.WeeklyReportDetail
+import com.plenara.app.agent.PlotData
+import com.plenara.app.agent.PlotFunction
+import com.plenara.app.agent.PlotParam
+import com.plenara.app.agent.PlotPoint
+import com.plenara.app.ui.PlotCard
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -217,5 +222,41 @@ class DataCardsScreenshotTest : ScreenshotTestBase() {
         // （容错滚动：找不到只警告，仍截图）。
         scrollToText("应用锁已启用")
         capture("app_lock", dark)
+    }
+
+    @Test
+    fun plot_card_light() = plotCard(dark = false)
+
+    @Test
+    fun plot_card_dark() = plotCard(dark = true)
+
+    private fun plotCard(dark: Boolean) {
+        render(fakePrefs(dark)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+            ) {
+                PlotCard(
+                    plot = PlotData(
+                        title = "二次函数",
+                        xMin = -5.0, xMax = 5.0, yMin = null, yMax = null,
+                        functions = listOf(
+                            PlotFunction("a*x^2+b*x+c", "f(x)"),
+                            PlotFunction("2*x+1", "切线"),
+                        ),
+                        points = listOf(PlotPoint(0.0, 1.0, "截距")),
+                        segments = emptyList(),
+                        params = listOf(
+                            PlotParam("a", -2.0, 2.0, 1.0, 0.1),
+                            PlotParam("b", -3.0, 3.0, 0.0, 0.1),
+                            PlotParam("c", -3.0, 3.0, 1.0, 0.1),
+                        ),
+                    ),
+                )
+            }
+        }
+        capture("plot_card", dark)
     }
 }
