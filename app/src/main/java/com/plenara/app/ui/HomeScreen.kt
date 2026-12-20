@@ -161,11 +161,9 @@ fun HomeScreen(
         counts.toList()
     }
     val greeting = remember {
-        when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
-            in 5..11 -> "早上好"
-            in 12..17 -> "下午好"
-            else -> "晚上好"
-        }
+        StudyCabinLogic.greetingForHour(
+            Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
+        )
     }
     val dateLine = remember {
         SimpleDateFormat("yyyy年M月d日 EEEE", Locale.CHINA).format(Date())
@@ -442,11 +440,26 @@ fun HomeScreen(
                             Text("›")
                         }
                     }
+                    // v0.14.3 theme-aware create card: pale surface in
+                    // light mode (black card read as mixed), dark navy
+                    // only in dark mode.
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(22.dp))
-                            .background(Color(0xFF14212E))
+                            .background(
+                                if (rememberIsDarkScheme()) {
+                                    Color(0xFF14212E)
+                                } else {
+                                    MaterialTheme.colorScheme
+                                        .surfaceContainerLowest
+                                },
+                            )
+                            .border(
+                                PDim.hairline,
+                                MaterialTheme.colorScheme.outlineVariant,
+                                RoundedCornerShape(22.dp),
+                            )
                             .padding(16.dp),
                     ) {
                         Column {
@@ -454,7 +467,11 @@ fun HomeScreen(
                                 "想学什么？直接开一门课",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White,
+                                color = if (rememberIsDarkScheme()) {
+                                    Color.White
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
                             )
                             Row(
                                 modifier = Modifier.padding(top = 12.dp),

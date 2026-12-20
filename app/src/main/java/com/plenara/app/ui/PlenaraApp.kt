@@ -1561,13 +1561,24 @@ private fun FloatingBottomBar(
             .navigationBarsPadding()
             .padding(horizontal = 20.dp)
             .padding(bottom = 12.dp)
-            // v0.14.2: dark navy capsule in BOTH themes (v1 mockup);
-            // the white light-mode bar looked washed on the page.
+            // v0.14.3 theme-aware capsule: white in light mode,
+            // dark navy in dark mode (dark bar in light mode read
+            // as mixed/串色). Hairline border separates it.
             .clip(shape)
-            .background(Color(0xFF14212E).copy(alpha = 0.97f))
+            .background(
+                if (rememberIsDarkScheme()) {
+                    Color(0xFF14212E).copy(alpha = 0.97f)
+                } else {
+                    Color.White.copy(alpha = 0.97f)
+                },
+            )
             .border(
                 width = PDim.hairline,
-                color = Color.White.copy(alpha = 0.14f),
+                color = if (rememberIsDarkScheme()) {
+                    Color.White.copy(alpha = 0.14f)
+                } else {
+                    scheme.outlineVariant
+                },
                 shape = shape,
             )
             .padding(horizontal = 5.dp, vertical = 5.dp),
@@ -1637,7 +1648,7 @@ private fun FloatingBottomBar(
                 val selected = if (dragging) entryIndex == liveIndex else tab == entry && !showSources
                 val tint = rememberAnimatedColor(
                     if (selected) Color.White
-                    else Color(0xFFAEBFCA),
+                    else scheme.onSurfaceVariant,
                     durationMillis = 160,
                 )
                 val interactionSource = remember(entry) { MutableInteractionSource() }

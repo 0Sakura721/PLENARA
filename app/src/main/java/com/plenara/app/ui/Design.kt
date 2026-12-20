@@ -138,7 +138,7 @@ fun PProgressBar(
             .clip(CircleShape)
             .background(trackColor),
     ) {
-        Box(
+        if (fraction > 0f) Box(
             modifier = Modifier
                 .fillMaxWidth(fraction.coerceAtLeast(0.035f))
                 .height(height)

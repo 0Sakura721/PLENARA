@@ -6,8 +6,9 @@ import com.plenara.app.data.DeckEntity
 /** Pure state derivation for the v0.14 学习舱 / 课程 pages. */
 object StudyCabinLogic {
     fun greetingForHour(hour: Int): String = when (hour) {
-        in 5..11 -> "早上好"
-        in 12..17 -> "下午好"
+        in 5..10 -> "早上好"
+        in 11..13 -> "中午好"
+        in 14..17 -> "下午好"
         else -> "晚上好"
     }
 
