@@ -36,6 +36,7 @@ import com.plenara.app.agent.BlockParser
 import com.plenara.app.agent.DataPolicy
 import com.plenara.app.agent.DeepSeek
 import com.plenara.app.agent.Fsrs
+import com.plenara.app.agent.Goals
 import com.plenara.app.agent.Growth
 import com.plenara.app.agent.GrowthStats
 import com.plenara.app.agent.JsSandbox
@@ -47,6 +48,12 @@ import com.plenara.app.agent.StorageCategory
 import com.plenara.app.agent.StorageScanner
 import com.plenara.app.agent.CustomTools
 import com.plenara.app.agent.FileIngest
+// FEED v0.18 imports （动态页）.
+import com.plenara.app.agent.FeedCardDraft
+import com.plenara.app.agent.FeedCards
+import com.plenara.app.agent.FeedContext
+import com.plenara.app.agent.FeedFallbackInput
+import com.plenara.app.agent.FeedTasteSignal
 import com.plenara.app.agent.ReminderScheduler
 import com.plenara.app.agent.SystemPrompt
 import com.plenara.app.data.AppPreferences
@@ -55,6 +62,7 @@ import com.plenara.app.data.DeckEntity
 import com.plenara.app.data.DeckStatus
 import com.plenara.app.data.ModelSlot
 import com.plenara.app.data.ConceptEvidenceEntity
+import com.plenara.app.data.FeedCardEntity
 import com.plenara.app.data.FlashcardEntity
 import com.plenara.app.data.GoalEntity
 import com.plenara.app.data.GoalTaskEntity
@@ -2727,11 +2735,26 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             put(
                 "goals",
                 JSONArray().apply {
-                    goals.value.filter { !it.archived }.take(10)
+                    goals.value.filter { Goals.isActive(it) }.take(10)
                         .forEach { g ->
                             put(
                                 JSONObject().apply {
                                     put("title", g.title)
+                                    // v0.18 GOALS context for the model.
+                                    put("category", g.category)
+                                    val subtasks =
+                                        Goals.parseSubtasks(g.subtasksJson)
+                                    if (subtasks.isNotEmpty()) {
+                                        put(
+                                            "subtasksDone",
+                                            subtasks.count { it.done },
+                                        )
+                                        put("subtasksTotal", subtasks.size)
+                                        subtasks.firstOrNull { !it.done }
+                                            ?.let {
+                                                put("nextSubtask", it.title)
+                                            }
+                                    }
                                     put("dailyMinutes", g.dailyMinutes)
                                     if (g.deadlineAt > 0) {
                                         put(
@@ -5123,6 +5146,183 @@ body.toRequestBody("application/json".toMediaType()),
         viewModelScope.launch { dao.deleteGoalTask(task.id) }
     }
 
+    // ---- v0.18 GOALS: 目标页（分类/子任务/关联概念/完成） ----
+
+    /** 目标页创建：分类 + 可选期限 + 备注 + 初始子任务 + 关联概念。 */
+    fun createGoalDetailed(
+        title: String,
+        category: String,
+        deadlineAt: Long,
+        notes: String,
+        subtaskTitles: List<String>,
+        linkedConcepts: List<String>,
+    ) {
+        val trimmed = title.trim().take(Goals.MAX_TITLE)
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            var subtasks = emptyList<Goals.Subtask>()
+            subtaskTitles.forEachIndexed { index, raw ->
+                subtasks = Goals.addSubtask(
+                    subtasks, raw, "s$now-$index",
+                )
+            }
+            dao.insertGoal(
+                GoalEntity(
+                    title = trimmed,
+                    deadlineAt = deadlineAt.coerceAtLeast(0),
+                    createdAt = now,
+                    category = Goals.normalizeCategory(category),
+                    notes = notes.trim().take(Goals.MAX_NOTES),
+                    subtasksJson = Goals.subtasksToJson(subtasks),
+                    linkedConceptsJson =
+                        Goals.linkedConceptsToJson(linkedConcepts),
+                    updatedAt = now,
+                ),
+            )
+            _notice.value = "目标已创建，去追踪它吧"
+        }
+    }
+
+    /** 编辑目标基本信息；子任务/完成状态/XP 标记保持不动。 */
+    fun updateGoalDetailed(
+        goalId: Long,
+        title: String,
+        category: String,
+        deadlineAt: Long,
+        notes: String,
+        linkedConcepts: List<String>,
+    ) {
+        val trimmed = title.trim().take(Goals.MAX_TITLE)
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            val fresh = dao.goalOnce(goalId) ?: return@launch
+            dao.updateGoal(
+                fresh.copy(
+                    title = trimmed,
+                    category = Goals.normalizeCategory(category),
+                    deadlineAt = deadlineAt.coerceAtLeast(0),
+                    notes = notes.trim().take(Goals.MAX_NOTES),
+                    linkedConceptsJson =
+                        Goals.linkedConceptsToJson(linkedConcepts),
+                    updatedAt = System.currentTimeMillis(),
+                ),
+            )
+            _notice.value = "目标已更新"
+        }
+    }
+
+    fun addGoalSubtask(goalId: Long, title: String) {
+        if (title.isBlank()) return
+        viewModelScope.launch {
+            val fresh = dao.goalOnce(goalId) ?: return@launch
+            val now = System.currentTimeMillis()
+            val next = Goals.addSubtask(
+                Goals.parseSubtasks(fresh.subtasksJson),
+                title,
+                "s$now",
+            )
+            dao.updateGoal(
+                fresh.copy(
+                    subtasksJson = Goals.subtasksToJson(next),
+                    updatedAt = now,
+                ),
+            )
+        }
+    }
+
+    /**
+     * 勾选/取消子任务：首次完成 +[Goals.SUBTASK_XP] XP（计入任务
+     * 计数，喂计划达人徽章）；全部勾完自动完成目标并 +[Goals.GOAL_XP]。
+     * 每次都读最新行，避免学习舱与目标页同时操作互相覆盖。
+     */
+    fun toggleGoalSubtask(goalId: Long, subtaskId: String) {
+        viewModelScope.launch {
+            val fresh = dao.goalOnce(goalId) ?: return@launch
+            val now = System.currentTimeMillis()
+            val result = Goals.toggleSubtask(
+                Goals.parseSubtasks(fresh.subtasksJson), subtaskId, now,
+            )
+            val autoComplete = result.allDone && fresh.completedAt == 0L
+            dao.updateGoal(
+                fresh.copy(
+                    subtasksJson = Goals.subtasksToJson(result.subtasks),
+                    completedAt = if (autoComplete) {
+                        now
+                    } else {
+                        fresh.completedAt
+                    },
+                    xpAwarded = fresh.xpAwarded || autoComplete,
+                    updatedAt = now,
+                ),
+            )
+            if (result.awardXp) {
+                awardXp(Goals.SUBTASK_XP) {
+                    it.copy(totalTasksDone = it.totalTasksDone + 1)
+                }
+            }
+            if (autoComplete && !fresh.xpAwarded) {
+                awardXp(Goals.GOAL_XP)
+                _notice.value =
+                    "目标「${fresh.title}」完成，+${Goals.GOAL_XP} XP"
+            }
+        }
+    }
+
+    fun deleteGoalSubtask(goalId: Long, subtaskId: String) {
+        viewModelScope.launch {
+            val fresh = dao.goalOnce(goalId) ?: return@launch
+            val next = Goals.removeSubtask(
+                Goals.parseSubtasks(fresh.subtasksJson), subtaskId,
+            )
+            dao.updateGoal(
+                fresh.copy(
+                    subtasksJson = Goals.subtasksToJson(next),
+                    updatedAt = System.currentTimeMillis(),
+                ),
+            )
+        }
+    }
+
+    /** 手动标记完成（子任务未全勾也可）；XP 只发一次。 */
+    fun completeGoal(goalId: Long) {
+        viewModelScope.launch {
+            val fresh = dao.goalOnce(goalId) ?: return@launch
+            if (fresh.completedAt > 0) return@launch
+            val now = System.currentTimeMillis()
+            dao.updateGoal(
+                fresh.copy(
+                    completedAt = now,
+                    xpAwarded = true,
+                    updatedAt = now,
+                ),
+            )
+            if (!fresh.xpAwarded) {
+                awardXp(Goals.GOAL_XP)
+                _notice.value =
+                    "目标「${fresh.title}」完成，+${Goals.GOAL_XP} XP"
+            } else {
+                _notice.value = "目标已标记完成"
+            }
+        }
+    }
+
+    /** 重新打开已完成目标；xpAwarded 保留，再完成不重复发 XP。 */
+    fun reopenGoal(goalId: Long) {
+        viewModelScope.launch {
+            val fresh = dao.goalOnce(goalId) ?: return@launch
+            if (fresh.completedAt == 0L) return@launch
+            dao.updateGoal(
+                fresh.copy(
+                    completedAt = 0,
+                    updatedAt = System.currentTimeMillis(),
+                ),
+            )
+            _notice.value = "目标已重新打开，继续追踪"
+        }
+    }
+    // ---- end v0.18 GOALS ----
+
     /** Asks the model to schedule daily tasks for [goal] in a new session. */
     fun generateGoalPlan(goal: GoalEntity) {
         if (_isStreaming.value) return
@@ -5645,7 +5845,9 @@ body.toRequestBody("application/json".toMediaType()),
             val liveWrong = dao.allWrongOnce().filter { it.deletedAt == 0L }
             JSONObject().apply {
                 put("app", "PLENARA")
-                put("version", 9)
+                // Export v10: + goals v0.18 fields + feedCards;
+                // brief rides along inside prefs (not sensitive).
+                put("version", 10)
                 put("exportedAt", System.currentTimeMillis())
                 put("sessions", JSONArray().apply {
                     liveSessions.forEach { s ->
@@ -5756,6 +5958,14 @@ body.toRequestBody("application/json".toMediaType()),
                             put("deadlineAt", g.deadlineAt)
                             put("dailyMinutes", g.dailyMinutes)
                             put("createdAt", g.createdAt); put("archived", g.archived)
+                            // v0.18 GOALS fields (old backups lack them;
+                            // import defaults keep them compatible).
+                            put("category", g.category); put("notes", g.notes)
+                            put("subtasksJson", g.subtasksJson)
+                            put("linkedConceptsJson", g.linkedConceptsJson)
+                            put("completedAt", g.completedAt)
+                            put("xpAwarded", g.xpAwarded)
+                            put("updatedAt", g.updatedAt)
                         })
                     }
                 })
@@ -5884,6 +6094,26 @@ body.toRequestBody("application/json".toMediaType()),
                             })
                         }
                 })
+                // FEED v0.18: live feed cards (soft-deleted excluded
+                // like trash; love/discuss taste rides along).
+                put("feedCards", JSONArray().apply {
+                    dao.allFeedOnce()
+                        .filter { it.deletedAt == 0L }
+                        .forEach { c ->
+                            put(JSONObject().apply {
+                                put("id", c.id); put("type", c.type)
+                                put("title", c.title); put("body", c.body)
+                                put("topic", c.topic); put("why", c.why)
+                                put("actionPrompt", c.actionPrompt)
+                                put("source", c.source)
+                                put("loved", c.loved)
+                                put("discussed", c.discussed)
+                                put("discussedAt", c.discussedAt)
+                                put("seen", c.seen)
+                                put("createdAt", c.createdAt)
+                            })
+                        }
+                })
                 // Preferences without any API keys.
                 val safePrefs = prefs.value.copy(
                     profiles = prefs.value.profiles.map { profile ->
@@ -5994,6 +6224,7 @@ body.toRequestBody("application/json".toMediaType()),
                 runCatching { dao.deleteAllDiagnosisRecords() }
                 runCatching { dao.deleteAllWeeklyReports() }
                 runCatching { dao.deleteAllDecks() }
+                runCatching { dao.deleteAllFeedCards() }
                 root.optJSONArray("sessions")?.let { array ->
                     for (i in 0 until array.length()) {
                         val o = array.optJSONObject(i) ?: continue
@@ -6159,6 +6390,32 @@ body.toRequestBody("application/json".toMediaType()),
                                 dailyMinutes = o.optInt("dailyMinutes", 20),
                                 createdAt = o.optLong("createdAt"),
                                 archived = o.optBoolean("archived"),
+                                // v0.18 GOALS: sanitize on the way in
+                                // (category whitelist, JSON re-encoded
+                                // through the tolerant parsers).
+                                category = Goals.normalizeCategory(
+                                    o.optString("category"),
+                                ),
+                                notes = o.optString("notes")
+                                    .take(Goals.MAX_NOTES),
+                                subtasksJson = Goals.subtasksToJson(
+                                    Goals.parseSubtasks(
+                                        o.optString("subtasksJson", "[]"),
+                                    ),
+                                ),
+                                linkedConceptsJson =
+                                    Goals.linkedConceptsToJson(
+                                        Goals.parseLinkedConcepts(
+                                            o.optString(
+                                                "linkedConceptsJson", "[]",
+                                            ),
+                                        ),
+                                    ),
+                                completedAt = o.optLong("completedAt")
+                                    .coerceAtLeast(0),
+                                xpAwarded = o.optBoolean("xpAwarded"),
+                                updatedAt = o.optLong("updatedAt")
+                                    .coerceAtLeast(0),
                             ),
                         )
                     }
@@ -6337,6 +6594,40 @@ body.toRequestBody("application/json".toMediaType()),
                         )
                     }
                 }
+                // FEED v0.18: feed cards (absent in older exports ->
+                // none). Soft-delete markers are never exported, so
+                // imported cards are always live; brief arrives via
+                // prefs below.
+                root.optJSONArray("feedCards")?.let { array ->
+                    for (i in 0 until array.length()) {
+                        val o = array.optJSONObject(i) ?: continue
+                        val title = o.optString("title").trim()
+                        if (title.isEmpty()) continue
+                        dao.insertFeedCardWithId(
+                            FeedCardEntity(
+                                id = o.optLong("id"),
+                                type = com.plenara.app.agent.FeedCardTypes
+                                    .normalize(o.optString("type")),
+                                title = title.take(120),
+                                body = o.optString("body").take(2000),
+                                topic = o.optString("topic").take(80),
+                                why = o.optString("why").take(500),
+                                actionPrompt = o.optString("actionPrompt")
+                                    .take(1200),
+                                source = o.optString("source")
+                                    .takeIf {
+                                        it == FeedCards.SOURCE_LOCAL
+                                    } ?: FeedCards.SOURCE_MODEL,
+                                loved = o.optBoolean("loved"),
+                                discussed = o.optBoolean("discussed"),
+                                discussedAt = o.optLong("discussedAt"),
+                                seen = o.optBoolean("seen"),
+                                createdAt = o.optLong("createdAt"),
+                                deletedAt = 0L,
+                            ),
+                        )
+                    }
+                }
                 root.optJSONObject("prefs")?.let { prefsJson ->
                     val imported = appPreferencesFromJson(prefsJson.toString())
                     // Keep existing profiles/keys; import the rest.
@@ -6441,6 +6732,7 @@ body.toRequestBody("application/json".toMediaType()),
                     runCatching { dao.deleteAllDiagnosisRecords() }
                     runCatching { dao.deleteAllWeeklyReports() }
                     runCatching { dao.deleteAllDecks() }
+                    runCatching { dao.deleteAllFeedCards() }
                     withContext(Dispatchers.IO) {
                         val app = getApplication<Application>()
                         StorageScanner.clearCache(app)
@@ -7735,6 +8027,373 @@ body.toRequestBody("application/json".toMediaType()),
         addSource("学习周报", text, "周报")
         _notice.value = "周报已存入资料库"
     }
+
+    // ==== FEED v0.18 BEGIN （动态页；合并时保留整块） ====
+    // 卡片由模型按 brief + 本地学习数据现写（oneShotCompletion，
+    // 与诊断/周报点评同一条模型通道）；无模型或生成失败且无卡时
+    // 用到期复习/错题本本地拼卡并明示。生成挂 BackgroundTasks
+    // 前台服务保活（切后台不被杀、通知栏可取消），但不做周期性
+    // 后台生成：触发只有手动刷新与打开动态页时的过期检查。
+
+    /** Live feed cards, newest first. */
+    val feedCards: StateFlow<List<FeedCardEntity>> =
+        dao.observeFeedCards().stateIn(
+            viewModelScope, SharingStarted.WhileSubscribed(5_000),
+            emptyList(),
+        )
+
+    /** Unseen live cards = 学习舱动态入口的新卡角标。 */
+    val feedNewCount: StateFlow<Int> = feedCards
+        .map { cards -> cards.count { !it.seen } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    private val _feedGenerating = MutableStateFlow(false)
+    val feedGenerating: StateFlow<Boolean> = _feedGenerating.asStateFlow()
+
+    /** Explicit generation failure shown in the feed; null = fine. */
+    private val _feedError = MutableStateFlow<String?>(null)
+    val feedError: StateFlow<String?> = _feedError.asStateFlow()
+
+    fun dismissFeedError() {
+        _feedError.value = null
+    }
+
+    /** Brief is edited with local UI state; saved once on confirm. */
+    fun saveFeedBrief(text: String) {
+        val cleaned = text.trim().take(500)
+        updatePrefs { it.copy(feedBrief = cleaned) }
+        _notice.value = "动态方针已保存，下次生成生效"
+    }
+
+    fun setFeedAutoGenerate(enabled: Boolean) {
+        updatePrefs { it.copy(feedAutoGenerate = enabled) }
+    }
+
+    /** Opening (and leaving) the feed clears the new-card badge. */
+    fun markFeedSeen() {
+        viewModelScope.launch { dao.markAllFeedCardsSeen() }
+    }
+
+    fun toggleFeedLove(card: FeedCardEntity) {
+        viewModelScope.launch {
+            dao.setFeedCardLoved(card.id, !card.loved)
+        }
+    }
+
+    /** Soft delete: card disappears, title/type keep feeding dedupe/taste. */
+    fun deleteFeedCard(card: FeedCardEntity) {
+        viewModelScope.launch {
+            dao.softDeleteFeedCard(card.id, System.currentTimeMillis())
+        }
+    }
+
+    /**
+     * 「立即开始」: fresh 问老师 session, card action auto-sent
+     * (quiz/sim format ensured by FeedCards.startPrompt).
+     * Returns false (with a notice) while a reply is generating.
+     */
+    fun startFeedCard(card: FeedCardEntity): Boolean {
+        if (isGenerationBusy()) {
+            _notice.value = "正在生成中，先停止或等回复完成再开始"
+            return false
+        }
+        viewModelScope.launch {
+            dao.markFeedCardDiscussed(card.id, System.currentTimeMillis())
+        }
+        newSession()
+        send(FeedCards.startPrompt(card.toFeedDraft()))
+        return true
+    }
+
+    /**
+     * 「讨论」: fresh session prefilled with the card; the learner
+     * writes their own question. Returns the prefill text, or null
+     * (with a notice) while generating.
+     */
+    fun discussFeedCard(card: FeedCardEntity): String? {
+        if (isGenerationBusy()) {
+            _notice.value = "正在生成中，先停止或等回复完成再讨论"
+            return null
+        }
+        viewModelScope.launch {
+            dao.markFeedCardDiscussed(card.id, System.currentTimeMillis())
+        }
+        newSession()
+        return FeedCards.discussPrompt(card.toFeedDraft())
+    }
+
+    private fun FeedCardEntity.toFeedDraft(): FeedCardDraft = FeedCardDraft(
+        type = type,
+        title = title,
+        body = body,
+        topic = topic,
+        why = why,
+        actionPrompt = actionPrompt,
+        source = source,
+    )
+
+    /** Manual 刷新生成 (always attempts, model or local fallback). */
+    fun refreshFeed() = generateFeed(manual = true)
+
+    fun cancelFeedGeneration() {
+        backgroundJobs["feed-generate"]?.cancel()
+    }
+
+    /**
+     * On-open stale check: auto-generate only when the toggle is on
+     * and the last model generation is stale (or no cards yet).
+     * The authoritative re-check happens inside generateFeed against
+     * the database, so a not-yet-loaded card flow cannot double-fire.
+     */
+    fun maybeRefreshFeedOnOpen() {
+        if (_feedGenerating.value) return
+        val current = prefs.value
+        if (!current.feedAutoGenerate) return
+        if (FeedCards.isStale(
+                current.feedLastGeneratedAt,
+                System.currentTimeMillis(),
+                feedCards.value.isNotEmpty(),
+            )
+        ) {
+            generateFeed(manual = false)
+        }
+    }
+
+    private fun generateFeed(manual: Boolean) {
+        if (_feedGenerating.value) return
+        _feedGenerating.value = true
+        val app = getApplication<Application>()
+        val job = viewModelScope.launch {
+            try {
+                val now = System.currentTimeMillis()
+                val currentPrefs = settingsStore.currentPrefs()
+                val allFeed = dao.allFeedOnce()
+                val liveCount = allFeed.count { it.deletedAt == 0L }
+                if (!manual && !FeedCards.isStale(
+                        currentPrefs.feedLastGeneratedAt, now, liveCount > 0,
+                    )
+                ) {
+                    return@launch
+                }
+                BackgroundTasks.start(
+                    app, "feed-generate", "生成动态", "正在为你写新卡片",
+                )
+                val pastTitles = allFeed.map { it.title }
+                val pastTopicTypes = allFeed.map { it.topic to it.type }
+                val fallback = buildFeedFallback(now)
+                if (!configIsConfigured(currentPrefs.activeProfile())) {
+                    // No model: real local data only, labeled local.
+                    val inserted = insertFeedDrafts(
+                        FeedCards.fallbackCards(fallback, pastTitles), now,
+                    )
+                    if (manual) {
+                        if (inserted > 0) {
+                            _feedError.value = null
+                            _notice.value =
+                                "还没有配置模型，已按到期复习/错题本地生成 $inserted 张"
+                        } else {
+                            _feedError.value = "还没有配置模型，本地也没有新的" +
+                                "到期复习或错题可生成。去「我的」配置模型后，" +
+                                "动态会按你的方针现写。"
+                        }
+                    }
+                    BackgroundTasks.complete(
+                        app, "feed-generate", "本地生成 $inserted 张",
+                    )
+                    return@launch
+                }
+                val taste = FeedCards.tasteSummary(
+                    allFeed.map { card ->
+                        FeedTasteSignal(
+                            type = card.type,
+                            topic = card.topic,
+                            title = card.title,
+                            loved = card.loved,
+                            discussed = card.discussed,
+                            deleted = card.deletedAt > 0L,
+                        )
+                    },
+                )
+                val prompt = FeedCards.buildGenerationPrompt(
+                    buildFeedContext(currentPrefs, now, taste, pastTitles),
+                )
+                val raw = oneShotCompletion(prompt)
+                val deduped = FeedCards.dedupe(
+                    FeedCards.parseCards(raw), pastTitles, pastTopicTypes,
+                )
+                if (deduped.isEmpty()) {
+                    // Never fake cards from unparsable output. Keep the
+                    // existing feed; seed local cards only if empty.
+                    var seeded = 0
+                    if (liveCount == 0) {
+                        seeded = insertFeedDrafts(
+                            FeedCards.fallbackCards(fallback, pastTitles),
+                            now,
+                        )
+                    }
+                    _feedError.value = "模型没有返回可解析的新卡片" +
+                        if (seeded > 0) {
+                            "，已先用本地数据生成 $seeded 张，可稍后再刷新。"
+                        } else {
+                            "，已保留现有动态，可稍后再刷新。"
+                        }
+                    BackgroundTasks.fail(
+                        app, "feed-generate", "模型输出无法解析为卡片",
+                    )
+                    return@launch
+                }
+                val inserted = insertFeedDrafts(deduped, now)
+                updatePrefs { it.copy(feedLastGeneratedAt = now) }
+                _feedError.value = null
+                if (manual) _notice.value = "动态已更新，新增 $inserted 张"
+                BackgroundTasks.complete(
+                    app, "feed-generate", "新增 $inserted 张卡片",
+                )
+            } catch (e: CancellationException) {
+                BackgroundTasks.cancel(app, "feed-generate")
+                throw e
+            } catch (e: Exception) {
+                // Explicit failure; local seed only when feed is empty
+                // so the page never dead-ends on an error.
+                val seeded = runCatching {
+                    val now = System.currentTimeMillis()
+                    if (dao.allFeedOnce().any { it.deletedAt == 0L }) {
+                        0
+                    } else {
+                        insertFeedDrafts(
+                            FeedCards.fallbackCards(
+                                buildFeedFallback(now),
+                                dao.allFeedOnce().map { it.title },
+                            ),
+                            now,
+                        )
+                    }
+                }.getOrDefault(0)
+                _feedError.value = "动态生成失败：${e.message ?: "请检查模型配置"}" +
+                    if (seeded > 0) "。已先用本地数据生成 $seeded 张。" else ""
+                BackgroundTasks.fail(
+                    app, "feed-generate", e.message ?: "生成失败",
+                )
+            } finally {
+                _feedGenerating.value = false
+                backgroundJobs.remove("feed-generate")
+            }
+        }
+        backgroundJobs["feed-generate"] = job
+    }
+
+    /** Inserts drafts preserving order (first draft newest). */
+    private suspend fun insertFeedDrafts(
+        drafts: List<FeedCardDraft>,
+        now: Long,
+    ): Int {
+        drafts.forEachIndexed { index, draft ->
+            dao.insertFeedCard(
+                FeedCardEntity(
+                    type = draft.type,
+                    title = draft.title,
+                    body = draft.body,
+                    topic = draft.topic,
+                    why = draft.why,
+                    actionPrompt = draft.actionPrompt,
+                    source = draft.source,
+                    createdAt = now + (drafts.size - index),
+                ),
+            )
+        }
+        return drafts.size
+    }
+
+    // Context/fallback read the DAO directly (not StateFlows):
+    // generation may run while no screen subscribes to e.g.
+    // flashcards (WhileSubscribed), and trash rows must not leak in.
+    private suspend fun buildFeedFallback(now: Long): FeedFallbackInput {
+        val dueCards = dao.allCardsOnce()
+            .filter { it.deletedAt == 0L && it.nextReviewAt <= now }
+            .sortedBy { it.nextReviewAt }
+        val allConcepts = dao.allConceptsOnce()
+        val dueConcepts = allConcepts.filter { it.nextReviewAt in 1..now }
+        return FeedFallbackInput(
+            dueCards = dueCards.take(8).map { it.front to it.concept },
+            dueConcepts = dueConcepts.map { it.name },
+            openWrong = dao.allWrongOnce()
+                .filter { it.deletedAt == 0L && !it.mastered }
+                .take(6)
+                .map { it.question to it.concept },
+            weakestConcepts = allConcepts
+                .sortedBy { it.mastery }
+                .take(5)
+                .map { it.name to it.mastery },
+            dueTotal = dueCards.size + dueConcepts.size,
+        )
+    }
+
+    private suspend fun buildFeedContext(
+        currentPrefs: AppPreferences,
+        now: Long,
+        taste: String,
+        pastTitles: List<String>,
+    ): FeedContext {
+        val dateFormat = SimpleDateFormat("M月d日", Locale.CHINA)
+        val allConcepts = dao.allConceptsOnce()
+        val dueCards = dao.allCardsOnce()
+            .filter { it.deletedAt == 0L && it.nextReviewAt <= now }
+            .sortedBy { it.nextReviewAt }
+        val dueConcepts = allConcepts.filter { it.nextReviewAt in 1..now }
+        return FeedContext(
+            brief = currentPrefs.feedBrief,
+            profileLines = listOf(
+                "回复语言：${currentPrefs.replyLanguage}",
+                "篇幅偏好：${currentPrefs.replyLength}",
+            ),
+            memoryLines = dao.allLongMemoryOnce().take(8).map { it.text },
+            goalLines = dao.allGoalsOnce()
+                .filter { !it.archived }
+                .take(5)
+                .map { goal ->
+                    buildString {
+                        append(goal.title)
+                        if (goal.deadlineAt > 0L) {
+                            append("（截止 ${dateFormat.format(Date(goal.deadlineAt))}）")
+                        }
+                        append("，每天 ${goal.dailyMinutes} 分钟")
+                    }
+                },
+            conceptLines = allConcepts
+                .sortedBy { it.mastery }
+                .take(10)
+                .map { concept ->
+                    buildString {
+                        append(concept.name)
+                        append(" 掌握度 ${(concept.mastery * 100).toInt()}%")
+                        concept.misconception?.takeIf { it.isNotBlank() }
+                            ?.let { append("，误解：${it.take(60)}") }
+                    }
+                },
+            wrongLines = dao.allWrongOnce()
+                .filter { it.deletedAt == 0L && !it.mastered }
+                .take(6)
+                .map { wrong ->
+                    buildString {
+                        wrong.concept?.takeIf { it.isNotBlank() }
+                            ?.let { append("[$it] ") }
+                        append(wrong.question.take(100))
+                    }
+                },
+            dueLines = buildList {
+                dueCards.take(6).forEach { add("闪卡：${it.front.take(80)}") }
+                dueConcepts.take(6).forEach { add("概念：${it.name}") }
+            },
+            recentLines = dao.allSessionsOnce()
+                .filter { it.deletedAt == 0L }
+                .sortedByDescending { it.updatedAt }
+                .take(6)
+                .map { it.title },
+            taste = taste,
+            pastTitles = pastTitles,
+        )
+    }
+    // ==== FEED v0.18 END ====
 
     // ---------- MCP ----------
 
