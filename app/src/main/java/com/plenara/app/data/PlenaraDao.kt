@@ -285,6 +285,12 @@ interface PlenaraDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertGoalTaskWithId(task: GoalTaskEntity): Long
 
+    // ---- v0.18 GOALS ----
+    /** Fresh row for subtask toggles (avoid stale-snapshot overwrites). */
+    @Query("SELECT * FROM goals WHERE id = :id")
+    suspend fun goalOnce(id: Long): GoalEntity?
+    // ---- end v0.18 GOALS ----
+
     // ---- v3: growth ----
 
     @Query("SELECT * FROM growth WHERE id = 1")
@@ -694,6 +700,48 @@ interface PlenaraDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertDeckWithId(deck: DeckEntity): Long
 
+    // ==== FEED v10 BEGIN （动态页；合并时保留整块） ====
+    // Live cards newest first. Deleted rows stay queryable via
+    // allFeedOnce for generation dedupe / taste, but never display.
+
+    @Query(
+        "SELECT * FROM feed_cards WHERE deletedAt = 0 " +
+            "ORDER BY createdAt DESC, id DESC",
+    )
+    fun observeFeedCards(): Flow<List<FeedCardEntity>>
+
+    @Insert
+    suspend fun insertFeedCard(card: FeedCardEntity): Long
+
+    @Query("UPDATE feed_cards SET loved = :loved WHERE id = :id")
+    suspend fun setFeedCardLoved(id: Long, loved: Boolean): Int
+
+    @Query(
+        "UPDATE feed_cards SET discussed = 1, discussedAt = :now " +
+            "WHERE id = :id",
+    )
+    suspend fun markFeedCardDiscussed(id: Long, now: Long): Int
+
+    /** Soft delete: row remains for dedupe/taste, card never shows. */
+    @Query(
+        "UPDATE feed_cards SET deletedAt = :now " +
+            "WHERE id = :id AND deletedAt = 0",
+    )
+    suspend fun softDeleteFeedCard(id: Long, now: Long): Int
+
+    /** Opening the feed clears the 学习舱 new-card badge. */
+    @Query("UPDATE feed_cards SET seen = 1 WHERE deletedAt = 0 AND seen = 0")
+    suspend fun markAllFeedCardsSeen(): Int
+
+    /** Export / dedupe / taste: every row, soft-deleted included. */
+    @Query("SELECT * FROM feed_cards ORDER BY id ASC")
+    suspend fun allFeedOnce(): List<FeedCardEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertFeedCardWithId(card: FeedCardEntity): Long
+
+    // ==== FEED v10 END ====
+
     // ---- Clear all ----
 
     @Query("DELETE FROM sessions")
@@ -749,6 +797,10 @@ interface PlenaraDao {
 
     @Query("DELETE FROM decks")
     suspend fun deleteAllDecks()
+
+    // FEED v10: clear-all also wipes feed cards.
+    @Query("DELETE FROM feed_cards")
+    suspend fun deleteAllFeedCards()
 }
 
 /** DB v7: evidence aggregate per concept (Room POJO). */

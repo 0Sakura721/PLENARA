@@ -309,6 +309,17 @@ data class AppPreferences(
     val classroomVoiceEnabled: Boolean = true,
     /** Suggested follow-up chips after replies (default on). */
     val followupSuggestionsEnabled: Boolean = true,
+    // ---- v0.18 FEED 动态页 ----
+    /**
+     * 动态编辑方针 (brief): what the learner wants the feed to
+     * write. Blank = agent.FeedCards.DEFAULT_BRIEF. Exported with
+     * prefs (not sensitive).
+     */
+    val feedBrief: String = "",
+    /** Auto-refresh the feed on open when stale (default on). */
+    val feedAutoGenerate: Boolean = true,
+    /** Last successful model generation time; 0 = never. */
+    val feedLastGeneratedAt: Long = 0L,
 ) {
     /** The active profile, falling back to the first one if the id is stale. */
     fun activeProfile(): ProviderProfile? =
@@ -616,6 +627,10 @@ fun AppPreferences.toJson(): String {
     )
     root.put("classroomVoiceEnabled", classroomVoiceEnabled)
     root.put("followupSuggestionsEnabled", followupSuggestionsEnabled)
+    // v0.18 FEED: brief + auto toggle + last generation stamp.
+    root.put("feedBrief", feedBrief.take(500))
+    root.put("feedAutoGenerate", feedAutoGenerate)
+    root.put("feedLastGeneratedAt", feedLastGeneratedAt.coerceAtLeast(0L))
     root.put(
         "quizResultsJson",
         quizResultsJson.takeIf {
@@ -949,5 +964,15 @@ fun appPreferencesFromJson(json: String): AppPreferences {
             "followupSuggestionsEnabled",
             defaults.followupSuggestionsEnabled,
         ),
+        // v0.18 FEED.
+        feedBrief = str("feedBrief", defaults.feedBrief).take(500),
+        feedAutoGenerate = bool(
+            "feedAutoGenerate",
+            defaults.feedAutoGenerate,
+        ),
+        feedLastGeneratedAt = long(
+            "feedLastGeneratedAt",
+            defaults.feedLastGeneratedAt,
+        ).coerceAtLeast(0L),
     )
 }

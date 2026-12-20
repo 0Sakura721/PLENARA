@@ -27,8 +27,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DiagnosisRecordEntity::class,
         WeeklyReportEntity::class,
         DeckEntity::class,
+        // FEED v10: 动态页卡片表（合并时保留此行）。
+        FeedCardEntity::class,
     ],
-    version = 9,
+    // v10: v0.18 GOALS columns on goals + FEED feed_cards table,
+    // both inside the single 9 -> 10 step (MIGRATION_9_10).
+    version = 10,
     exportSchema = false,
 )
 abstract class PlenaraDatabase : RoomDatabase() {
@@ -364,6 +368,83 @@ abstract class PlenaraDatabase : RoomDatabase() {
             }
         }
 
+        // ---- v0.18 GOALS: DB v9 -> v10 (goals columns only) ----
+        // Feed worker adds its own table in the same 9 -> 10 step;
+        // merge by keeping both blocks inside one Migration(9, 10).
+        /**
+         * v9 -> v10 (GOALS part): seven additive columns on the
+         * existing v3 goals table — category / notes / subtasksJson /
+         * linkedConceptsJson / completedAt / xpAwarded / updatedAt.
+         * No new table, no existing column touched; old goals read
+         * back as 学习 category, empty checklist, still tracking.
+         */
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE goals ADD COLUMN category " +
+                        "TEXT NOT NULL DEFAULT '学习'",
+                )
+                db.execSQL(
+                    "ALTER TABLE goals ADD COLUMN notes " +
+                        "TEXT NOT NULL DEFAULT ''",
+                )
+                db.execSQL(
+                    "ALTER TABLE goals ADD COLUMN subtasksJson " +
+                        "TEXT NOT NULL DEFAULT '[]'",
+                )
+                db.execSQL(
+                    "ALTER TABLE goals ADD COLUMN linkedConceptsJson " +
+                        "TEXT NOT NULL DEFAULT '[]'",
+                )
+                db.execSQL(
+                    "ALTER TABLE goals ADD COLUMN completedAt " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE goals ADD COLUMN xpAwarded " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE goals ADD COLUMN updatedAt " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "UPDATE goals SET updatedAt = createdAt " +
+                        "WHERE updatedAt = 0",
+                )
+                // ==== FEED v10 BEGIN （动态页 feed_cards 表） ====
+                // Purely additive: one new table plus createdAt /
+                // deletedAt indices; no existing table is touched.
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS feed_cards (" +
+                        "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "type TEXT NOT NULL DEFAULT 'concept', " +
+                        "title TEXT NOT NULL, " +
+                        "body TEXT NOT NULL DEFAULT '', " +
+                        "topic TEXT NOT NULL DEFAULT '', " +
+                        "why TEXT NOT NULL DEFAULT '', " +
+                        "actionPrompt TEXT NOT NULL DEFAULT '', " +
+                        "source TEXT NOT NULL DEFAULT 'model', " +
+                        "loved INTEGER NOT NULL DEFAULT 0, " +
+                        "discussed INTEGER NOT NULL DEFAULT 0, " +
+                        "discussedAt INTEGER NOT NULL DEFAULT 0, " +
+                        "seen INTEGER NOT NULL DEFAULT 0, " +
+                        "createdAt INTEGER NOT NULL, " +
+                        "deletedAt INTEGER NOT NULL DEFAULT 0)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_feed_cards_createdAt " +
+                        "ON feed_cards (createdAt)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_feed_cards_deletedAt " +
+                        "ON feed_cards (deletedAt)",
+                )
+                // ==== FEED v10 END ====
+            }
+        }
+        // ---- end v0.18 GOALS + FEED ----
+
         @Volatile
         private var instance: PlenaraDatabase? = null
 
@@ -376,10 +457,10 @@ abstract class PlenaraDatabase : RoomDatabase() {
                 ).addMigrations(
                     MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
                     MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
-                    MIGRATION_8_9,
+                    MIGRATION_8_9, MIGRATION_9_10,
                 )
                     // Last resort only (e.g. downgrade / unknown version):
-                    // the 2->3 .. 8->9 paths above preserve all data.
+                    // the 2->3 .. 9->10 paths above preserve all data.
                     .fallbackToDestructiveMigration()
                     .build().also { instance = it }
             }

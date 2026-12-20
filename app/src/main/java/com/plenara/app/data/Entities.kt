@@ -239,6 +239,23 @@ data class GoalEntity(
     val dailyMinutes: Int = 20,
     val createdAt: Long,
     val archived: Boolean = false,
+    // ---- v0.18 GOALS (DB v10, additive columns only) ----
+    /** 学习 / 考试 / 技能 / 习惯 / 兴趣 / 其他，见 agent.Goals。 */
+    @ColumnInfo(defaultValue = "'学习'") val category: String = "学习",
+    /** Free-form notes shown on the goal detail page. */
+    @ColumnInfo(defaultValue = "''") val notes: String = "",
+    /** JSON array of {"id","title","done","xpAwarded","doneAt"}. */
+    @ColumnInfo(defaultValue = "'[]'") val subtasksJson: String = "[]",
+    /** JSON array of linked concept names (tracked or free text). */
+    @ColumnInfo(defaultValue = "'[]'")
+    val linkedConceptsJson: String = "[]",
+    /** Completion time; 0 = still tracking. Distinct from archived. */
+    @ColumnInfo(defaultValue = "0") val completedAt: Long = 0,
+    /** Goal-completion XP already granted (reopen cannot re-farm). */
+    @ColumnInfo(defaultValue = "0") val xpAwarded: Boolean = false,
+    /** Last edit time; 0 for pre-v10 rows. */
+    @ColumnInfo(defaultValue = "0") val updatedAt: Long = 0,
+    // ---- end v0.18 GOALS ----
 )
 
 /** v3: one dated task belonging to a goal (shown on 今日）. */
@@ -451,3 +468,51 @@ data class DeckEntity(
     /** DB v9: soft-delete time (trash); 0 = live. */
     @ColumnInfo(defaultValue = "0") val deletedAt: Long = 0,
 )
+
+// ==== FEED v10 BEGIN (动态页；与目标页并行开发，合并时保留整块) ====
+
+/**
+ * DB v10: one 动态 (Feed) card, written fresh by the model from the
+ * learner's brief + local learning data, or assembled locally from
+ * due review / wrong book when no model is configured ([source]
+ * tells which; UI labels local cards 「本地生成」).
+ *
+ * Delete is a soft delete ([deletedAt]): the row stays so its
+ * title/topic keep participating in generation dedupe and its type
+ * counts as a taste signal, but it never shows again and is excluded
+ * from export. [seen] drives the 学习舱 entry new-card badge;
+ * opening the feed marks everything seen.
+ *
+ * [type] is one of agent.FeedCardTypes ids; [actionPrompt] is what
+ * 「立即开始」 sends to 问老师 (blank = synthesized by type).
+ */
+@Entity(
+    tableName = "feed_cards",
+    indices = [Index("createdAt"), Index("deletedAt")],
+)
+data class FeedCardEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    /** agent.FeedCardTypes id, e.g. "daily_quiz". */
+    @ColumnInfo(defaultValue = "'concept'") val type: String = "concept",
+    val title: String,
+    @ColumnInfo(defaultValue = "''") val body: String = "",
+    /** Topic/concept name for dedupe + taste; may be blank. */
+    @ColumnInfo(defaultValue = "''") val topic: String = "",
+    /** Why this card, why now （为什么推这张）. */
+    @ColumnInfo(defaultValue = "''") val why: String = "",
+    /** Prompt sent to 问老师 on 「立即开始」; blank = by type. */
+    @ColumnInfo(defaultValue = "''") val actionPrompt: String = "",
+    /** "model" (model-written) / "local" (local-data fallback). */
+    @ColumnInfo(defaultValue = "'model'") val source: String = "model",
+    @ColumnInfo(defaultValue = "0") val loved: Boolean = false,
+    /** Taken into 问老师 via 讨论 (taste signal). */
+    @ColumnInfo(defaultValue = "0") val discussed: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val discussedAt: Long = 0,
+    /** Seen in the feed; unseen live cards count as the entry badge. */
+    @ColumnInfo(defaultValue = "0") val seen: Boolean = false,
+    val createdAt: Long,
+    /** Soft-delete time; 0 = live. Deleted rows feed dedupe/taste. */
+    @ColumnInfo(defaultValue = "0") val deletedAt: Long = 0,
+)
+
+// ==== FEED v10 END ====
