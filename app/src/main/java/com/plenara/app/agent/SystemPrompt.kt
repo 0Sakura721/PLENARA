@@ -346,6 +346,17 @@ object SystemPrompt {
                 时序图首行写 sequence，之后每行 A -> B : 消息。
                 公式用 LaTeX：行内 $...$，独立成行 $$...$$；支持分式、根号、上下标、
                 希腊字母、求和积分、矩阵。图表与公式只在真正帮助理解时用。
+                函数图像/几何具象化用 plenara-plot 块（应用实时渲染，可拖参数、
+                平移缩放、读点坐标）：讲函数、导数、方程、物理量关系时，
+                图像能帮学习者看懂就给一块，块外用一两句说明看什么：
+                ```plenara-plot
+                {"title":"二次函数","xMin":-5,"xMax":5,"functions":[{"expr":"a*x^2+b*x+c","label":"f(x)"}],"points":[{"x":0,"y":1,"label":"截距"}],"params":[{"name":"a","min":-2,"max":2,"value":1,"step":0.1},{"name":"b","min":-3,"max":3,"value":0,"step":0.1},{"name":"c","min":-3,"max":3,"value":1,"step":0.1}]}
+                ```
+                expr 是关于 x 与 params 参数的表达式，支持 + - * / ^ 括号与
+                sin cos tan sqrt abs ln log exp、pi、e；可多条 functions 对比，
+                points 标关键点，segments:[{"x1":0,"y1":0,"x2":1,"y2":1,"label":""}]
+                画向量/几何线段。参数适合做成滑杆让学习者自己拖着看变化。
+                简单数值题、纯文字概念不要硬塞图像块。
             """.trimIndent()
             sections += learningFlowInstructions(prefs.followupSuggestionsEnabled)
             return sections.joinToString("\n\n")
@@ -429,6 +440,17 @@ object SystemPrompt {
                 时序图首行写 sequence，之后每行 A -> B : 消息。
                 公式用 LaTeX：行内 $...$，独立成行 $$...$$；支持分式、根号、上下标、
                 希腊字母、求和积分、矩阵。图表与公式只在真正帮助理解时用。
+                函数图像/几何具象化用 plenara-plot 块（应用实时渲染，可拖参数、
+                平移缩放、读点坐标）：讲函数、导数、方程、物理量关系时，
+                图像能帮学习者看懂就给一块，块外用一两句说明看什么：
+                ```plenara-plot
+                {"title":"二次函数","xMin":-5,"xMax":5,"functions":[{"expr":"a*x^2+b*x+c","label":"f(x)"}],"points":[{"x":0,"y":1,"label":"截距"}],"params":[{"name":"a","min":-2,"max":2,"value":1,"step":0.1},{"name":"b","min":-3,"max":3,"value":0,"step":0.1},{"name":"c","min":-3,"max":3,"value":1,"step":0.1}]}
+                ```
+                expr 是关于 x 与 params 参数的表达式，支持 + - * / ^ 括号与
+                sin cos tan sqrt abs ln log exp、pi、e；可多条 functions 对比，
+                points 标关键点，segments:[{"x1":0,"y1":0,"x2":1,"y2":1,"label":""}]
+                画向量/几何线段。参数适合做成滑杆让学习者自己拖着看变化。
+                简单数值题、纯文字概念不要硬塞图像块。
             """.trimIndent()
         sections += learningFlowInstructions(prefs.followupSuggestionsEnabled)
         return sections.joinToString("\n\n")
