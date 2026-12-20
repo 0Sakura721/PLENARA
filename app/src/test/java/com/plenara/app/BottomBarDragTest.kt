@@ -3,6 +3,8 @@ package com.plenara.app
 import com.plenara.app.ui.bottomBarScrubIndex
 import com.plenara.app.ui.bottomBarTabIndexForOffset
 import com.plenara.app.ui.clampBottomBarOffset
+import com.plenara.app.ui.clampPageFloat
+import com.plenara.app.ui.pageFloatIndex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -43,5 +45,19 @@ class BottomBarDragTest {
         assertEquals(0, bottomBarScrubIndex(-1, 0f, 100f, 5))
         // Degenerate geometry never selects.
         assertNull(bottomBarScrubIndex(0, 10f, 0f, 5))
+    }
+
+    @Test
+    fun pagerFloatClampsAndRoundsToNearestTab() {
+        // Continuous pager position (v0.15.2 interconnected swipe).
+        assertEquals(0f, clampPageFloat(-1.2f, 5), 0.001f)
+        assertEquals(2.3f, clampPageFloat(2.3f, 5), 0.001f)
+        assertEquals(4f, clampPageFloat(9f, 5), 0.001f)
+        assertEquals(0, pageFloatIndex(0.49f, 5))
+        assertEquals(1, pageFloatIndex(0.5f, 5))
+        assertEquals(2, pageFloatIndex(2.49f, 5))
+        assertEquals(4, pageFloatIndex(99f, 5))
+        assertEquals(0, pageFloatIndex(-99f, 5))
+        assertEquals(0, pageFloatIndex(1f, 0))
     }
 }
