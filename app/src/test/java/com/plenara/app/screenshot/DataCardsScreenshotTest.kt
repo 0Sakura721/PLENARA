@@ -24,6 +24,12 @@ import com.plenara.app.agent.PlotFunction
 import com.plenara.app.agent.PlotParam
 import com.plenara.app.agent.PlotPoint
 import com.plenara.app.ui.PlotCard
+import com.plenara.app.agent.BoardItem
+import com.plenara.app.agent.BoardKind
+import com.plenara.app.agent.SimParam
+import com.plenara.app.agent.SimSpec
+import com.plenara.app.ui.SimCard
+import com.plenara.app.ui.Whiteboard
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -258,5 +264,74 @@ class DataCardsScreenshotTest : ScreenshotTestBase() {
             }
         }
         capture("plot_card", dark)
+    }
+
+    @Test
+    fun sim_card_light() = simCard(dark = false)
+
+    @Test
+    fun sim_card_dark() = simCard(dark = true)
+
+    private fun simCard(dark: Boolean) {
+        render(fakePrefs(dark)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+            ) {
+                SimCard(
+                    spec = SimSpec(
+                        title = "斜抛运动",
+                        kind = "projectile",
+                        params = listOf(
+                            SimParam("v0", "初速度", 1.0, 50.0, 20.0, 0.5, "m/s"),
+                            SimParam("angle", "抛射角", 0.0, 90.0, 45.0, 1.0, "°"),
+                            SimParam("g", "重力加速度", 1.0, 25.0, 9.8, 0.1, "m/s²"),
+                        ),
+                        note = "拖角度看射程变化",
+                    ),
+                )
+            }
+        }
+        capture("sim_card", dark)
+    }
+
+    @Test
+    fun whiteboard_light() = whiteboard(dark = false)
+
+    @Test
+    fun whiteboard_dark() = whiteboard(dark = true)
+
+    private fun whiteboard(dark: Boolean) {
+        render(fakePrefs(dark)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+            ) {
+                Whiteboard(
+                    items = listOf(
+                        BoardItem(
+                            BoardKind.TEXT, "斜抛：水平匀速，竖直匀加速",
+                            0.06f, 0.08f,
+                        ),
+                        BoardItem(
+                            BoardKind.FORMULA, "R = v_0^2 sin 2\\theta / g",
+                            0.06f, 0.3f,
+                        ),
+                        BoardItem(
+                            BoardKind.SHAPE, "", 0.08f, 0.55f, 0.5f, 0.85f,
+                            shape = "rect",
+                        ),
+                        BoardItem(
+                            BoardKind.ARROW, "速度方向", 0.55f, 0.8f, 0.9f, 0.55f,
+                        ),
+                    ),
+                )
+            }
+        }
+        capture("whiteboard", dark)
     }
 }
