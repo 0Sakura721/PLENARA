@@ -129,6 +129,7 @@ abstract class ScreenshotTestBase {
     protected fun fakePrefs(
         dark: Boolean,
         appLockEnabled: Boolean = false,
+        feedBrief: String = "",
     ): AppPreferences = AppPreferences(
         themeMode = if (dark) "dark" else "light",
         useDynamicColor = false,
@@ -145,6 +146,12 @@ abstract class ScreenshotTestBase {
         // 占位哈希：只让 UI 显示「已启用」，从不尝试解锁/校验。
         appLockPinHash = if (appLockEnabled) "screenshot-fake-hash" else "",
         appLockBiometric = appLockEnabled,
+        // 截图永不触发动态自动生成（假 profile 不发真实请求）；
+        // brief 经 prepare 同步写入，不走 VM updatePrefs 的异步
+        // 合并 flush——那个延迟写曾跨用例/跨 sandbox 落地，
+        // 覆盖后续用例刚播种的 prefs（v0.18 回归）。
+        feedAutoGenerate = false,
+        feedBrief = feedBrief,
     )
 
     /**
@@ -157,8 +164,9 @@ abstract class ScreenshotTestBase {
         dark: Boolean,
         seedFull: Boolean = true,
         appLockEnabled: Boolean = false,
+        feedBrief: String = "",
     ): Pair<PlenaraViewModel, AppPreferences> {
-        val prefs = fakePrefs(dark, appLockEnabled)
+        val prefs = fakePrefs(dark, appLockEnabled, feedBrief)
         runBlocking {
             clearAll()
             if (seedFull) seedFull()
@@ -193,6 +201,8 @@ abstract class ScreenshotTestBase {
         d.deleteAllReminders()
         d.deleteAllDiagnosisRecords()
         d.deleteAllWeeklyReports()
+        d.deleteAllDecks()
+        d.deleteAllFeedCards()
     }
 
     /** 在真实主题 + 关动画 + 自适应容器里渲染页面。 */

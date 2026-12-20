@@ -26,7 +26,14 @@ class FeedScreenshotTest : ScreenshotTestBase() {
     fun feed_dark() = feed(dark = true)
 
     private fun feed(dark: Boolean) {
-        val (vm, prefs) = prepare(dark)
+        // brief/关自动生成经 prepare 同步写入 prefs，不用
+        // vm.updatePrefs：其 180ms 合并 flush 是异步延迟写，
+        // 可能在本例结束后才落地，覆盖后续用例播种的 prefs
+        // （v0.18 ExportImport prefs 加载超时回归）。
+        val (vm, prefs) = prepare(
+            dark,
+            feedBrief = "多推能动手的实验和错题变式，冷知识偶尔来一条。",
+        )
         val now = System.currentTimeMillis()
         runBlocking {
             dao.deleteAllFeedCards()
@@ -60,17 +67,11 @@ class FeedScreenshotTest : ScreenshotTestBase() {
                 ),
             )
         }
-        vm.updatePrefs {
-            it.copy(
-                feedAutoGenerate = false,
-                feedBrief = "多推能动手的实验和错题变式，冷知识偶尔来一条。",
-            )
-        }
         awaitCondition("动态方针到达 ViewModel") {
             vm.prefs.value.feedBrief.isNotBlank() &&
                 !vm.prefs.value.feedAutoGenerate
         }
-        render(prefs.copy(feedBrief = vm.prefs.value.feedBrief)) {
+        render(prefs) {
             FeedScreen(
                 viewModel = vm,
                 onBack = {},
