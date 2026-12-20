@@ -13,8 +13,8 @@ android {
         applicationId = "com.plenara.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 31
-        versionName = "0.14.5"
+        versionCode = 32
+        versionName = "0.14.6"
     }
 
     // Fixed signing (v0.13.1): credentials come from the environment only
@@ -135,4 +135,8 @@ dependencies {
     testImplementation("androidx.test:core:1.6.1")
     // ComponentActivity host for createComposeRule screenshot tests.
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+    // Android CLI `android preview` renders @Preview from the debug variant
+    // classpath; ui-tooling must be present there (debug only, not in APK
+    // release). Version aligned by the Compose BOM above.
+    debugImplementation(libs.androidx.compose.ui.tooling)
 }
