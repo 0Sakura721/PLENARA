@@ -484,7 +484,7 @@ fun SettingsScreen(
                 "资料库 · $backup · 存储用量"
             }
         }
-        SettingsCategory.ABOUT -> "PLENARA 0.14.0 · 新手引导"
+        SettingsCategory.ABOUT -> "PLENARA 0.14.1 · 新手引导"
     }
 
     @Composable
@@ -2518,7 +2518,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(top = 4.dp),
             )
             Text(
-                "版本 0.14.0",
+                "版本 0.14.1",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 8.dp),
             )

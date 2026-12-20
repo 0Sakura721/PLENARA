@@ -16,6 +16,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
@@ -66,6 +67,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -76,6 +78,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -112,7 +115,6 @@ import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // v0.14 学习舱优先（用户 2026-12-20 选定 v1）：冷启动落学习舱，
@@ -1462,6 +1464,19 @@ private fun TabBadge(count: Int, modifier: Modifier = Modifier) {
     }
 }
 
+/** Clamps a bottom-bar indicator offset to the pill's travel range. */
+internal fun clampBottomBarOffset(offsetPx: Float, itemWidthPx: Float, count: Int): Float {
+    if (itemWidthPx <= 0f || count <= 0) return 0f
+    return offsetPx.coerceIn(0f, itemWidthPx * (count - 1))
+}
+
+/** Nearest tab index for an indicator offset (round half up). */
+internal fun bottomBarTabIndexForOffset(offsetPx: Float, itemWidthPx: Float, count: Int): Int {
+    if (itemWidthPx <= 0f || count <= 0) return 0
+    val clamped = clampBottomBarOffset(offsetPx, itemWidthPx, count)
+    return (clamped / itemWidthPx + 0.5f).toInt().coerceIn(0, count - 1)
+}
+
 /**
  * Telegram-style floating pill bottom bar: a rounded-full translucent
  * bar hovering above the bottom edge with side margins. A shared
@@ -1495,14 +1510,32 @@ private fun FloatingBottomBar(
     val shape = RoundedCornerShape(50)
     var barWidthPx by remember { mutableIntStateOf(0) }
     val itemWidthPx = if (barWidthPx > 0) barWidthPx / visibleTabs.size.toFloat() else 0f
-    val indicatorOffsetState = animateFloatAsState(
-        targetValue = visibleTabs.indexOf(tab).coerceAtLeast(0) * itemWidthPx,
-        // Telegram-style slide, capped at the 160ms red-line.
-        animationSpec = tween(motionMillisFor(level, 160, 110)),
-        label = "floatingIndicator",
-    )
+    // Telegram-style finger sliding (v0.14.1): dragging horizontally
+    // across the pill moves the indicator with the finger (relative,
+    // clamped); release selects the nearest tab and settles <=160ms.
+    val indicatorAnim = remember { Animatable(0f) }
+    var dragging by remember { mutableStateOf(false) }
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    var settleNonce by remember { mutableIntStateOf(0) }
+    var settleFromPx by remember { mutableFloatStateOf(0f) }
+    val selectedIndex = visibleTabs.indexOf(tab).coerceAtLeast(0)
+    LaunchedEffect(selectedIndex, itemWidthPx, level, settleNonce) {
+        if (!dragging && itemWidthPx > 0f) {
+            if (settleNonce > 0) indicatorAnim.snapTo(settleFromPx)
+            val target = selectedIndex * itemWidthPx
+            val millis = motionMillisFor(level, 160, 110)
+            if (millis <= 0) indicatorAnim.snapTo(target)
+            else indicatorAnim.animateTo(target, tween(millis))
+        }
+    }
+    val indicatorOffsetPx = if (dragging) dragOffsetPx else indicatorAnim.value
+    val liveIndex = if (dragging && itemWidthPx > 0f) {
+        bottomBarTabIndexForOffset(dragOffsetPx, itemWidthPx, visibleTabs.size)
+    } else {
+        selectedIndex
+    }
     val indicatorAlphaState = animateFloatAsState(
-        targetValue = if (showSources || tab !in visibleTabs) 0f else 1f,
+        targetValue = if (!dragging && (showSources || tab !in visibleTabs)) 0f else 1f,
         animationSpec = tween(motionMillisFor(level, 160, 110)),
         label = "floatingIndicatorAlpha",
     )
@@ -1549,7 +1582,7 @@ private fun FloatingBottomBar(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .offset {
-                        IntOffset(indicatorOffsetState.value.roundToInt(), 0)
+                        IntOffset(indicatorOffsetPx.roundToInt(), 0)
                     }
                     .width(itemWidth)
                     .height(54.dp)
@@ -1562,13 +1595,50 @@ private fun FloatingBottomBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .onSizeChanged { barWidthPx = it.width },
+                .onSizeChanged { barWidthPx = it.width }
+                .pointerInput(imeVisible, itemWidthPx) {
+                    if (imeVisible || itemWidthPx <= 0f) return@pointerInput
+                    var startIndicator = 0f
+                    var accumulated = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            dragging = true
+                            startIndicator = indicatorAnim.value
+                            accumulated = 0f
+                            dragOffsetPx = clampBottomBarOffset(
+                                startIndicator, itemWidthPx, visibleTabs.size,
+                            )
+                        },
+                        onDragEnd = {
+                            val index = bottomBarTabIndexForOffset(
+                                dragOffsetPx, itemWidthPx, visibleTabs.size,
+                            )
+                            settleFromPx = dragOffsetPx
+                            dragging = false
+                            onSelect(visibleTabs[index])
+                            settleNonce++
+                        },
+                        onDragCancel = {
+                            settleFromPx = dragOffsetPx
+                            dragging = false
+                            settleNonce++
+                        },
+                    ) { change, dragAmount ->
+                        change.consume()
+                        accumulated += dragAmount
+                        dragOffsetPx = clampBottomBarOffset(
+                            startIndicator + accumulated,
+                            itemWidthPx,
+                            visibleTabs.size,
+                        )
+                    }
+                },
             // No spacing: equal weights keep the sliding indicator
             // exactly aligned with each item.
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            visibleTabs.forEach { entry ->
-                val selected = tab == entry && !showSources
+            visibleTabs.forEachIndexed { entryIndex, entry ->
+                val selected = if (dragging) entryIndex == liveIndex else tab == entry && !showSources
                 val tint = rememberAnimatedColor(
                     if (selected) Color.White
                     else scheme.onSurfaceVariant.copy(alpha = 0.85f),
