@@ -1,6 +1,7 @@
 package com.plenara.app
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -12,10 +13,17 @@ import com.plenara.app.agent.BackgroundTaskStatus
 import com.plenara.app.agent.BackgroundTasks
 import com.plenara.app.agent.BackupCrypto
 import com.plenara.app.agent.Classmate
+import com.plenara.app.agent.ClassActionParser
 import com.plenara.app.agent.Classroom
 import com.plenara.app.agent.ClassroomAnswer
 import com.plenara.app.agent.ClassroomQuizOutcome
 import com.plenara.app.agent.DeckData
+import com.plenara.app.agent.DeckSnapshot
+import com.plenara.app.agent.DeckUndoCodec
+import com.plenara.app.agent.LessonSteering
+import com.plenara.app.agent.LessonSteeringState
+import com.plenara.app.agent.SteeringKind
+import com.plenara.app.agent.UndoStack
 import com.plenara.app.agent.PblMilestoneStatus
 import com.plenara.app.agent.PblProject
 import com.plenara.app.agent.PblProjects
@@ -198,6 +206,37 @@ data class LessonOutlineDraft(
     val sections: List<LessonOutlineSection>,
     val loading: Boolean = false,
     val error: String? = null,
+)
+
+/** v0.17: per-deck undo/redo availability for the deck library. */
+data class DeckUndoUiState(
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val undoLabel: String? = null,
+    val redoLabel: String? = null,
+)
+
+/**
+ * v0.17: mid-generation steering shown in the generation progress
+ * area. [active] while sections are being generated;
+ * [resumableDeckId] set after cancel/failure so the learner can
+ * continue the remaining sections with steering intact;
+ * [followUp] when steering arrived too late to apply and became a
+ * follow-up suggestion instead.
+ */
+data class LessonSteeringUiState(
+    val topic: String,
+    val active: Boolean = false,
+    /** Section being generated (0-based); == totalSections in final phase. */
+    val sectionIndex: Int = 0,
+    val totalSections: Int = 0,
+    /** Formatted instruction labels, e.g. 更简单（第 3 节起生效）. */
+    val instructionLabels: List<String> = emptyList(),
+    val skipPending: Boolean = false,
+    val followUp: String? = null,
+    val deckId: Long = 0L,
+    val resumableDeckId: Long? = null,
+    val remainingSections: Int = 0,
 )
 
 class PlenaraViewModel(application: Application) : AndroidViewModel(application) {
@@ -449,6 +488,29 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
 
     private val _deckBusyPage = MutableStateFlow<Pair<Long, Int>?>(null)
     val deckBusyPage: StateFlow<Pair<Long, Int>?> = _deckBusyPage.asStateFlow()
+
+    // v0.17: deck edit undo/redo. History lives in SharedPreferences
+    // keyed by deck id (no DB schema change); stacks are loaded
+    // lazily/preloaded and every deck mutation is serialized through
+    // deckEditMutex so rapid taps cannot interleave snapshots.
+    private val _deckUndoStates =
+        MutableStateFlow<Map<Long, DeckUndoUiState>>(emptyMap())
+    val deckUndoStates: StateFlow<Map<Long, DeckUndoUiState>> =
+        _deckUndoStates.asStateFlow()
+    private val deckUndoStacks =
+        mutableMapOf<Long, UndoStack<DeckSnapshot>>()
+    private val deckUndoLoaded = mutableSetOf<Long>()
+    private val deckEditMutex = Mutex()
+
+    // v0.17: mid-generation steering for the whole-lesson loop.
+    // Written from the UI thread (submit) and read by the generation
+    // coroutine (main dispatcher), so plain volatile state is enough.
+    @Volatile
+    private var lessonSteeringState = LessonSteeringState()
+    private val _lessonSteering =
+        MutableStateFlow<LessonSteeringUiState?>(null)
+    val lessonSteering: StateFlow<LessonSteeringUiState?> =
+        _lessonSteering.asStateFlow()
 
     private val _pblRunningMilestoneId = MutableStateFlow<String?>(null)
     val pblRunningMilestoneId: StateFlow<String?> =
@@ -8450,6 +8512,392 @@ body.toRequestBody("application/json".toMediaType()),
 
     // ---- Decks （讲义库） ----
 
+    // ---- v0.17: deck edit undo/redo ----
+    //
+    // Persistence: SharedPreferences "plenara_deck_undo", one entry
+    // per deck ("deck_<id>") holding DeckUndoCodec text. No DB
+    // schema change and no migration; the deck row stays the source
+    // of truth and a lost/corrupt history only loses undo depth.
+    // Export/backup do not carry undo history (content still does).
+
+    init {
+        // Preload histories off the main thread so undo buttons have
+        // correct enabled state when the library first shows.
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val prefs = deckUndoPrefs()
+                    val loaded = prefs.all.entries.mapNotNull { (key, value) ->
+                        val deckId = key.removePrefix("deck_")
+                            .toLongOrNull() ?: return@mapNotNull null
+                        val text = value as? String
+                            ?: return@mapNotNull null
+                        deckId to DeckUndoCodec.decode(text)
+                    }
+                    deckEditMutex.withLock {
+                        loaded.forEach { (deckId, stack) ->
+                            if (deckId !in deckUndoLoaded) {
+                                deckUndoStacks[deckId] = stack
+                                deckUndoLoaded += deckId
+                            }
+                        }
+                        publishAllDeckUndoStates()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun deckUndoPrefs() = getApplication<Application>()
+        .getSharedPreferences("plenara_deck_undo", Context.MODE_PRIVATE)
+
+    /** Caller must hold [deckEditMutex]. */
+    private suspend fun ensureDeckUndoLoaded(deckId: Long) {
+        if (deckId in deckUndoLoaded) return
+        val text = withContext(Dispatchers.IO) {
+            runCatching {
+                deckUndoPrefs().getString("deck_$deckId", null)
+            }.getOrNull()
+        }
+        deckUndoStacks[deckId] = DeckUndoCodec.decode(text)
+        deckUndoLoaded += deckId
+        publishDeckUndoState(deckId)
+    }
+
+    private fun publishDeckUndoState(deckId: Long) {
+        val stack = deckUndoStacks[deckId]
+        _deckUndoStates.value = _deckUndoStates.value + (deckId to
+            DeckUndoUiState(
+                canUndo = stack?.canUndo == true,
+                canRedo = stack?.canRedo == true,
+                undoLabel = stack?.peekUndo()?.label,
+                redoLabel = stack?.peekRedo()?.label,
+            ))
+    }
+
+    private fun publishAllDeckUndoStates() {
+        _deckUndoStates.value = deckUndoStacks.mapValues { (_, stack) ->
+            DeckUndoUiState(
+                canUndo = stack.canUndo,
+                canRedo = stack.canRedo,
+                undoLabel = stack.peekUndo()?.label,
+                redoLabel = stack.peekRedo()?.label,
+            )
+        }
+    }
+
+    /** Caller must hold [deckEditMutex]; writes are apply() (async). */
+    private fun persistDeckUndo(deckId: Long) {
+        val stack = deckUndoStacks[deckId] ?: return
+        DeckUndoCodec.trimToChars(stack)
+        val encoded = DeckUndoCodec.encode(stack)
+        runCatching {
+            deckUndoPrefs().edit().apply {
+                if (stack.undoDepth == 0 && stack.redoDepth == 0) {
+                    remove("deck_$deckId")
+                } else {
+                    putString("deck_$deckId", encoded)
+                }
+            }.apply()
+        }
+        publishDeckUndoState(deckId)
+    }
+
+    private fun snapshotOf(deck: DeckEntity, label: String) = DeckSnapshot(
+        title = deck.title,
+        status = deck.status,
+        outlineJson = deck.outlineJson,
+        pagesJson = deck.pagesJson,
+        label = label,
+        atEpochMs = System.currentTimeMillis(),
+    )
+
+    /**
+     * Records the pre-edit state of [deck]. Must be called inside
+     * [deckEditMutex] immediately before the mutation lands, so the
+     * snapshot is exactly what undo returns to.
+     */
+    private suspend fun pushDeckUndoSnapshot(
+        deck: DeckEntity,
+        label: String,
+    ) {
+        ensureDeckUndoLoaded(deck.id)
+        val stack = deckUndoStacks.getOrPut(deck.id) { UndoStack() }
+        stack.push(snapshotOf(deck, label))
+        persistDeckUndo(deck.id)
+    }
+
+    fun undoDeckEdit(deckId: Long) = applyDeckUndoRedo(deckId, undo = true)
+
+    fun redoDeckEdit(deckId: Long) = applyDeckUndoRedo(deckId, undo = false)
+
+    private fun applyDeckUndoRedo(deckId: Long, undo: Boolean) {
+        viewModelScope.launch {
+            deckEditMutex.withLock {
+                ensureDeckUndoLoaded(deckId)
+                val stack = deckUndoStacks[deckId]
+                val target = if (undo) stack?.peekUndo()
+                    else stack?.peekRedo()
+                if (stack == null || target == null) {
+                    _notice.value = if (undo) "没有可撤销的编辑"
+                        else "没有可重做的编辑"
+                    return@withLock
+                }
+                val deck = dao.deckById(deckId)
+                if (deck == null || deck.deletedAt > 0L) {
+                    _notice.value = "讲义不在讲义库里，无法撤销/重做"
+                    return@withLock
+                }
+                if (deck.status == DeckStatus.GENERATING) {
+                    _notice.value = "讲义正在生成中，生成完再撤销/重做"
+                    return@withLock
+                }
+                // The current state goes to the opposite stack under
+                // the same edit label, so redo/undo buttons name the
+                // edit they will re-apply / revert.
+                val restored = if (undo) {
+                    stack.undo(snapshotOf(deck, target.label))
+                } else {
+                    stack.redo(snapshotOf(deck, target.label))
+                } ?: return@withLock
+                // Content rolls back; status must not regress a
+                // deck that finished generating after the edit.
+                val restoredStatus = when {
+                    deck.status == DeckStatus.READY &&
+                        restored.status != DeckStatus.READY ->
+                        DeckStatus.READY
+                    restored.status == DeckStatus.GENERATING &&
+                        deck.status != DeckStatus.GENERATING ->
+                        deck.status
+                    else -> restored.status
+                }
+                dao.updateDeck(
+                    deck.copy(
+                        title = restored.title,
+                        status = restoredStatus,
+                        outlineJson = restored.outlineJson,
+                        pagesJson = restored.pagesJson,
+                        updatedAt = System.currentTimeMillis(),
+                    ),
+                )
+                persistDeckUndo(deckId)
+                _notice.value = if (undo) {
+                    "已撤销：${target.label}"
+                } else {
+                    "已重做：${target.label}"
+                }
+            }
+        }
+    }
+
+    /** Drops a deck's undo history (hard delete from trash). */
+    private fun clearDeckUndoHistory(deckId: Long) {
+        viewModelScope.launch {
+            deckEditMutex.withLock {
+                deckUndoStacks.remove(deckId)
+                deckUndoLoaded += deckId
+                runCatching {
+                    deckUndoPrefs().edit().remove("deck_$deckId").apply()
+                }
+                publishDeckUndoState(deckId)
+            }
+        }
+    }
+
+    /**
+     * Edits one generated page's text. The slide script (classroom
+     * spotlight lines) is preserved; a title change also syncs the
+     * matching outline entry so library and outline stay aligned.
+     */
+    fun editDeckPage(
+        deckId: Long,
+        pageIndex: Int,
+        title: String,
+        body: String,
+        note: String,
+    ) {
+        viewModelScope.launch {
+            deckEditMutex.withLock {
+                val deck = dao.deckById(deckId) ?: return@withLock
+                if (deck.deletedAt > 0L) return@withLock
+                if (deck.status == DeckStatus.GENERATING) {
+                    _notice.value = "讲义正在生成中，生成完再编辑"
+                    return@withLock
+                }
+                val pages = parseDeckPages(deck.pagesJson).toMutableList()
+                val old = pages.getOrNull(pageIndex) ?: return@withLock
+                val edited = old.copy(
+                    title = title.trim(),
+                    body = body.trim(),
+                    note = note.trim(),
+                )
+                if (edited == old) return@withLock
+                pushDeckUndoSnapshot(deck, "编辑第 ${pageIndex + 1} 页")
+                pages[pageIndex] = edited
+                var outlineJson = deck.outlineJson
+                val outline = parseDeckOutline(deck.outlineJson)
+                    .toMutableList()
+                if (outline.size == pages.size &&
+                    outline[pageIndex].title != edited.title
+                ) {
+                    outline[pageIndex] = outline[pageIndex]
+                        .copy(title = edited.title)
+                    outlineJson = deckOutlineJson(outline)
+                }
+                dao.updateDeck(
+                    deck.copy(
+                        outlineJson = outlineJson,
+                        pagesJson = deckPagesJson(pages),
+                        updatedAt = System.currentTimeMillis(),
+                    ),
+                )
+                _notice.value = "第 ${pageIndex + 1} 页已保存，可撤销"
+            }
+        }
+    }
+
+    /**
+     * Deletes one page (or one outline section while pages are not
+     * generated yet). Undo restores it; deleting the last page
+     * returns the deck to outline-only instead of a broken state.
+     */
+    fun deleteDeckPage(deckId: Long, pageIndex: Int) {
+        viewModelScope.launch {
+            deckEditMutex.withLock {
+                val deck = dao.deckById(deckId) ?: return@withLock
+                if (deck.deletedAt > 0L) return@withLock
+                if (deck.status == DeckStatus.GENERATING) {
+                    _notice.value = "讲义正在生成中，生成完再编辑"
+                    return@withLock
+                }
+                val pages = parseDeckPages(deck.pagesJson).toMutableList()
+                val outline = parseDeckOutline(deck.outlineJson)
+                    .toMutableList()
+                if (pages.isNotEmpty()) {
+                    if (pageIndex !in pages.indices) return@withLock
+                    pushDeckUndoSnapshot(
+                        deck, "删除第 ${pageIndex + 1} 页",
+                    )
+                    pages.removeAt(pageIndex)
+                    if (outline.size == pages.size + 1) {
+                        outline.removeAt(pageIndex)
+                    }
+                    dao.updateDeck(
+                        deck.copy(
+                            status = if (pages.isEmpty() &&
+                                outline.isNotEmpty()
+                            ) {
+                                DeckStatus.OUTLINE
+                            } else {
+                                deck.status
+                            },
+                            outlineJson = deckOutlineJson(outline),
+                            pagesJson = deckPagesJson(pages),
+                            updatedAt = System.currentTimeMillis(),
+                        ),
+                    )
+                    _notice.value = "第 ${pageIndex + 1} 页已删除，可撤销"
+                } else {
+                    if (pageIndex !in outline.indices) return@withLock
+                    pushDeckUndoSnapshot(
+                        deck, "删除大纲第 ${pageIndex + 1} 节",
+                    )
+                    outline.removeAt(pageIndex)
+                    dao.updateDeck(
+                        deck.copy(
+                            outlineJson = deckOutlineJson(outline),
+                            updatedAt = System.currentTimeMillis(),
+                        ),
+                    )
+                    _notice.value = "大纲第 ${pageIndex + 1} 节已删除，可撤销"
+                }
+            }
+        }
+    }
+
+    /**
+     * Edits one outline section of a saved deck (title/goal). When
+     * pages already exist and line up 1:1, the page title follows.
+     */
+    fun editDeckOutlineSection(
+        deckId: Long,
+        sectionIndex: Int,
+        title: String,
+        goal: String,
+    ) {
+        viewModelScope.launch {
+            deckEditMutex.withLock {
+                val deck = dao.deckById(deckId) ?: return@withLock
+                if (deck.deletedAt > 0L) return@withLock
+                if (deck.status == DeckStatus.GENERATING) {
+                    _notice.value = "讲义正在生成中，生成完再编辑"
+                    return@withLock
+                }
+                val outline = parseDeckOutline(deck.outlineJson)
+                    .toMutableList()
+                val old = outline.getOrNull(sectionIndex)
+                    ?: return@withLock
+                val edited = LessonOutlineSection(
+                    title = title.trim(),
+                    goal = goal.trim(),
+                )
+                if (edited.title.isEmpty() || edited == old) {
+                    return@withLock
+                }
+                pushDeckUndoSnapshot(
+                    deck, "编辑大纲第 ${sectionIndex + 1} 节",
+                )
+                outline[sectionIndex] = edited
+                var pagesJson = deck.pagesJson
+                val pages = parseDeckPages(deck.pagesJson).toMutableList()
+                if (pages.size == outline.size &&
+                    pages[sectionIndex].title != edited.title
+                ) {
+                    pages[sectionIndex] = pages[sectionIndex]
+                        .copy(title = edited.title)
+                    pagesJson = deckPagesJson(pages)
+                }
+                dao.updateDeck(
+                    deck.copy(
+                        outlineJson = deckOutlineJson(outline),
+                        pagesJson = pagesJson,
+                        updatedAt = System.currentTimeMillis(),
+                    ),
+                )
+                _notice.value = "大纲第 ${sectionIndex + 1} 节已保存，可撤销"
+            }
+        }
+    }
+
+    /** Bulk outline edit for a saved deck (whole outline replaced). */
+    fun updateDeckOutlineSections(
+        deckId: Long,
+        sections: List<LessonOutlineSection>,
+    ) {
+        val cleaned = sections
+            .map { it.copy(title = it.title.trim(), goal = it.goal.trim()) }
+            .filter { it.title.isNotEmpty() }
+        if (cleaned.isEmpty()) return
+        viewModelScope.launch {
+            deckEditMutex.withLock {
+                val deck = dao.deckById(deckId) ?: return@withLock
+                if (deck.deletedAt > 0L) return@withLock
+                if (deck.status == DeckStatus.GENERATING) {
+                    _notice.value = "讲义正在生成中，生成完再编辑"
+                    return@withLock
+                }
+                val newJson = deckOutlineJson(cleaned)
+                if (newJson == deck.outlineJson) return@withLock
+                pushDeckUndoSnapshot(deck, "编辑大纲")
+                dao.updateDeckOutline(
+                    deckId, newJson, deck.status,
+                    System.currentTimeMillis(),
+                )
+                _notice.value = "大纲已保存，可撤销"
+            }
+        }
+    }
+
     fun deckDataOf(deck: DeckEntity): DeckData = DeckData(
         title = deck.title,
         slides = parseDeckPages(deck.pagesJson),
@@ -8584,20 +9032,29 @@ body.toRequestBody("application/json".toMediaType()),
     fun purgeTrashDeck(id: Long) {
         viewModelScope.launch {
             dao.deleteDeck(id)
+            clearDeckUndoHistory(id)
             _notice.value = "已彻底删除"
         }
     }
 
     /** Reorders pages (or the outline while pages are not generated). */
     fun reorderDeckPages(deckId: Long, fromIndex: Int, toIndex: Int) {
+        if (fromIndex == toIndex) return
         viewModelScope.launch {
-            val deck = dao.deckById(deckId) ?: return@launch
+            deckEditMutex.withLock {
+            val deck = dao.deckById(deckId) ?: return@withLock
+            if (deck.deletedAt > 0L) return@withLock
+            if (deck.status == DeckStatus.GENERATING) {
+                _notice.value = "讲义正在生成中，生成完再编辑"
+                return@withLock
+            }
             val now = System.currentTimeMillis()
             val pages = parseDeckPages(deck.pagesJson).toMutableList()
             if (pages.isNotEmpty()) {
                 if (fromIndex !in pages.indices || toIndex !in pages.indices) {
-                    return@launch
+                    return@withLock
                 }
+                pushDeckUndoSnapshot(deck, "重排页面")
                 pages.add(toIndex, pages.removeAt(fromIndex))
                 val outline = parseDeckOutline(deck.outlineJson).toMutableList()
                 if (outline.size == pages.size &&
@@ -8616,12 +9073,14 @@ body.toRequestBody("application/json".toMediaType()),
                 if (fromIndex !in outline.indices ||
                     toIndex !in outline.indices
                 ) {
-                    return@launch
+                    return@withLock
                 }
+                pushDeckUndoSnapshot(deck, "重排大纲")
                 outline.add(toIndex, outline.removeAt(fromIndex))
                 dao.updateDeckOutline(
                     deckId, deckOutlineJson(outline), deck.status, now,
                 )
+            }
             }
         }
     }
@@ -8678,32 +9137,55 @@ body.toRequestBody("application/json".toMediaType()),
                 }
                 // Re-read before write-back: concurrent reorder/other
                 // page edits during generation must not be clobbered,
-                // and a deleted deck must not be resurrected.
-                val fresh = dao.deckById(deckId)
-                if (fresh == null) {
+                // and a deleted deck must not be resurrected. The
+                // undo snapshot is taken here (of the fresh state),
+                // so undoing a regeneration keeps edits made while
+                // the model was working.
+                val saved = deckEditMutex.withLock {
+                    val fresh = dao.deckById(deckId)
+                    if (fresh == null || fresh.deletedAt > 0L) {
+                        false
+                    } else {
+                        val freshPages = parseDeckPages(fresh.pagesJson)
+                            .toMutableList()
+                        val freshOutline = parseDeckOutline(
+                            fresh.outlineJson,
+                        )
+                        val existed = pageIndex in freshPages.indices
+                        pushDeckUndoSnapshot(
+                            fresh,
+                            if (existed) {
+                                "重生成第 ${pageIndex + 1} 页"
+                            } else {
+                                "生成第 ${pageIndex + 1} 页"
+                            },
+                        )
+                        if (existed) {
+                            freshPages[pageIndex] = slide
+                        } else {
+                            while (freshPages.size < pageIndex) {
+                                val i = freshPages.size
+                                freshPages += SlideData(
+                                    title = freshOutline.getOrNull(i)
+                                        ?.title ?: "第 ${i + 1} 节",
+                                    body = "（这一节还没生成，" +
+                                        "可单页重生成。）",
+                                    note = "",
+                                )
+                            }
+                            freshPages += slide
+                        }
+                        dao.updateDeckPages(
+                            deckId, deckPagesJson(freshPages),
+                            DeckStatus.READY, System.currentTimeMillis(),
+                        )
+                        true
+                    }
+                }
+                if (!saved) {
                     _notice.value = "讲义已被删除，重生成结果未保存"
                     return@launch
                 }
-                val freshPages = parseDeckPages(fresh.pagesJson).toMutableList()
-                val freshOutline = parseDeckOutline(fresh.outlineJson)
-                if (pageIndex in freshPages.indices) {
-                    freshPages[pageIndex] = slide
-                } else {
-                    while (freshPages.size < pageIndex) {
-                        val i = freshPages.size
-                        freshPages += SlideData(
-                            title = freshOutline.getOrNull(i)?.title
-                                ?: "第 ${i + 1} 节",
-                            body = "（这一节还没生成，可单页重生成。）",
-                            note = "",
-                        )
-                    }
-                    freshPages += slide
-                }
-                dao.updateDeckPages(
-                    deckId, deckPagesJson(freshPages), DeckStatus.READY,
-                    System.currentTimeMillis(),
-                )
                 BackgroundTasks.complete(app, taskId, "第 ${pageIndex + 1} 页已更新")
                 _notice.value = "第 ${pageIndex + 1} 页已重生成"
             } catch (e: CancellationException) {
@@ -8741,6 +9223,383 @@ body.toRequestBody("application/json".toMediaType()),
             note = obj.optString("note").trim(),
             script = BlockParser.parseSlideScript(obj.optJSONArray("script")),
         )
+    }
+
+    // ---- v0.17: mid-generation steering （中途引导） ----
+    //
+    // Applies to the whole-lesson section loop (confirmLessonOutline
+    // and resumeLessonGeneration). Classroom beats are generated
+    // on demand per slide, not by this loop, so steering does not
+    // reach them; after a lesson finishes, late steering becomes a
+    // follow-up suggestion instead of being dropped.
+
+    private fun steeringLabels(totalSections: Int): List<String> =
+        lessonSteeringState.instructions.map { instruction ->
+            val applied = instruction.appliedFromSection
+            when {
+                applied == null ->
+                    "${instruction.displayText}（待生效）"
+                applied >= totalSections ->
+                    "${instruction.displayText}（测验/闪卡起生效）"
+                else ->
+                    "${instruction.displayText}（第 ${applied + 1} 节起生效）"
+            }
+        }
+
+    private fun publishLessonSteering(
+        topic: String,
+        active: Boolean,
+        sectionIndex: Int,
+        totalSections: Int,
+        deckId: Long,
+        resumableDeckId: Long? = null,
+        remainingSections: Int = 0,
+    ) {
+        _lessonSteering.value = LessonSteeringUiState(
+            topic = topic,
+            active = active,
+            sectionIndex = sectionIndex,
+            totalSections = totalSections,
+            instructionLabels = steeringLabels(totalSections),
+            skipPending = lessonSteeringState.skipPending,
+            followUp = lessonSteeringState.followUp,
+            deckId = deckId,
+            resumableDeckId = resumableDeckId,
+            remainingSections = remainingSections,
+        )
+    }
+
+    /**
+     * Submits one steering instruction from the progress UI.
+     * While generating (or stopped with sections remaining) it
+     * applies to every not-yet-started section; after the lesson
+     * finished it becomes a follow-up suggestion card.
+     */
+    fun submitLessonSteering(kind: SteeringKind, text: String = "") {
+        val ui = _lessonSteering.value
+        if (ui == null) {
+            _notice.value = "当前没有正在生成的整课"
+            return
+        }
+        if (ui.active || ui.resumableDeckId != null) {
+            lessonSteeringState = LessonSteering.add(
+                lessonSteeringState, kind, text,
+                currentSection = ui.sectionIndex,
+            )
+            publishLessonSteering(
+                topic = ui.topic,
+                active = ui.active,
+                sectionIndex = ui.sectionIndex,
+                totalSections = ui.totalSections,
+                deckId = ui.deckId,
+                resumableDeckId = ui.resumableDeckId,
+                remainingSections = ui.remainingSections,
+            )
+        } else {
+            // Generation already finished: keep the intent as a
+            // follow-up suggestion the learner can send as a message.
+            lessonSteeringState = lessonSteeringState.copy(
+                followUp = LessonSteering.followUpText(kind, text),
+            )
+            publishLessonSteering(
+                topic = ui.topic,
+                active = false,
+                sectionIndex = ui.sectionIndex,
+                totalSections = ui.totalSections,
+                deckId = ui.deckId,
+            )
+        }
+    }
+
+    fun dismissLessonFollowUp() {
+        val ui = _lessonSteering.value ?: return
+        lessonSteeringState = lessonSteeringState.copy(followUp = null)
+        if (!ui.active && ui.resumableDeckId == null) {
+            _lessonSteering.value = null
+            lessonSteeringState = LessonSteeringState()
+        } else {
+            publishLessonSteering(
+                topic = ui.topic,
+                active = ui.active,
+                sectionIndex = ui.sectionIndex,
+                totalSections = ui.totalSections,
+                deckId = ui.deckId,
+                resumableDeckId = ui.resumableDeckId,
+                remainingSections = ui.remainingSections,
+            )
+        }
+    }
+
+    /** Section prompt shared by fresh generation and resume. */
+    private fun lessonSectionPrompt(
+        topic: String,
+        index: Int,
+        sections: List<LessonOutlineSection>,
+        depthLabel: String?,
+    ): String {
+        val section = sections[index]
+        val steeringBlock = LessonSteering.promptBlock(
+            lessonSteeringState,
+        )
+        return buildString {
+            appendLine(
+                "为整课《$topic》写第 ${index + 1}/${sections.size} 节讲义页。",
+            )
+            appendLine("本节标题：${section.title}")
+            if (section.goal.isNotBlank()) {
+                appendLine("本节目标：${section.goal}")
+            }
+            appendLine(
+                "全课大纲：" + sections.joinToString("、") { it.title },
+            )
+            if (!depthLabel.isNullOrBlank()) {
+                appendLine("深度：$depthLabel。只讲本节，不要重复其他节。")
+            } else {
+                appendLine("只讲本节，不要重复其他节。")
+            }
+            if (steeringBlock.isNotBlank()) {
+                appendLine(steeringBlock)
+            }
+            append(
+                "只输出一个 JSON 对象：{\"title\":\"页标题\"," +
+                    "\"body\":\"Markdown 正文（段落间空行），适合对比用表格，" +
+                    "公式用 LaTeX\",\"note\":\"整页讲授词\"," +
+                    "\"script\":[{\"focus\":0,\"say\":\"聚光标题时讲的话\"}," +
+                    "{\"focus\":1,\"say\":\"聚光第一段时讲的话\"}]}" +
+                    "。script 按元素顺序写满：focus 0=标题，1 起为 body 段落，" +
+                    "say 是聚光该元素时朗读的讲解词",
+            )
+            appendLine()
+            appendLine(Classroom.actionsProtocolPrompt())
+            appendLine(
+                "本节若涉及斜抛/单摆/弹簧/电路/透镜/波等可动手调的物理场景，" +
+                    "在 body 里嵌入一个 plenara-sim 互动实验块（kind 与 params " +
+                    "格式见系统提示），让学习者拖滑杆看读数变化。",
+            )
+        }
+    }
+
+    /**
+     * Continues a stopped/failed whole lesson from its checkpoint:
+     * pages already in the deck are kept, remaining outline
+     * sections are generated with any steering submitted before
+     * the stop (or during the resume) applied. Quiz/cards/audio
+     * are not regenerated on resume — the deck is the deliverable.
+     */
+    fun resumeLessonGeneration(deckId: Long) {
+        if (isGenerationBusy()) {
+            _notice.value = "正在生成中，先等回复完成"
+            return
+        }
+        if (!modelConfigured()) {
+            _notice.value = "还没有配置模型，先去「我的」填 API Key"
+            return
+        }
+        generationStarting = true
+        _isStreaming.value = true
+        val taskId = "lesson-generate"
+        val job = viewModelScope.launch {
+            val app = getApplication<Application>()
+            var topic = ""
+            var totalSections = 0
+            var completedSections = 0
+            try {
+                val deck = dao.deckById(deckId)
+                if (deck == null || deck.deletedAt > 0L) {
+                    _notice.value = "讲义不存在，无法继续生成"
+                    return@launch
+                }
+                topic = deck.title
+                val sections = parseDeckOutline(deck.outlineJson)
+                totalSections = sections.size
+                val slides = parseDeckPages(deck.pagesJson).toMutableList()
+                completedSections = slides.size
+                if (sections.isEmpty() || slides.size >= sections.size) {
+                    _notice.value = "这份讲义已经生成完整了"
+                    if (_lessonSteering.value?.deckId == deckId) {
+                        _lessonSteering.value = null
+                        lessonSteeringState = LessonSteeringState()
+                    }
+                    return@launch
+                }
+                // Steering from before the stop only carries over to
+                // the same deck; resuming another deck starts clean
+                // but can be steered while it runs.
+                if (_lessonSteering.value?.deckId != deckId) {
+                    lessonSteeringState = LessonSteeringState()
+                }
+                _streamingSpeakerName.value = "整课生成"
+                streamBatcher.setText(
+                    "正在继续生成「$topic」剩余 " +
+                        "${sections.size - slides.size} 节…",
+                )
+                BackgroundTasks.start(
+                    app, taskId, "继续生成整课", topic,
+                    checkpoint = deckPagesJson(slides),
+                )
+                publishLessonSteering(
+                    topic = topic, active = true,
+                    sectionIndex = slides.size,
+                    totalSections = sections.size, deckId = deckId,
+                )
+                var generatedPages = 0
+                var skippedPages = 0
+                for (index in slides.size until sections.size) {
+                    val section = sections[index]
+                    completedSections = index
+                    publishLessonSteering(
+                        topic = topic, active = true,
+                        sectionIndex = index,
+                        totalSections = sections.size, deckId = deckId,
+                    )
+                    BackgroundTasks.updateProgress(
+                        app, taskId, index * 100 / sections.size,
+                        "第 ${index + 1}/${sections.size} 节：${section.title}",
+                    )
+                    val (skip, afterSkip) = LessonSteering.consumeSkip(
+                        lessonSteeringState, index,
+                    )
+                    lessonSteeringState = afterSkip
+                    if (skip) {
+                        skippedPages++
+                        slides += SlideData(
+                            title = section.title,
+                            body = "（已按你的中途引导跳过本节，" +
+                                "可在讲义库单页重生成。）",
+                            note = "",
+                        )
+                    } else {
+                        streamBatcher.setText(
+                            "正在生成第 ${index + 1}/${sections.size} 节：" +
+                                section.title + "…",
+                        )
+                        val prompt = lessonSectionPrompt(
+                            topic, index, sections, depthLabel = null,
+                        )
+                        lessonSteeringState = LessonSteering.markApplied(
+                            lessonSteeringState, index,
+                        )
+                        publishLessonSteering(
+                            topic = topic, active = true,
+                            sectionIndex = index,
+                            totalSections = sections.size, deckId = deckId,
+                        )
+                        val raw = slotOneShot(
+                            ModelSlot.CONTENT, prompt, 120_000,
+                        )
+                        val parsedSlide = raw?.let { parseSlideJson(it) }
+                        if (parsedSlide != null) generatedPages++
+                        slides += parsedSlide ?: SlideData(
+                            title = section.title,
+                            body = section.goal.ifBlank {
+                                "（这一节生成失败，可在讲义库单页重生成。）"
+                            },
+                            note = "",
+                        )
+                    }
+                    completedSections = slides.size
+                    dao.updateDeckPages(
+                        deckId, deckPagesJson(slides),
+                        DeckStatus.GENERATING, System.currentTimeMillis(),
+                    )
+                    BackgroundTasks.saveCheckpoint(
+                        app, taskId, deckPagesJson(slides),
+                        "已完成 ${slides.size}/${sections.size} 节",
+                    )
+                }
+                val anyContent = slides.any { slide ->
+                    slide.body.isNotBlank() &&
+                        !slide.body.startsWith("（已按你的中途引导跳过")
+                }
+                dao.updateDeckPages(
+                    deckId, deckPagesJson(slides),
+                    if (anyContent) DeckStatus.READY else DeckStatus.FAILED,
+                    System.currentTimeMillis(),
+                )
+                if (generatedPages == 0 && skippedPages == 0 &&
+                    !anyContent
+                ) {
+                    BackgroundTasks.fail(app, taskId, "继续生成失败")
+                    _notice.value = "继续生成失败：模型没有返回内容"
+                    publishLessonSteering(
+                        topic = topic, active = false,
+                        sectionIndex = completedSections,
+                        totalSections = totalSections, deckId = deckId,
+                        resumableDeckId = deckId,
+                        remainingSections =
+                            (totalSections - completedSections)
+                                .coerceAtLeast(0),
+                    )
+                    return@launch
+                }
+                lessonSteeringState = LessonSteering.finish(
+                    lessonSteeringState,
+                )
+                publishLessonSteering(
+                    topic = topic, active = false,
+                    sectionIndex = totalSections,
+                    totalSections = totalSections, deckId = deckId,
+                )
+                BackgroundTasks.complete(app, taskId, "剩余章节已生成")
+                _notice.value =
+                    "剩余章节已生成，讲义已更新（测验/闪卡未重新生成）"
+            } catch (e: CancellationException) {
+                withContext(NonCancellable) {
+                    runCatching {
+                        dao.setDeckStatus(
+                            deckId, DeckStatus.FAILED,
+                            System.currentTimeMillis(),
+                        )
+                    }
+                }
+                BackgroundTasks.cancel(app, taskId)
+                if (topic.isNotBlank()) {
+                    publishLessonSteering(
+                        topic = topic, active = false,
+                        sectionIndex = completedSections,
+                        totalSections = totalSections, deckId = deckId,
+                        resumableDeckId = deckId,
+                        remainingSections =
+                            (totalSections - completedSections)
+                                .coerceAtLeast(0),
+                    )
+                }
+                _notice.value =
+                    "已停止，已生成的页保留在讲义库，可继续生成剩余章节"
+                throw e
+            } catch (e: Exception) {
+                runCatching {
+                    dao.setDeckStatus(
+                        deckId, DeckStatus.FAILED,
+                        System.currentTimeMillis(),
+                    )
+                }
+                BackgroundTasks.fail(
+                    app, taskId, e.message ?: "生成失败",
+                )
+                if (topic.isNotBlank()) {
+                    publishLessonSteering(
+                        topic = topic, active = false,
+                        sectionIndex = completedSections,
+                        totalSections = totalSections, deckId = deckId,
+                        resumableDeckId = deckId,
+                        remainingSections =
+                            (totalSections - completedSections)
+                                .coerceAtLeast(0),
+                    )
+                }
+                _error.value =
+                    "继续生成失败：${e.message ?: "请检查模型配置"}"
+            } finally {
+                generationStarting = false
+                _isStreaming.value = false
+                _streamingSpeakerName.value = null
+                streamBatcher.reset()
+                backgroundJobs.remove(taskId)
+            }
+        }
+        backgroundJobs[taskId] = job
+        generationJob = job
     }
 
     // ---- Whole lesson: outline first ----
@@ -8888,11 +9747,19 @@ body.toRequestBody("application/json".toMediaType()),
         // Claim synchronously: no double-generation window.
         generationStarting = true
         _isStreaming.value = true
+        // v0.17: fresh steering for this lesson; the progress UI
+        // can submit instructions from the first section on.
+        lessonSteeringState = LessonSteeringState()
+        publishLessonSteering(
+            topic = draft.topic, active = true, sectionIndex = 0,
+            totalSections = sections.size, deckId = 0L,
+        )
         val taskId = "lesson-generate"
         val job = viewModelScope.launch {
             val app = getApplication<Application>()
             val currentPrefs = settingsStore.currentPrefs()
             var deckId = 0L
+            var completedSections = 0
             _isStreaming.value = true
             _streamingSpeakerName.value = "整课生成"
             streamBatcher.setText("正在按大纲逐节生成「${draft.topic}」…")
@@ -8939,53 +9806,71 @@ body.toRequestBody("application/json".toMediaType()),
                         updatedAt = now,
                     ),
                 )
+                publishLessonSteering(
+                    topic = draft.topic, active = true, sectionIndex = 0,
+                    totalSections = sections.size, deckId = deckId,
+                )
                 val slides = mutableListOf<SlideData>()
                 var generatedPages = 0
+                var skippedPages = 0
                 for ((index, section) in sections.withIndex()) {
+                    completedSections = index
+                    publishLessonSteering(
+                        topic = draft.topic, active = true,
+                        sectionIndex = index,
+                        totalSections = sections.size, deckId = deckId,
+                    )
                     val percent = index * 70 / sections.size
                     BackgroundTasks.updateProgress(
                         app, taskId, percent,
                         "第 ${index + 1}/${sections.size} 节：${section.title}",
                     )
-                    streamBatcher.setText(
-                        "正在生成第 ${index + 1}/${sections.size} 节：" +
-                            section.title + "…",
+                    // Steering submitted while the previous section
+                    // was generating applies from this section on;
+                    // a pending skip consumes exactly this section.
+                    val (skip, afterSkip) = LessonSteering.consumeSkip(
+                        lessonSteeringState, index,
                     )
-                    val prompt = buildString {
-                        appendLine(
-                            "为整课《${draft.topic}》写第 ${index + 1}/" +
-                                "${sections.size} 节讲义页。",
+                    lessonSteeringState = afterSkip
+                    if (skip) {
+                        skippedPages++
+                        slides += SlideData(
+                            title = section.title,
+                            body = "（已按你的中途引导跳过本节，" +
+                                "可在讲义库单页重生成。）",
+                            note = "",
                         )
-                        appendLine("本节标题：${section.title}")
-                        if (section.goal.isNotBlank()) {
-                            appendLine("本节目标：${section.goal}")
-                        }
-                        appendLine(
-                            "全课大纲：" + sections.joinToString("、") { it.title },
+                    } else {
+                        streamBatcher.setText(
+                            "正在生成第 ${index + 1}/${sections.size} 节：" +
+                                section.title + "…",
                         )
-                        appendLine("深度：${draft.depthLabel}。只讲本节，不要重复其他节。")
-                        append(
-                            "只输出一个 JSON 对象：{\"title\":\"页标题\"," +
-                                "\"body\":\"Markdown 正文（段落间空行），适合对比用表格，" +
-                                "公式用 LaTeX\",\"note\":\"整页讲授词\"," +
-                                "\"script\":[{\"focus\":0,\"say\":\"聚光标题时讲的话\"}," +
-                                "{\"focus\":1,\"say\":\"聚光第一段时讲的话\"}]}" +
-                                "。script 按元素顺序写满：focus 0=标题，1 起为 body 段落，" +
-                                "say 是聚光该元素时朗读的讲解词",
+                        val prompt = lessonSectionPrompt(
+                            draft.topic, index, sections,
+                            depthLabel = draft.depthLabel,
                         )
-                    }
-                    val raw = slotOneShot(ModelSlot.CONTENT, prompt, 120_000)
-                    val parsedSlide = raw?.let { parseSlideJson(it) }
-                    if (parsedSlide != null) generatedPages++
-                    val slide = parsedSlide
-                        ?: SlideData(
+                        lessonSteeringState = LessonSteering.markApplied(
+                            lessonSteeringState, index,
+                        )
+                        publishLessonSteering(
+                            topic = draft.topic, active = true,
+                            sectionIndex = index,
+                            totalSections = sections.size, deckId = deckId,
+                        )
+                        val raw = slotOneShot(
+                            ModelSlot.CONTENT, prompt, 120_000,
+                        )
+                        val parsedSlide = raw?.let { parseSlideJson(it) }
+                        if (parsedSlide != null) generatedPages++
+                        slides += parsedSlide ?: SlideData(
                             title = section.title,
                             body = section.goal.ifBlank {
                                 "（这一节生成失败，可在讲义库单页重生成。）"
                             },
                             note = "",
                         )
-                    slides += slide
+                    }
+                    completedSections = slides.size
                     dao.updateDeckPages(
                         deckId, deckPagesJson(slides),
                         DeckStatus.GENERATING, System.currentTimeMillis(),
@@ -8997,12 +9882,22 @@ body.toRequestBody("application/json".toMediaType()),
                 }
                 dao.updateDeckPages(
                     deckId, deckPagesJson(slides),
-                    if (generatedPages == 0) DeckStatus.FAILED
-                    else DeckStatus.READY,
+                    if (generatedPages == 0 && skippedPages == 0) {
+                        DeckStatus.FAILED
+                    } else {
+                        DeckStatus.READY
+                    },
                     System.currentTimeMillis(),
                 )
-                if (generatedPages == 0) {
+                if (generatedPages == 0 && skippedPages == 0) {
                     BackgroundTasks.fail(app, taskId, "整课生成失败")
+                    publishLessonSteering(
+                        topic = draft.topic, active = false,
+                        sectionIndex = completedSections,
+                        totalSections = sections.size, deckId = deckId,
+                        resumableDeckId = deckId,
+                        remainingSections = sections.size,
+                    )
                     _notice.value =
                         "整课生成失败：模型没有返回内容，检查配置后重试"
                     return@launch
@@ -9011,6 +9906,19 @@ body.toRequestBody("application/json".toMediaType()),
                 // degrade to a deck-only lesson, never lose the deck.
                 BackgroundTasks.updateProgress(app, taskId, 78, "生成测验")
                 streamBatcher.setText("讲义已完成，正在生成测验…")
+                // Steering also shapes quiz/cards/audio; anything
+                // submitted after this point becomes a follow-up.
+                val finalSteeringBlock = LessonSteering.promptBlock(
+                    lessonSteeringState,
+                )
+                lessonSteeringState = LessonSteering.markApplied(
+                    lessonSteeringState, sections.size,
+                )
+                publishLessonSteering(
+                    topic = draft.topic, active = true,
+                    sectionIndex = sections.size,
+                    totalSections = sections.size, deckId = deckId,
+                )
                 val quizCount = when (draft.minutes) {
                     in 0..15 -> 3
                     in 16..30 -> 4
@@ -9025,7 +9933,9 @@ body.toRequestBody("application/json".toMediaType()),
                         "options/answerIndex 或 answerIndices 或 answer/" +
                         "acceptedAnswers 或 referenceAnswer/rubric、" +
                         "explanation、concept）。大纲：" +
-                        sections.joinToString("、") { it.title },
+                        sections.joinToString("、") { it.title } +
+                        if (finalSteeringBlock.isBlank()) "" else
+                            "\n" + finalSteeringBlock,
                     120_000,
                 )
                 val quizBlocks = quizRaw
@@ -9040,7 +9950,9 @@ body.toRequestBody("application/json".toMediaType()),
                         "2) 一个 plenara-audio 代码块（title/lines，" +
                         "speaker/text），按大纲顺序口语化串讲，结尾提醒" +
                         "先做测验再用闪卡复习。大纲：" +
-                        sections.joinToString("、") { it.title },
+                        sections.joinToString("、") { it.title } +
+                        if (finalSteeringBlock.isBlank()) "" else
+                            "\n" + finalSteeringBlock,
                     120_000,
                 )
                 val cardsBlock = extraRaw
@@ -9122,6 +10034,14 @@ body.toRequestBody("application/json".toMediaType()),
                     null,
                 )
                 awardXp(5)
+                lessonSteeringState = LessonSteering.finish(
+                    lessonSteeringState,
+                )
+                publishLessonSteering(
+                    topic = draft.topic, active = false,
+                    sectionIndex = sections.size,
+                    totalSections = sections.size, deckId = deckId,
+                )
                 BackgroundTasks.complete(app, taskId, "整课已生成")
                 _notice.value = "整课已生成，讲义已存入讲义库"
             } catch (e: CancellationException) {
@@ -9138,7 +10058,22 @@ body.toRequestBody("application/json".toMediaType()),
                     }
                 }
                 BackgroundTasks.cancel(app, taskId)
-                _notice.value = "整课生成已停止，已生成的页保留在讲义库"
+                if (deckId != 0L) {
+                    publishLessonSteering(
+                        topic = draft.topic, active = false,
+                        sectionIndex = completedSections,
+                        totalSections = sections.size, deckId = deckId,
+                        resumableDeckId = deckId,
+                        remainingSections =
+                            (sections.size - completedSections)
+                                .coerceAtLeast(0),
+                    )
+                } else {
+                    _lessonSteering.value = null
+                    lessonSteeringState = LessonSteeringState()
+                }
+                _notice.value =
+                    "整课生成已停止，已生成的页保留在讲义库，可继续生成剩余章节"
                 throw e
             } catch (e: Exception) {
                 if (deckId != 0L) {
@@ -9150,6 +10085,17 @@ body.toRequestBody("application/json".toMediaType()),
                     }
                 }
                 BackgroundTasks.fail(app, taskId, e.message ?: "生成失败")
+                if (deckId != 0L) {
+                    publishLessonSteering(
+                        topic = draft.topic, active = false,
+                        sectionIndex = completedSections,
+                        totalSections = sections.size, deckId = deckId,
+                        resumableDeckId = deckId,
+                        remainingSections =
+                            (sections.size - completedSections)
+                                .coerceAtLeast(0),
+                    )
+                }
                 _error.value = "整课生成失败：${e.message ?: "请检查模型配置"}"
             } finally {
                 generationStarting = false
@@ -9203,7 +10149,21 @@ body.toRequestBody("application/json".toMediaType()),
             ),
             timeoutMs = 60_000,
         )
-        return Classroom.parseOneLine(raw, maxChars = 420)
+        // Preserve a trailing plenara-actions demonstration block:
+        // truncate only the spoken text, re-attach the block for UI.
+        val extracted = raw?.let { ClassActionParser.extract(it) }
+        val spoken = Classroom.parseOneLine(
+            extracted?.cleanText ?: raw,
+            maxChars = 420,
+        ) ?: return null
+        return if (extracted != null && extracted.actions.isNotEmpty()) {
+            val block = raw.substring(
+                raw.indexOf("```plenara-actions").coerceAtLeast(0),
+            )
+            spoken + "\n" + block
+        } else {
+            spoken
+        }
     }
 
     /** Interaction question for a slide; null -> local fallback. */
