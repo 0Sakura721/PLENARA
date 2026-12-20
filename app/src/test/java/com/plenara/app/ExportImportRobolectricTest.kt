@@ -450,6 +450,8 @@ class ExportImportRobolectricTest {
     fun importCraftedSecretsAndTrashMarkersAreNotTrusted() = runBlocking {
         val viewModel = newViewModel()
         val crafted = JSONObject().apply {
+            put("app", "PLENARA")
+            put("messages", JSONArray())
             put(
                 "sessions",
                 JSONArray().put(
