@@ -263,4 +263,31 @@ class ViewModelRobolectricTest {
         assertNull(viewModel.currentSessionId.value)
         assertNull(viewModel.error.value)
     }
+
+    // ---- prefs optimistic overlay（v0.18 回归） ----
+
+    @Test
+    fun earlyUpdatePrefsNeverMasksStoredPrefs() = runBlocking {
+        // 先播种真实 prefs，再建 VM 并在 DataStore 首帧到达前
+        // 立刻 updatePrefs（冷启动点按/动态生成先完成都会这样）。
+        // 旧 overlay 把 transform 折在默认 prefs 上，真实字段
+        // （密码/档案）被遮住直到 overlay 超时；新 overlay 必须
+        // 折在最新 stored 之上，两者同时可见。
+        store.update {
+            it.copy(
+                webdavEncryptedPassword = "STORED_SECRET",
+                webdavUrl = "https://dav.example.com",
+            )
+        }
+        val viewModel = newViewModel()
+        viewModel.updatePrefs { it.copy(feedBrief = "早到的方针") }
+        awaitCondition("stored prefs 与早到 transform 同时可见") {
+            viewModel.prefs.value.webdavEncryptedPassword ==
+                "STORED_SECRET" &&
+                viewModel.prefs.value.feedBrief == "早到的方针"
+        }
+        assertEquals(
+            "https://dav.example.com", viewModel.prefs.value.webdavUrl,
+        )
+    }
 }

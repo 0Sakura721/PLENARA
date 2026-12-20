@@ -98,6 +98,9 @@ class ExportImportRobolectricTest {
         dao.deleteAllDiagnosisRecords()
         dao.deleteAllWeeklyReports()
         dao.deleteAllDecks()
+        // v0.18 feed_cards：不清理的话截图/其他用例播种的卡会
+        // 漏进导出（导出含 feedCards）与导入往返断言。
+        dao.deleteAllFeedCards()
     }
 
     /**
@@ -332,7 +335,8 @@ class ExportImportRobolectricTest {
 
         val root = JSONObject(exported)
         assertEquals("PLENARA", root.getString("app"))
-        assertEquals(9, root.getInt("version"))
+        // v0.18 导出格式 v10（+ 目标新字段 + feedCards）。
+        assertEquals(10, root.getInt("version"))
         assertEquals(listOf("活会话"), titles(root.getJSONArray("sessions")))
         assertEquals(
             "活草稿",
