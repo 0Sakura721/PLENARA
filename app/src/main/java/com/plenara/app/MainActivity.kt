@@ -34,7 +34,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        launchRequest = parseLaunchRequest(intent)
+        // Only a fresh create parses the intent; recreation (rotation /
+        // process restore) must not replay share/widget/OAuth entries.
+        launchRequest = if (savedInstanceState == null) parseLaunchRequest(intent) else null
+        intent = Intent()
         enableEdgeToEdge()
         setContent {
             val viewModel: PlenaraViewModel = viewModel()
@@ -68,6 +71,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         parseLaunchRequest(intent)?.let { launchRequest = it }
+        setIntent(Intent())
     }
 
     /**

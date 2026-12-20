@@ -723,10 +723,29 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     fun dismissError() { _error.value = null }
     fun dismissNotice() { _notice.value = null }
 
+    /** Global snackbar message from UI error paths (never silent). */
+    fun notify(message: String) { _notice.value = message }
+
+    /** True from send tap until generation fully ends. */
+    fun isGenerationBusy(): Boolean = _isStreaming.value || generationStarting
+
+    /** Synchronous configured check so UI can keep the draft. */
+    fun modelConfigured(): Boolean {
+        val prefs = settingsStore.currentPrefs()
+        val sessionId = _currentSessionId.value
+        val bound = sessions.value.firstOrNull { it.id == sessionId }?.configId
+        val config = bound?.takeIf { it.isNotBlank() }
+            ?.let { id -> prefs.profiles.firstOrNull { it.id == id } }
+            ?: _selectedConfigId.value?.let { id ->
+                prefs.profiles.firstOrNull { it.id == id }
+            } ?: prefs.activeProfile()
+        return configIsConfigured(config)
+    }
+
     // ---------- Sessions ----------
 
     fun newSession() {
-        if (_isStreaming.value) {
+        if (isGenerationBusy()) {
             _notice.value = "正在生成中，先停止或等回复完成再切换会话"
             return
         }
@@ -735,7 +754,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun openSession(sessionId: Long) {
-        if (_isStreaming.value) {
+        if (isGenerationBusy()) {
             _notice.value = "正在生成中，先停止或等回复完成再切换会话"
             return
         }
@@ -752,7 +771,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun deleteSession(sessionId: Long) {
-        if (_isStreaming.value && _currentSessionId.value == sessionId) {
+        if (isGenerationBusy() && _currentSessionId.value == sessionId) {
             _notice.value = "生成中不能删除当前会话，先停止生成"
             return
         }
@@ -818,7 +837,10 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
 
     /** Starts a fresh session about [conceptName] (knowledge map entry). */
     fun startConceptSession(conceptName: String) {
-        if (_isStreaming.value) return
+        if (isGenerationBusy()) {
+            _notice.value = "正在生成中，先停止或等回复完成"
+            return
+        }
         _currentSessionId.value = null
         _error.value = null
         send("我想系统学习「$conceptName」。请先用一两个问题诊断我的基础，再带我一步步学透。")
@@ -971,7 +993,12 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun editAndResend(message: MessageEntity, newText: String) {
-        if (_isStreaming.value || newText.isBlank()) return
+        if (isGenerationBusy() || newText.isBlank()) return
+        // Never delete history for a send that will be rejected.
+        if (!modelConfigured()) {
+            _error.value = "还没有配置模型。去「我的」里添加模型配置并填入 API Key。"
+            return
+        }
         viewModelScope.launch {
             dao.deleteMessagesFrom(message.sessionId, message.id)
             _currentSessionId.value = message.sessionId
@@ -3146,6 +3173,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         }
         val deferred = CompletableDeferred<String>()
         _askRequest.value = AskRequest(question, options, deferred)
+        _notice.value = "老师有个问题等你回答，去「问老师」看看"
         return try {
             val answer = withTimeoutOrNull(5 * 60_000L) { deferred.await() }
             if (answer == null) {
@@ -4289,8 +4317,11 @@ body.toRequestBody("application/json".toMediaType()),
             _notice.value = "先打开一个会话再总结"
             return
         }
-        if (_isStreaming.value || _summarizing.value) return
+        if (isGenerationBusy() || _summarizing.value) return
+        // Claim synchronously so rapid taps cannot double-summarize.
+        _summarizing.value = true
         viewModelScope.launch {
+          try {
             val currentPrefs = settingsStore.currentPrefs()
             val session = dao.sessionById(sessionId) ?: return@launch
             val config = resolveConfig(currentPrefs, session)
@@ -4302,6 +4333,9 @@ body.toRequestBody("application/json".toMediaType()),
                 session, config, currentPrefs,
                 force = true, fromScratch = fromScratch, notify = true,
             )
+          } finally {
+            _summarizing.value = false
+          }
         }
     }
 
@@ -4819,8 +4853,19 @@ body.toRequestBody("application/json".toMediaType()),
         }
     }
 
+    private val recentGrades = mutableMapOf<String, Long>()
+
+    private fun claimGrade(key: String): Boolean {
+        val now = System.currentTimeMillis()
+        val last = recentGrades[key] ?: 0L
+        if (now - last < 2_000L) return false
+        recentGrades[key] = now
+        return true
+    }
+
     /** grade: 0 忘了 / 1 模糊 / 2 记得 / 3 熟练 (FSRS-style scheduling). */
     fun gradeCard(card: FlashcardEntity, grade: Int) {
+        if (!claimGrade("card-${card.id}")) return
         viewModelScope.launch {
             val now = System.currentTimeMillis()
             dao.updateCard(Fsrs.schedule(card, grade, now))
@@ -4884,6 +4929,7 @@ body.toRequestBody("application/json".toMediaType()),
     }
 
     fun reviewConcept(concept: ConceptEntity, remembered: Boolean) {
+        if (!claimGrade("concept-${concept.name}")) return
         viewModelScope.launch {
             applyEvidence(
                 concept = concept.name,
@@ -4906,7 +4952,7 @@ body.toRequestBody("application/json".toMediaType()),
         viewModelScope.launch(Dispatchers.Default) {
             val trimmedContent = content.trim()
             if (trimmedContent.isEmpty()) {
-                _error.value = "资料内容是空的"
+                _notice.value = "资料内容是空的"
                 return@launch
             }
             val now = System.currentTimeMillis()
@@ -5339,10 +5385,13 @@ body.toRequestBody("application/json".toMediaType()),
         )
     }
 
+    private var modelProbeSeq = 0
+
     fun testConnection(profile: ProviderProfile, apiKey: String) {
+        val seq = ++modelProbeSeq
         viewModelScope.launch {
             _connectionState.value = "正在测试连接…"
-            _connectionState.value = try {
+            val result = try {
                 val result = chatClient.testConnection(
                     profileSettings(profile, apiKey),
                     requestOptions(profile),
@@ -5353,10 +5402,13 @@ body.toRequestBody("application/json".toMediaType()),
             } catch (e: Exception) {
                 "连接失败：${e.message ?: e.javaClass.simpleName}"
             }
+            if (seq == modelProbeSeq) _connectionState.value = result
         }
     }
 
     fun fetchModels(profile: ProviderProfile, apiKey: String) {
+        val seq = ++modelProbeSeq
+        _modelList.value = emptyList()
         viewModelScope.launch {
             _connectionState.value = "正在拉取模型列表…"
             try {
@@ -5364,6 +5416,7 @@ body.toRequestBody("application/json".toMediaType()),
                     profileSettings(profile, apiKey),
                     requestOptions(profile),
                 )
+                if (seq != modelProbeSeq) return@launch
                 _modelList.value = models
                 _connectionState.value = "拉取成功，共 ${models.size} 个模型，点选一个填入"
             } catch (e: ChatException) {
@@ -5499,6 +5552,10 @@ body.toRequestBody("application/json".toMediaType()),
     // ---------- Export / import / clear ----------
 
     fun exportJson(onResult: (String) -> Unit) {
+        if (_dataBusy.value) {
+            _notice.value = "正在处理数据，请稍候再导出"
+            return
+        }
         viewModelScope.launch {
             // v0.7.0: full-database JSON assembly + pretty-printing off
             // main; onResult (file write) still runs on main as before.
@@ -5837,6 +5894,10 @@ body.toRequestBody("application/json".toMediaType()),
         return withContext(Dispatchers.Default) {
             try {
                 val root = JSONObject(json)
+                // v0.15.0: never wipe data for a foreign / malformed
+                // JSON. A real PLENARA export always carries the app
+                // marker plus sessions/messages arrays.
+                validatePlenaraExport(root)
                 // v0.11.0 bugfix: validate FK closure BEFORE deleting
                 // anything, so a malformed backup cannot wipe live data.
                 val sessionIds = mutableSetOf<Long>()
@@ -7218,7 +7279,17 @@ body.toRequestBody("application/json".toMediaType()),
         }
     }
 
+    private var pinFailCount = 0
+    private var pinCooldownUntil = 0L
+
     fun unlockWithPin(pin: String, onDone: (Boolean) -> Unit) {
+        val nowMs = System.currentTimeMillis()
+        if (nowMs < pinCooldownUntil) {
+            val waitSec = ((pinCooldownUntil - nowMs) / 1000L) + 1
+            _notice.value = "PIN 错误次数过多，${waitSec} 秒后再试"
+            onDone(false)
+            return
+        }
         viewModelScope.launch {
             val stored = settingsStore.currentPrefs().appLockPinHash
             val ok = stored.isNotBlank() &&
@@ -7226,9 +7297,18 @@ body.toRequestBody("application/json".toMediaType()),
                     PinLock.verify(pin, stored)
                 }
             if (ok) {
+                pinFailCount = 0
                 _appLocked.value = false
             } else {
-                _notice.value = "PIN 不正确"
+                pinFailCount++
+                if (pinFailCount >= 5) {
+                    pinCooldownUntil =
+                        System.currentTimeMillis() + 30_000L
+                    pinFailCount = 0
+                    _notice.value = "PIN 错误次数过多，30 秒后再试"
+                } else {
+                    _notice.value = "PIN 不正确"
+                }
             }
             onDone(ok)
         }
@@ -7276,6 +7356,7 @@ body.toRequestBody("application/json".toMediaType()),
     val diagnosisAnswers: StateFlow<List<Int?>> = _diagnosisAnswers.asStateFlow()
     private val _diagnosisResult = MutableStateFlow<com.plenara.app.agent.DiagnosisResult?>(null)
     val diagnosisResult: StateFlow<com.plenara.app.agent.DiagnosisResult?> = _diagnosisResult.asStateFlow()
+    private var diagnosisJob: Job? = null
     private val _diagnosisLoadingTopic = MutableStateFlow<String?>(null)
     val diagnosisLoadingTopic: StateFlow<String?> = _diagnosisLoadingTopic.asStateFlow()
     val diagnosisRecords: StateFlow<List<com.plenara.app.data.DiagnosisRecordEntity>> =
@@ -7391,7 +7472,7 @@ body.toRequestBody("application/json".toMediaType()),
         if (trimmed.isEmpty() || _diagnosisLoadingTopic.value != null) return
         _diagnosisLoadingTopic.value = trimmed
         _diagnosisResult.value = null
-        viewModelScope.launch {
+        diagnosisJob = viewModelScope.launch {
             try {
                 val known = concepts.value.map { it.name }
                 val raw = oneShotCompletion(
@@ -7400,7 +7481,7 @@ body.toRequestBody("application/json".toMediaType()),
                 val plan = com.plenara.app.agent.DiagnosisEngine
                     .parsePlan(raw, trimmed)
                 if (plan == null) {
-                    _error.value = "诊断题生成失败，换个说法再试，或直接开始学习。"
+                    _notice.value = "诊断题生成失败，换个说法再试，或直接开始学习。"
                 } else {
                     _diagnosisPlan.value = plan
                     _diagnosisAnswers.value = List(plan.questions.size) { null }
@@ -7408,7 +7489,7 @@ body.toRequestBody("application/json".toMediaType()),
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _error.value = "诊断失败：${e.message ?: "请检查模型配置"}"
+                _notice.value = "诊断失败：${e.message ?: "请检查模型配置"}"
             } finally {
                 _diagnosisLoadingTopic.value = null
             }
@@ -7427,6 +7508,8 @@ body.toRequestBody("application/json".toMediaType()),
         val plan = _diagnosisPlan.value ?: return
         val answers = _diagnosisAnswers.value
         if (answers.any { it == null }) return
+        // Synchronous claim: rapid taps cannot double-record/XP.
+        _diagnosisPlan.value = null
         viewModelScope.launch {
             val result = com.plenara.app.agent.DiagnosisEngine.evaluate(plan, answers)
             com.plenara.app.agent.DiagnosisEngine.evidenceSignals(plan, answers)
@@ -7448,6 +7531,9 @@ body.toRequestBody("application/json".toMediaType()),
     }
 
     fun cancelDiagnosis() {
+        diagnosisJob?.cancel()
+        diagnosisJob = null
+        _diagnosisLoadingTopic.value = null
         _diagnosisPlan.value = null
         _diagnosisResult.value = null
         _diagnosisAnswers.value = emptyList()
@@ -7476,7 +7562,7 @@ body.toRequestBody("application/json".toMediaType()),
                     dao.updateWrongAnswer(
                         com.plenara.app.agent.WrongConquest.reopen(started),
                     )
-                    _error.value = "变式题生成失败，已恢复待攻克状态，请重试。"
+                    _notice.value = "变式题生成失败，已恢复待攻克状态，请重试。"
                 } else {
                     variantAnsweredIds.remove(item.id)
                     _variantQuizFor.value = item.id to quiz
@@ -7487,7 +7573,7 @@ body.toRequestBody("application/json".toMediaType()),
                 dao.updateWrongAnswer(
                     com.plenara.app.agent.WrongConquest.reopen(started),
                 )
-                _error.value = "变式题生成失败：${e.message ?: "请检查模型配置"}"
+                _notice.value = "变式题生成失败：${e.message ?: "请检查模型配置"}"
             } finally {
                 _variantGeneratingId.value = null
             }
@@ -7563,7 +7649,7 @@ body.toRequestBody("application/json".toMediaType()),
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _error.value = "周报生成失败：${e.message ?: "未知错误"}"
+                _notice.value = "周报生成失败：${e.message ?: "未知错误"}"
             } finally {
                 _weeklyGenerating.value = false
             }
@@ -8542,7 +8628,14 @@ body.toRequestBody("application/json".toMediaType()),
 
     /** Single-page regeneration on the 内容 slot, as a background task. */
     fun regenerateDeckPage(deckId: Long, pageIndex: Int) {
-        if (_deckBusyPage.value != null) return
+        if (_deckBusyPage.value != null) {
+            _notice.value = "已有讲义页正在重生成，等它完成再试"
+            return
+        }
+        if (!modelConfigured()) {
+            _notice.value = "还没有配置模型，先去「我的」填 API Key"
+            return
+        }
         _deckBusyPage.value = deckId to pageIndex
         val taskId = "deck-page-$deckId-$pageIndex"
         val job = viewModelScope.launch {
@@ -8583,16 +8676,32 @@ body.toRequestBody("application/json".toMediaType()),
                     _notice.value = "这一页重生成失败，已保留原页，请重试"
                     return@launch
                 }
-                if (pageIndex in pages.indices) {
-                    pages[pageIndex] = slide
+                // Re-read before write-back: concurrent reorder/other
+                // page edits during generation must not be clobbered,
+                // and a deleted deck must not be resurrected.
+                val fresh = dao.deckById(deckId)
+                if (fresh == null) {
+                    _notice.value = "讲义已被删除，重生成结果未保存"
+                    return@launch
+                }
+                val freshPages = parseDeckPages(fresh.pagesJson).toMutableList()
+                val freshOutline = parseDeckOutline(fresh.outlineJson)
+                if (pageIndex in freshPages.indices) {
+                    freshPages[pageIndex] = slide
                 } else {
-                    while (pages.size < pageIndex) {
-                        pages += SlideData("", "", "")
+                    while (freshPages.size < pageIndex) {
+                        val i = freshPages.size
+                        freshPages += SlideData(
+                            title = freshOutline.getOrNull(i)?.title
+                                ?: "第 ${i + 1} 节",
+                            body = "（这一节还没生成，可单页重生成。）",
+                            note = "",
+                        )
                     }
-                    pages += slide
+                    freshPages += slide
                 }
                 dao.updateDeckPages(
-                    deckId, deckPagesJson(pages), DeckStatus.READY,
+                    deckId, deckPagesJson(freshPages), DeckStatus.READY,
                     System.currentTimeMillis(),
                 )
                 BackgroundTasks.complete(app, taskId, "第 ${pageIndex + 1} 页已更新")
@@ -8639,8 +8748,12 @@ body.toRequestBody("application/json".toMediaType()),
     fun requestLessonOutline(topic: String, minutes: Int, depthLabel: String) {
         val trimmed = topic.trim()
         if (trimmed.isEmpty() || _lessonOutline.value?.loading == true) return
-        if (_isStreaming.value) {
+        if (isGenerationBusy()) {
             _notice.value = "正在生成中，先等回复完成再生成整课"
+            return
+        }
+        if (!modelConfigured()) {
+            _notice.value = "还没有配置模型，先去「我的」填 API Key 再开课"
             return
         }
         _lessonOutline.value = LessonOutlineDraft(
@@ -8689,10 +8802,18 @@ body.toRequestBody("application/json".toMediaType()),
                 }
             } catch (e: CancellationException) {
                 BackgroundTasks.cancel(app, taskId)
-                _lessonOutline.value = null
+                // Only clear our own draft; a newer outline requested
+                // right after cancel must survive.
+                if (_lessonOutline.value?.topic == trimmed &&
+                    _lessonOutline.value?.loading == true
+                ) {
+                    _lessonOutline.value = null
+                }
                 throw e
             } finally {
-                backgroundJobs.remove(taskId)
+                if (backgroundJobs[taskId]?.isActive != true) {
+                    backgroundJobs.remove(taskId)
+                }
             }
         }
         backgroundJobs[taskId] = job
@@ -8755,11 +8876,18 @@ body.toRequestBody("application/json".toMediaType()),
             .map { it.copy(title = it.title.trim(), goal = it.goal.trim()) }
             .filter { it.title.isNotEmpty() }
         if (sections.isEmpty() || draft.loading) return
-        if (_isStreaming.value) {
+        if (isGenerationBusy()) {
             _notice.value = "正在生成中，先等回复完成"
             return
         }
+        if (!modelConfigured()) {
+            _notice.value = "还没有配置模型，先去「我的」填 API Key"
+            return
+        }
         _lessonOutline.value = null
+        // Claim synchronously: no double-generation window.
+        generationStarting = true
+        _isStreaming.value = true
         val taskId = "lesson-generate"
         val job = viewModelScope.launch {
             val app = getApplication<Application>()
@@ -8812,6 +8940,7 @@ body.toRequestBody("application/json".toMediaType()),
                     ),
                 )
                 val slides = mutableListOf<SlideData>()
+                var generatedPages = 0
                 for ((index, section) in sections.withIndex()) {
                     val percent = index * 70 / sections.size
                     BackgroundTasks.updateProgress(
@@ -8846,7 +8975,9 @@ body.toRequestBody("application/json".toMediaType()),
                         )
                     }
                     val raw = slotOneShot(ModelSlot.CONTENT, prompt, 120_000)
-                    val slide = raw?.let { parseSlideJson(it) }
+                    val parsedSlide = raw?.let { parseSlideJson(it) }
+                    if (parsedSlide != null) generatedPages++
+                    val slide = parsedSlide
                         ?: SlideData(
                             title = section.title,
                             body = section.goal.ifBlank {
@@ -8865,9 +8996,17 @@ body.toRequestBody("application/json".toMediaType()),
                     )
                 }
                 dao.updateDeckPages(
-                    deckId, deckPagesJson(slides), DeckStatus.READY,
+                    deckId, deckPagesJson(slides),
+                    if (generatedPages == 0) DeckStatus.FAILED
+                    else DeckStatus.READY,
                     System.currentTimeMillis(),
                 )
+                if (generatedPages == 0) {
+                    BackgroundTasks.fail(app, taskId, "整课生成失败")
+                    _notice.value =
+                        "整课生成失败：模型没有返回内容，检查配置后重试"
+                    return@launch
+                }
                 // Quiz （出题槽位） + cards/audio （内容槽位）; failures
                 // degrade to a deck-only lesson, never lose the deck.
                 BackgroundTasks.updateProgress(app, taskId, 78, "生成测验")
@@ -8987,11 +9126,15 @@ body.toRequestBody("application/json".toMediaType()),
                 _notice.value = "整课已生成，讲义已存入讲义库"
             } catch (e: CancellationException) {
                 if (deckId != 0L) {
-                    runCatching {
-                        dao.setDeckStatus(
-                            deckId, DeckStatus.FAILED,
-                            System.currentTimeMillis(),
-                        )
+                    // Room calls in a cancelled coroutine throw again;
+                    // NonCancellable lets the status actually land.
+                    withContext(NonCancellable) {
+                        runCatching {
+                            dao.setDeckStatus(
+                                deckId, DeckStatus.FAILED,
+                                System.currentTimeMillis(),
+                            )
+                        }
                     }
                 }
                 BackgroundTasks.cancel(app, taskId)
@@ -9009,6 +9152,7 @@ body.toRequestBody("application/json".toMediaType()),
                 BackgroundTasks.fail(app, taskId, e.message ?: "生成失败")
                 _error.value = "整课生成失败：${e.message ?: "请检查模型配置"}"
             } finally {
+                generationStarting = false
                 _isStreaming.value = false
                 _streamingSpeakerName.value = null
                 streamBatcher.reset()
@@ -9438,5 +9582,16 @@ body.toRequestBody("application/json".toMediaType()),
                 "保留学习目标、已讲清的概念与结论、学习者的误解与薄弱点、" +
                 "已做的题与结果、未解决的问题和下一步计划。" +
                 "不要编造对话中没有的内容，也不要输出摘要以外的话。"
+    }
+}
+
+
+/** Throws unless [root] looks like a real PLENARA export payload. */
+internal fun validatePlenaraExport(root: JSONObject) {
+    require(root.optString("app") == "PLENARA") {
+        "这不是 PLENARA 的导出文件，已取消导入"
+    }
+    require(root.has("sessions") && root.has("messages")) {
+        "导出文件不完整，已取消导入"
     }
 }
