@@ -96,7 +96,17 @@ jobs:
 
       # Android CLI Compose Preview rendering (official docs:
       # developer.android.com/tools/agents/android-cli/commands/preview_render).
-      # Non-blocking: per-preview failures are listed in the summary.
+      # Non-blocking for release, but failures are named in the summary and
+      # zero PNGs is recorded as a failure, never silent. Setup mirrors the
+      # verified Kaze-SLauncher android-preview workflow: JDK 21 for the CLI
+      # render process, explicit --sdk, explicit @debug variant, text-format
+      # list filtered to FQN lines, per-preview output dirs.
+      - name: Set up JDK 21 for Android CLI preview
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
       - name: Render Compose Previews (Android CLI)
         id: previews
         continue-on-error: true
@@ -104,6 +114,15 @@ jobs:
           set +e
           mkdir -p screenshots-preview
           : > preview-failures.txt
+          # This repo has no Gradle wrapper; android preview would fall back
+          # to its bundled Gradle pack, which failed to render here. Generate
+          # a wrapper in the runner workspace (not committed) at the version
+          # verified with AGP 8.7.3 in Kaze-SLauncher.
+          gradle wrapper --gradle-version 8.11.1 --distribution-type bin
+          if [ ! -x ./gradlew ]; then
+            echo "gradle wrapper generation failed" >> preview-failures.txt
+            exit 0
+          fi
           # Official Linux local install (no sudo):
           # developer.android.com/tools/agents/android-cli/download
           curl -fsSL https://dl.google.com/android/cli/latest/linux_x86_64/install.sh | bash
@@ -117,22 +136,40 @@ jobs:
             exit 0
           fi
           android --version || true
-          android preview list :app > preview-list.txt 2>preview-list.err
-          if [ ! -s preview-list.txt ]; then
-            echo "preview list produced no output" >> preview-failures.txt
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "Using Android SDK: $SDK"
+          android --sdk="$SDK" preview list :app@debug --format=text \
+            > preview-list.txt 2>preview-list.err
+          list_rc=$?
+          cat preview-list.txt
+          cat preview-list.err
+          mapfile -t FQNS < <(grep -E '^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$' preview-list.txt || true)
+          echo "Discovered ${#FQNS[@]} previews (list exit $list_rc)"
+          if [ "${#FQNS[@]}" -eq 0 ]; then
+            echo "preview list discovered 0 @Preview (exit $list_rc)" >> preview-failures.txt
             cat preview-list.err >> preview-failures.txt
             exit 0
           fi
-          cat preview-list.txt
-          while IFS= read -r fqn; do
-            fqn=$(echo "$fqn" | tr -d '\r' | xargs)
-            [ -z "$fqn" ] && continue
-            echo "Rendering $fqn"
-            if ! android preview render :app --fqn="$fqn" --output=screenshots-preview; then
+          for fqn in "${FQNS[@]}"; do
+            name="${fqn##*.}"
+            echo "== render $fqn =="
+            if android --sdk="$SDK" preview render :app@debug \
+                 --fqn="$fqn" --component-tree \
+                 --output="screenshots-preview/$name"; then
+              echo "OK: $fqn"
+            else
+              echo "::warning::Preview render failed: $fqn"
               echo "$fqn" >> preview-failures.txt
             fi
-          done < preview-list.txt
-          ls -la screenshots-preview || true
+          done
+          echo "== preview artifact contents =="
+          find screenshots-preview -type f | sort
+          png_count=$(find screenshots-preview -name '*.png' -type f | wc -l)
+          png_count=${png_count//[[:space:]]/}
+          echo "Preview PNG count: $png_count"
+          if [ "$png_count" -eq 0 ]; then
+            echo "android preview rendered 0 PNGs" >> preview-failures.txt
+          fi
           exit 0
 
       - name: Upload preview screenshots
@@ -143,6 +180,7 @@ jobs:
           path: |
             screenshots-preview/**
             preview-list.txt
+            preview-list.err
             preview-failures.txt
           if-no-files-found: warn
           retention-days: 14
