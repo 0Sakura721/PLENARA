@@ -119,8 +119,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // v0.14 学习舱优先（用户 2026-12-20 选定 v1）：冷启动落学习舱，
-// 底栏为学习舱 / 课程 / 复习 / 我的；对话降为隐藏页「问老师」，
-// 从学习舱与课程页进入，不再是产品中心。
+// 底栏为学习舱 / 课程 / 问老师 / 复习 / 我的（用户 2026-12-20
+// 要求问老师回到底栏中间）；冷启动仍落学习舱。
 private enum class Tab(
     val label: String,
     val iconRes: Int,
@@ -128,9 +128,9 @@ private enum class Tab(
 ) {
     HOME("学习舱", R.drawable.ic_home),
     COURSES("课程", R.drawable.ic_session),
+    SESSION("问老师", R.drawable.ic_teacher),
     REVIEW("复习", R.drawable.ic_review),
     SETTINGS("我的", R.drawable.ic_person),
-    SESSION("问老师", R.drawable.ic_session, inBar = false),
 }
 
 private val visibleTabs: List<Tab> = Tab.entries.filter { it.inBar }
@@ -1535,7 +1535,7 @@ private fun FloatingBottomBar(
         selectedIndex
     }
     val indicatorAlphaState = animateFloatAsState(
-        targetValue = if (!dragging && (showSources || tab !in visibleTabs)) 0f else 1f,
+        targetValue = if (!dragging && showSources) 0f else 1f,
         animationSpec = tween(motionMillisFor(level, 160, 110)),
         label = "floatingIndicatorAlpha",
     )

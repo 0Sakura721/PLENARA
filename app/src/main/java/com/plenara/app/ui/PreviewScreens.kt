@@ -71,7 +71,7 @@ private fun PreviewBottomBar(selected: String) {
         horizontalArrangement = Arrangement.SpaceAround,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        listOf("学习舱", "课程", "复习", "我的").forEach { label ->
+        listOf("学习舱", "课程", "问老师", "复习", "我的").forEach { label ->
             val active = label == selected
             Box(
                 modifier = Modifier
