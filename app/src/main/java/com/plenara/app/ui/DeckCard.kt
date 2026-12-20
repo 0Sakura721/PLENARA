@@ -54,6 +54,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -618,9 +619,17 @@ private fun DeckViewerDialog(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            var seekPreview by remember(stepIndex) {
+                                mutableFloatStateOf(stepIndex.toFloat())
+                            }
                             Slider(
-                                value = stepIndex.toFloat(),
-                                onValueChange = { goToStep(it.toInt()) },
+                                value = seekPreview,
+                                // Drag only previews; seek+TTS restart
+                                // once on release, not per segment.
+                                onValueChange = { seekPreview = it },
+                                onValueChangeFinished = {
+                                    goToStep(seekPreview.toInt())
+                                },
                                 valueRange = 0f..steps.lastIndex.toFloat()
                                     .coerceAtLeast(1f),
                                 steps = (steps.size - 2).coerceAtLeast(0),

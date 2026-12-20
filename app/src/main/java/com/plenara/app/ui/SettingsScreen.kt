@@ -238,7 +238,7 @@ fun SettingsScreen(
     val category = SettingsCategory.entries.firstOrNull { it.name == categoryName }
     val adaptive = LocalAdaptive.current
     val wideSettings = adaptive.widthClass != WindowWidthClass.Compact
-    BackHandler(enabled = category != null && !wideSettings) {
+    BackHandler(enabled = category != null && !wideSettings && LocalPageVisible.current) {
         categoryName = null
     }
 
@@ -388,6 +388,29 @@ fun SettingsScreen(
         }
     }
 
+    var pendingImportText by remember { mutableStateOf<String?>(null) }
+    pendingImportText?.let { importText ->
+        AlertDialog(
+            onDismissRequest = { pendingImportText = null },
+            title = { Text("导入并覆盖全部数据？") },
+            text = {
+                Text("导入会用文件内容替换当前全部会话、讲义与复习数据，" +
+                    "此操作不可撤销。建议先导出一份备份。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingImportText = null
+                    viewModel.importJson(importText)
+                }) { Text("覆盖导入") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImportText = null }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri: Uri? ->
@@ -395,11 +418,17 @@ fun SettingsScreen(
             viewModel.exportJson { json ->
               settingsScope.launch(Dispatchers.IO) {
                 try {
-                    context.contentResolver.openOutputStream(uri)?.use { output ->
-                        output.write(json.toByteArray(Charsets.UTF_8))
+                    val stream = context.contentResolver.openOutputStream(uri)
+                    if (stream == null) {
+                        viewModel.notify("导出失败：无法写入所选文件")
+                    } else {
+                        stream.use { output ->
+                            output.write(json.toByteArray(Charsets.UTF_8))
+                        }
+                        viewModel.notify("已导出全部数据")
                     }
                 } catch (e: Exception) {
-                    // 写入失败则忽略
+                    viewModel.notify("导出失败：${e.message ?: "写入出错"}")
                 }
               }
             }
@@ -414,9 +443,13 @@ fun SettingsScreen(
             try {
                 val text = context.contentResolver.openInputStream(uri)
                     ?.bufferedReader()?.use { it.readText() }
-                if (text != null) viewModel.importJson(text)
+                if (text != null) {
+                    pendingImportText = text
+                } else {
+                    viewModel.notify("导入失败：无法读取所选文件")
+                }
             } catch (e: Exception) {
-                // 读取失败则忽略
+                viewModel.notify("导入失败：${e.message ?: "读取出错"}")
             }
           }
         }
@@ -484,7 +517,7 @@ fun SettingsScreen(
                 "资料库 · $backup · 存储用量"
             }
         }
-        SettingsCategory.ABOUT -> "PLENARA 0.14.6 · 新手引导"
+        SettingsCategory.ABOUT -> "PLENARA 0.15.0 · 新手引导"
     }
 
     @Composable
@@ -2518,7 +2551,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(top = 4.dp),
             )
             Text(
-                "版本 0.14.6",
+                "版本 0.15.0",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 8.dp),
             )

@@ -1207,11 +1207,20 @@ fun ClassroomDialog(
                     Switch(
                         checked = prefs.classroomVoiceEnabled,
                         onCheckedChange = { checked ->
-                            if (!checked) speaker.stop()
                             viewModel.updatePrefs {
                                 it.copy(
                                     classroomVoiceEnabled = checked,
                                 )
+                            }
+                            if (!checked && playing) {
+                                // stop() voids the tracked TTS callback
+                                // and the beat would never advance:
+                                // restart current beat in pacing mode
+                                // once the pref lands.
+                                scope.launch {
+                                    delay(300)
+                                    if (playing) resumeLesson()
+                                }
                             }
                         },
                     )

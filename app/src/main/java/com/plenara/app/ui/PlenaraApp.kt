@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -167,6 +168,7 @@ fun PlenaraApp(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PlenaraAppContent(
     viewModel: PlenaraViewModel,
@@ -236,6 +238,7 @@ private fun PlenaraAppContent(
     // Classic-bar live scrubbing (v0.14.6): bar width for mapping
     // finger x to a tab while sliding across the classic bar.
     var classicBarWidthPx by remember { mutableIntStateOf(0) }
+    val imeVisibleClassic = WindowInsets.isImeVisible
 
     // Keep-alive navigation: a tab (or sources) mounts on first visit
     // and then stays composed, preserving scroll / input state. Only
@@ -265,11 +268,9 @@ private fun PlenaraAppContent(
     var hasNavigated by remember { mutableStateOf(false) }
 
     // prefs 初始值 onboardingDone=false，稍等 DataStore 首帧加载，避免老用户闪现引导。
+    // Onboarding waits for the real prefs first frame (appLockReady),
+    // not a fixed delay guess that flashes on slow devices.
     var onboardingReady by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        delay(400)
-        onboardingReady = true
-    }
 
     // v0.11.1 应用锁外壳：prefs 首帧是默认值，锁是否启用要等
     // DataStore 加载。ViewModel 用 appLockReady 标记首帧判定完成，
@@ -289,6 +290,9 @@ private fun PlenaraAppContent(
     val showAppLock = appLocked ||
         (lockGatePending && prefs.appLockEnabled)
     val showLaunchSplash = !showAppLock && !appLockReady
+    LaunchedEffect(appLockReady) {
+        if (appLockReady) onboardingReady = true
+    }
     LaunchedEffect(showAppLock) {
         // 锁屏盖上时收掉内容区的焦点，键盘不留在锁屏后面。
         if (showAppLock) focusManager.clearFocus()
@@ -384,6 +388,12 @@ private fun PlenaraAppContent(
         val request = launchRequest ?: return@LaunchedEffect
         val sharedText = request.initialSharedText
         val sharedImageUri = request.initialSharedImageUri
+        // External entry must land visibly: close covering layers.
+        showDeckLibrary = false
+        deckOpenId = null
+        showPbl = false
+        pblOpenId = null
+        showWeeklyDetail = false
         try {
             when {
                 request.mcpOAuthCode != null ||
@@ -512,8 +522,10 @@ private fun PlenaraAppContent(
                     NavigationBar(
                         modifier = Modifier
                             .onSizeChanged { classicBarWidthPx = it.width }
-                            .pointerInput(classicBarWidthPx) {
-                                if (classicBarWidthPx <= 0) return@pointerInput
+                            .pointerInput(classicBarWidthPx, imeVisibleClassic) {
+                                if (classicBarWidthPx <= 0 || imeVisibleClassic) {
+                                    return@pointerInput
+                                }
                                 val itemWidthPx =
                                     classicBarWidthPx / visibleTabs.size.toFloat()
                                 var lastScrubIndex = -1
@@ -691,13 +703,13 @@ private fun PlenaraAppContent(
                                             viewModel.startVariantQueue(items)
                                         },
                                         onOpenDeckLibrary = {
-                                            showDeckLibrary = true
+                                            focusManager.clearFocus(); showDeckLibrary = true
                                         },
-                                        onOpenPbl = { showPbl = true },
+                                        onOpenPbl = { focusManager.clearFocus(); showPbl = true },
                                         onOpenCourses = { goTo(Tab.COURSES) },
                                         onOpenDeck = { deckId ->
                                             deckOpenId = deckId
-                                            showDeckLibrary = true
+                                            focusManager.clearFocus(); showDeckLibrary = true
                                         },
                                         onCreateCourse = { topic ->
                                             viewModel.newSession()
@@ -711,7 +723,7 @@ private fun PlenaraAppContent(
                                         viewModel = viewModel,
                                         onOpenDeck = { deckId ->
                                             deckOpenId = deckId
-                                            showDeckLibrary = true
+                                            focusManager.clearFocus(); showDeckLibrary = true
                                         },
                                         onAskTeacher = {
                                             viewModel.newSession()
@@ -730,18 +742,18 @@ private fun PlenaraAppContent(
                                         },
                                         onOpenSources = { openSources() },
                                         onOpenDeckLibrary = {
-                                            showDeckLibrary = true
+                                            focusManager.clearFocus(); showDeckLibrary = true
                                         },
-                                        onOpenPbl = { showPbl = true },
+                                        onOpenPbl = { focusManager.clearFocus(); showPbl = true },
                                         onStartReview = { goTo(Tab.REVIEW) },
                                     )
                                     Tab.SESSION -> SessionScreen(
                                         viewModel = viewModel,
                                         onOpenSettings = { goTo(Tab.SETTINGS) },
                                         onOpenDeckLibrary = {
-                                            showDeckLibrary = true
+                                            focusManager.clearFocus(); showDeckLibrary = true
                                         },
-                                        onOpenPbl = { showPbl = true },
+                                        onOpenPbl = { focusManager.clearFocus(); showPbl = true },
                                         prefillRequest = sessionPrefill,
                                         onPrefillConsumed = {
                                             sessionPrefill = null
@@ -768,9 +780,9 @@ private fun PlenaraAppContent(
                                         viewModel = viewModel,
                                         onOpenSources = { openSources() },
                                         onOpenDeckLibrary = {
-                                            showDeckLibrary = true
+                                            focusManager.clearFocus(); showDeckLibrary = true
                                         },
-                                        onOpenPbl = { showPbl = true },
+                                        onOpenPbl = { focusManager.clearFocus(); showPbl = true },
                                         onDailyReminderChanged = { enabled, hour, minute ->
                                             viewModel.onDailyReminderChanged(
                                                 enabled, hour, minute,
@@ -837,7 +849,13 @@ private fun PlenaraAppContent(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
+                .background(MaterialTheme.colorScheme.background)
+                // Consume taps so blank areas never fall through to
+                // the bottom bar / page underneath.
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { },
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 PTopBar(
@@ -903,7 +921,13 @@ private fun PlenaraAppContent(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
+                .background(MaterialTheme.colorScheme.background)
+                // Consume taps so blank areas never fall through to
+                // the bottom bar / page underneath.
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { },
         ) {
             val openProject = pblProjects.firstOrNull { it.id == pblOpenId }
             if (openProject != null) {
@@ -1124,6 +1148,7 @@ private fun PlenaraAppContent(
         AppLockOverlay(
             viewModel = viewModel,
             motionLevel = prefs.motionLevel,
+            biometricEnabled = prefs.appLockBiometric,
             onLocalUnlock = { lockGatePending = false },
         )
     }
@@ -1627,7 +1652,7 @@ private fun FloatingBottomBar(
                         IntOffset(indicatorOffsetPx.roundToInt(), 0)
                     }
                     .width(itemWidth)
-                    .height(54.dp)
+                    .heightIn(min = 54.dp)
                     .graphicsLayer { alpha = indicatorAlphaState.value }
                     .clip(RoundedCornerShape(50))
                     // Solid blue selected capsule (Telegram-like).
@@ -1714,7 +1739,7 @@ private fun FloatingBottomBar(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .height(54.dp)
+                        .heightIn(min = 54.dp)
                         .clip(RoundedCornerShape(50))
                         .pressScale(interactionSource, pressedScale = 0.94f)
                         .clickable(
@@ -1850,6 +1875,7 @@ private fun LaunchSplashOverlay() {
 private fun AppLockOverlay(
     viewModel: PlenaraViewModel,
     motionLevel: String,
+    biometricEnabled: Boolean = true,
     onLocalUnlock: () -> Unit,
 ) {
     var pin by remember { mutableStateOf("") }
@@ -1990,12 +2016,14 @@ private fun AppLockOverlay(
                 enabled = pin.isNotEmpty() && !verifying,
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (biometricEnabled) {
             Spacer(Modifier.height(10.dp))
             PGhostButton(
                 text = "使用系统凭据",
                 onClick = { launchDeviceCredential() },
                 modifier = Modifier.fillMaxWidth(),
             )
+            }
         }
     }
 }

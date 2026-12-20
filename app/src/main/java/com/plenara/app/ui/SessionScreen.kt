@@ -314,7 +314,7 @@ suspend fun focusComposerInput() {
     keyboardController?.show()
 }
 var showHistory by remember { mutableStateOf(false)}
-    androidx.activity.compose.BackHandler(showHistory) { showHistory = false }
+    androidx.activity.compose.BackHandler(showHistory && LocalPageVisible.current) { showHistory = false }
 var showControlSheet by remember { mutableStateOf(false)}
 var showAttachSheet by remember { mutableStateOf(false)}
 var showWholeLessonForm by remember { mutableStateOf(false)}
@@ -498,8 +498,11 @@ ActivityResultContracts.GetContent(),
         ioScope.launch(Dispatchers.IO) {
             val picked = copyPickedFile(uri, "images")
             withContext(Dispatchers.Main) {
-                picked?.let { (path, name, size) ->
+                if (picked != null) {
+                    val (path, name, size) = picked
                     onAttachmentPicked("image", path, name, size)
+                } else {
+                    viewModel.notify("附件读取失败，换个文件再试")
                 }
             }
         }
@@ -513,8 +516,11 @@ ActivityResultContracts.GetContent(),
         ioScope.launch(Dispatchers.IO) {
             val picked = copyPickedFile(uri, "attachments")
             withContext(Dispatchers.Main) {
-                picked?.let { (path, name, size) ->
+                if (picked != null) {
+                    val (path, name, size) = picked
                     onAttachmentPicked("audio", path, name, size)
+                } else {
+                    viewModel.notify("附件读取失败，换个文件再试")
                 }
             }
         }
@@ -528,8 +534,11 @@ ActivityResultContracts.GetContent(),
         ioScope.launch(Dispatchers.IO) {
             val picked = copyPickedFile(uri, "attachments")
             withContext(Dispatchers.Main) {
-                picked?.let { (path, name, size) ->
+                if (picked != null) {
+                    val (path, name, size) = picked
                     onAttachmentPicked("video", path, name, size)
+                } else {
+                    viewModel.notify("附件读取失败，换个文件再试")
                 }
             }
         }
@@ -552,7 +561,9 @@ pendingAttachmentText = text.take(20000)
 }
 }
 } catch (e: Exception) {
-// 读取失败则忽略
+withContext(Dispatchers.Main) {
+    viewModel.notify("文件读取失败，换个文件再试")
+}
 }
 }
 }
@@ -567,11 +578,23 @@ val markdown = renderPlenaraBlocksForExport(
 viewModel.currentSessionMarkdown()?: "",
 )
 try {
-context.contentResolver.openOutputStream(uri)?.use { output ->
-output.write(markdown.toByteArray(Charsets.UTF_8))
+val stream = context.contentResolver.openOutputStream(uri)
+if (stream == null) {
+    withContext(Dispatchers.Main) {
+        viewModel.notify("导出失败：无法写入所选文件")
+    }
+} else {
+    stream.use { output ->
+        output.write(markdown.toByteArray(Charsets.UTF_8))
+    }
+    withContext(Dispatchers.Main) {
+        viewModel.notify("已导出 Markdown")
+    }
 }
 } catch (e: Exception) {
-// 写入失败则忽略
+withContext(Dispatchers.Main) {
+    viewModel.notify("导出失败：写入出错")
+}
 }
 }
 }
@@ -602,11 +625,18 @@ putExtra(RecognizerIntent.EXTRA_PROMPT, "请说话")
 try {
 speechLauncher.launch(intent)
 } catch (e: ActivityNotFoundException) {
-// 设备没有语音识别服务时忽略
+viewModel.notify("这台设备没有语音识别服务，可以打字输入")
 }
 }
 
 fun doSend() {
+if (!effectiveConfigured) {
+    // Keep input + attachments; guide to fill the key instead of
+    // silently clearing everything for a rejected send.
+    viewModel.notify("还没有配置模型，先去「我的」填 API Key，输入已保留")
+    return
+}
+if (viewModel.isGenerationBusy()) return
 val body = input.trim()
 if (body.isEmpty() && pendingAttachmentText == null &&
     pendingImagePath == null && pendingMediaPath == null
@@ -1271,10 +1301,12 @@ color = MaterialTheme.colorScheme.primary,
                                 quizAttempt = quizAttempts[message.id],
                                 quizResultsJson = prefs.quizResultsJson,
                                 onAskAboutDeck = { text ->
+                                    // Append, never clobber an existing draft.
+                                    val quote = "关于讲义这部分：\n> " +
+                                        text.take(300) + "\n\n我的问题："
                                     updateInput(
-                                        "关于讲义这部分：\n> " +
-                                            text.take(300) +
-                                            "\n\n我的问题：",
+                                        if (input.isBlank()) quote
+                                        else input.trimEnd() + "\n\n" + quote,
                                     )
                                     ioScope.launch { focusComposerInput() }
                                 },
@@ -2589,7 +2621,7 @@ border = assistBorder,
 
     // v0.12 整课大纲确认：增删改/上下移后逐节生成落讲义库。
     // 编辑状态为本地状态（键盘稳定性），确认时才写回 ViewModel。
-    lessonOutline?.let { draft ->
+    lessonOutline?.takeIf { LocalPageVisible.current }?.let { draft ->
         var editedSections by remember(draft.topic, draft.loading) {
             mutableStateOf(draft.sections)
         }

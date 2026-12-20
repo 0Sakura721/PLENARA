@@ -494,7 +494,9 @@ fun VoiceChatScreen(
                         text = "发送",
                         onClick = {
                             if (typedText.isNotBlank()) {
-                                // Typed barge-in also silences current speech.
+                                // Typed barge-in: stop generation too,
+                                // else send is silently rejected.
+                                if (isGenerating) currentOnStop()
                                 tts.stop()
                                 ttsSpeaking = false
                                 sendUtterance(typedText)
