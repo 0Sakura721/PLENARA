@@ -115,6 +115,7 @@ import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // v0.14 学习舱优先（用户 2026-12-20 选定 v1）：冷启动落学习舱，
