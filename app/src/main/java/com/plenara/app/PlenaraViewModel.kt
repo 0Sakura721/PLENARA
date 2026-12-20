@@ -731,7 +731,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
 
     /** Synchronous configured check so UI can keep the draft. */
     fun modelConfigured(): Boolean {
-        val prefs = settingsStore.currentPrefs()
+        val prefs = prefs.value
         val sessionId = _currentSessionId.value
         val bound = sessions.value.firstOrNull { it.id == sessionId }?.configId
         val config = bound?.takeIf { it.isNotBlank() }
