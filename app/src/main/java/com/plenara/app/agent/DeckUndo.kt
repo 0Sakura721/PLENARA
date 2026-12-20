@@ -377,7 +377,7 @@ skippedSections = state.skippedSections + sectionIndex,
 fun promptBlock(state: LessonSteeringState): String {
 if (state.instructions.isEmpty()) return ""
 return buildString {
-appendLine("")
+appendLine("【中途引导】学习者在生成途中提出了以下要求，剩余内容必须遵守：")
 state.instructions.forEach { instruction ->
 appendLine("- ${instruction.directiveText}")
 }
