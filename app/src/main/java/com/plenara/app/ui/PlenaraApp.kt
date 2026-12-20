@@ -8,7 +8,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -135,9 +134,6 @@ private enum class Tab(
 
 private val visibleTabs: List<Tab> = Tab.entries.filter { it.inBar }
 
-/** Sources sits after the last tab for slide-direction purposes. */
-private const val SOURCES_INDEX = 5
-
 /**
  * One external entry into the app (share sheet, process-text toolbar,
  * home-screen widget, reminder notification), parsed by MainActivity.
@@ -251,21 +247,19 @@ private fun PlenaraAppContent(
     LaunchedEffect(showSources) {
         if (showSources) sourcesVisited = true
     }
-    // v0.10.1: idle-prewarm the settings page (heaviest first
-    // composition) so the first tap on 我的 never waits for it.
+    // Idle-prewarm every tab page staggered after cold start so the
+    // first bottom-bar scrub never pays first-mount composition
+    // mid-drag (user video 2026-12-20: scrub stutter). Hidden pages
+    // stay scaled to zero / semantics-cleared, so this only costs
+    // idle composition, one page at a time.
     LaunchedEffect(Unit) {
-        delay(1500)
-        if (Tab.SETTINGS !in visitedTabs) {
-            visitedTabs = visitedTabs + Tab.SETTINGS
+        for (entry in listOf(Tab.COURSES, Tab.REVIEW, Tab.SESSION, Tab.SETTINGS)) {
+            delay(450)
+            if (entry !in visitedTabs) visitedTabs = visitedTabs + entry
         }
     }
     val mountedTabs = visitedTabs + tab
     val mountedSources = sourcesVisited || showSources
-    // Slide direction of the latest navigation (+1 = new page from the
-    // right) and whether any navigation has happened yet (the very
-    // first page appears without an enter animation).
-    var slideDirection by remember { mutableIntStateOf(1) }
-    var hasNavigated by remember { mutableStateOf(false) }
 
     // prefs 初始值 onboardingDone=false，稍等 DataStore 首帧加载，避免老用户闪现引导。
     // Onboarding waits for the real prefs first frame (appLockReady),
@@ -336,13 +330,9 @@ private fun PlenaraAppContent(
 
     fun goTo(entry: Tab) {
         if (entry != tab) {
-            slideDirection = if (entry.ordinal > tab.ordinal) 1 else -1
-            hasNavigated = true
             // A hidden page must not keep focus / the keyboard.
             focusManager.clearFocus()
         } else if (showSources) {
-            slideDirection = -1
-            hasNavigated = true
             focusManager.clearFocus()
         }
         tab = entry
@@ -351,8 +341,6 @@ private fun PlenaraAppContent(
 
     fun openSources() {
         if (!showSources) {
-            slideDirection = 1
-            hasNavigated = true
             focusManager.clearFocus()
         }
         showSources = true
@@ -360,8 +348,6 @@ private fun PlenaraAppContent(
 
     fun closeSources() {
         if (showSources) {
-            slideDirection = -1
-            hasNavigated = true
             focusManager.clearFocus()
         }
         showSources = false
@@ -655,16 +641,11 @@ private fun PlenaraAppContent(
               CompositionLocalProvider(
                 LocalBottomBarInset provides bottomBarInset,
               ) {
-                val currentIndex = if (showSources) SOURCES_INDEX else tab.ordinal
                 Tab.entries.forEach { entry ->
                     if (entry in mountedTabs) {
                         key(entry) {
                             KeepAlivePage(
                                 selected = !showSources && tab == entry,
-                                pageIndex = entry.ordinal,
-                                currentIndex = currentIndex,
-                                enterDirection = slideDirection,
-                                animateEnter = hasNavigated,
                             ) {
                                 when (entry) {
                                     Tab.HOME -> HomeScreen(
@@ -798,10 +779,6 @@ private fun PlenaraAppContent(
                     key("sources") {
                         KeepAlivePage(
                             selected = showSources,
-                            pageIndex = SOURCES_INDEX,
-                            currentIndex = currentIndex,
-                            enterDirection = slideDirection,
-                            animateEnter = hasNavigated,
                         ) {
                             Column(modifier = Modifier.fillMaxSize()) {
                                 PTopBar(
@@ -1163,69 +1140,28 @@ private fun PlenaraAppContent(
 }
 
 /**
- * One keep-alive page. Ghosting fix (v0.14.5): no alpha cross-fade —
- * the outgoing page hides immediately (alpha 0 in the same frame the
- * tab changes) and the entering page is fully opaque from frame one,
- * only sliding a short distance (<=140ms). The previous whole-layer
- * alpha fade-in over a fading-out page made both pages readable at
- * once (user video 2026-12-20). A hidden page is scaled to zero in
- * its layer (no hit testing), cleared from semantics, and told via
+ * One keep-alive page. Instant swap (v0.15.1, WeChat-style): no
+ * slide, no fade — the entering page is opaque and covers the full
+ * frame in the same frame the tab changes, the leaving page hides
+ * in that same frame. The previous short slide revealed the page
+ * beneath at the edge, and rapid bottom-bar scrubbing restarted it
+ * per tab, so two pages overlapped mid-drag (user video
+ * 2026-12-20). A hidden page is scaled to zero in its layer (no
+ * hit testing), cleared from semantics, and told via
  * [LocalPageVisible] so infinite animations inside can stop.
- * Composition (scroll, input, dialogs' state) is retained while hidden.
+ * Composition (scroll, input, dialogs' state) is retained hidden.
  */
 @Composable
 private fun KeepAlivePage(
     selected: Boolean,
-    pageIndex: Int,
-    currentIndex: Int,
-    enterDirection: Int,
-    animateEnter: Boolean,
     content: @Composable () -> Unit,
 ) {
-    val level = LocalMotionLevel.current
-    val density = LocalDensity.current
-    val slidePx = with(density) {
-        (if (level == "light") 18.dp else 30.dp).toPx()
-    }
-    val hiddenSign = when {
-        pageIndex > currentIndex -> 1f
-        pageIndex < currentIndex -> -1f
-        else -> enterDirection.toFloat()
-    }
-    val targetTranslationX = if (selected) 0f else hiddenSign * slidePx
-    // Pages only mount when first selected; animateEnter is false for
-    // the very first page so cold start does not slide.
-    val translationX = remember {
-        Animatable(
-            if (animateEnter && selected) enterDirection * slidePx else targetTranslationX,
-        )
-    }
-    LaunchedEffect(selected, targetTranslationX, level) {
-        when {
-            // Leaving page: snap away immediately, never fade beneath
-            // the entering page.
-            !selected -> translationX.snapTo(targetTranslationX)
-            level == "off" -> translationX.snapTo(0f)
-            else -> translationX.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(
-                    durationMillis = if (level == "light") 100 else 140,
-                    easing = FastOutSlowInEasing,
-                ),
-            )
-        }
-    }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .zIndex(if (selected) 1f else 0f)
             .graphicsLayer {
-                // No cross-fade: selected is opaque from the first
-                // frame, unselected is gone in the same frame.
                 alpha = if (selected) 1f else 0f
-                this.translationX = translationX.value
-                // Hidden pages must not intercept touches: a
-                // zero-scale layer has no hit area.
                 if (!selected) {
                     scaleX = 0f
                     scaleY = 0f
@@ -1234,8 +1170,6 @@ private fun KeepAlivePage(
             .then(
                 if (selected) Modifier else Modifier.clearAndSetSemantics { },
             )
-            // Opaque theme background: the entering page fully
-            // covers whatever was beneath it.
             .background(MaterialTheme.colorScheme.background)
             .auroraBackdrop(),
     ) {
