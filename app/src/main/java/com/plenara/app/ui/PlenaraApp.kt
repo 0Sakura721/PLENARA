@@ -115,7 +115,6 @@ import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // v0.14 学习舱优先（用户 2026-12-20 选定 v1）：冷启动落学习舱，
@@ -1110,14 +1109,15 @@ private fun PlenaraAppContent(
 }
 
 /**
- * One keep-alive page. The selected page sits on top (zIndex) with an
- * opaque background and slides/fades in from the navigation direction
- * (graphicsLayer only, ~200ms); the outgoing page fades fast beneath
- * it so two pages are never readable at once. A settled hidden page
- * is fully transparent, scaled to zero in its layer (no hit testing),
- * cleared from semantics, and told via [LocalPageVisible] so infinite
- * animations inside can stop. Composition (scroll, input, dialogs'
- * state) is retained while hidden.
+ * One keep-alive page. Ghosting fix (v0.14.5): no alpha cross-fade —
+ * the outgoing page hides immediately (alpha 0 in the same frame the
+ * tab changes) and the entering page is fully opaque from frame one,
+ * only sliding a short distance (<=140ms). The previous whole-layer
+ * alpha fade-in over a fading-out page made both pages readable at
+ * once (user video 2026-12-20). A hidden page is scaled to zero in
+ * its layer (no hit testing), cleared from semantics, and told via
+ * [LocalPageVisible] so infinite animations inside can stop.
+ * Composition (scroll, input, dialogs' state) is retained while hidden.
  */
 @Composable
 private fun KeepAlivePage(
@@ -1133,7 +1133,6 @@ private fun KeepAlivePage(
     val slidePx = with(density) {
         (if (level == "light") 18.dp else 30.dp).toPx()
     }
-    val targetAlpha = if (selected) 1f else 0f
     val hiddenSign = when {
         pageIndex > currentIndex -> 1f
         pageIndex < currentIndex -> -1f
@@ -1142,47 +1141,24 @@ private fun KeepAlivePage(
     val targetTranslationX = if (selected) 0f else hiddenSign * slidePx
     // Pages only mount when first selected; animateEnter is false for
     // the very first page so cold start does not slide.
-    val alpha = remember {
-        Animatable(if (animateEnter && selected) 0f else targetAlpha)
-    }
     val translationX = remember {
         Animatable(
             if (animateEnter && selected) enterDirection * slidePx else targetTranslationX,
         )
     }
     LaunchedEffect(selected, targetTranslationX, level) {
-        if (level == "off") {
-            alpha.snapTo(targetAlpha)
-            translationX.snapTo(targetTranslationX)
-        } else {
-            val light = level == "light"
-            launch {
-                alpha.animateTo(
-                    targetValue = targetAlpha,
-                    animationSpec = tween(
-                        durationMillis = when {
-                            selected && light -> 90
-                            selected -> 120
-                            light -> 50
-                            else -> 70
-                        },
-                    ),
-                )
-            }
-            launch {
-                translationX.animateTo(
-                    targetValue = targetTranslationX,
-                    animationSpec = tween(
-                        durationMillis = when {
-                            selected && light -> 110
-                            selected -> 160
-                            light -> 90
-                            else -> 130
-                        },
-                        easing = FastOutSlowInEasing,
-                    ),
-                )
-            }
+        when {
+            // Leaving page: snap away immediately, never fade beneath
+            // the entering page.
+            !selected -> translationX.snapTo(targetTranslationX)
+            level == "off" -> translationX.snapTo(0f)
+            else -> translationX.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(
+                    durationMillis = if (level == "light") 100 else 140,
+                    easing = FastOutSlowInEasing,
+                ),
+            )
         }
     }
     Box(
@@ -1190,13 +1166,13 @@ private fun KeepAlivePage(
             .fillMaxSize()
             .zIndex(if (selected) 1f else 0f)
             .graphicsLayer {
-                val a = alpha.value
-                this.alpha = a
+                // No cross-fade: selected is opaque from the first
+                // frame, unselected is gone in the same frame.
+                alpha = if (selected) 1f else 0f
                 this.translationX = translationX.value
-                // Settled hidden pages must not intercept touches:
-                // a zero-scale layer has no hit area. The scale is
-                // restored while alpha is still ~0 on the way back in.
-                if (!selected && a == 0f) {
+                // Hidden pages must not intercept touches: a
+                // zero-scale layer has no hit area.
+                if (!selected) {
                     scaleX = 0f
                     scaleY = 0f
                 }
@@ -1204,6 +1180,9 @@ private fun KeepAlivePage(
             .then(
                 if (selected) Modifier else Modifier.clearAndSetSemantics { },
             )
+            // Opaque theme background: the entering page fully
+            // covers whatever was beneath it.
+            .background(MaterialTheme.colorScheme.background)
             .auroraBackdrop(),
     ) {
         CompositionLocalProvider(LocalPageVisible provides selected) {
@@ -1523,7 +1502,8 @@ private fun FloatingBottomBar(
         if (!dragging && itemWidthPx > 0f) {
             if (settleNonce > 0) indicatorAnim.snapTo(settleFromPx)
             val target = selectedIndex * itemWidthPx
-            val millis = motionMillisFor(level, 160, 110)
+            // <=120ms so the capsule never visibly lags the page.
+            val millis = motionMillisFor(level, 120, 90)
             if (millis <= 0) indicatorAnim.snapTo(target)
             else indicatorAnim.animateTo(target, tween(millis))
         }
@@ -1536,7 +1516,7 @@ private fun FloatingBottomBar(
     }
     val indicatorAlphaState = animateFloatAsState(
         targetValue = if (!dragging && showSources) 0f else 1f,
-        animationSpec = tween(motionMillisFor(level, 160, 110)),
+        animationSpec = tween(motionMillisFor(level, 120, 90)),
         label = "floatingIndicatorAlpha",
     )
     val density = LocalDensity.current
@@ -1649,7 +1629,7 @@ private fun FloatingBottomBar(
                 val tint = rememberAnimatedColor(
                     if (selected) Color.White
                     else scheme.onSurfaceVariant,
-                    durationMillis = 160,
+                    durationMillis = 120,
                 )
                 val interactionSource = remember(entry) { MutableInteractionSource() }
                 Column(
