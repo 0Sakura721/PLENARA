@@ -11,6 +11,7 @@ class StudyCabinLogicTest {
     @Test
     fun greetingByHour() {
         assertEquals("早上好", StudyCabinLogic.greetingForHour(8))
+        assertEquals("中午好", StudyCabinLogic.greetingForHour(12))
         assertEquals("下午好", StudyCabinLogic.greetingForHour(15))
         assertEquals("晚上好", StudyCabinLogic.greetingForHour(21))
     }
