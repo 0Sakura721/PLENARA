@@ -276,7 +276,10 @@ object Classroom {
         append(
             "直接回答这个问题（150 字以内），紧扣当前页内容；" +
                 "如果问题超出本节范围，简短回应并把话题带回课堂。" +
-                "只输出回答本身，不要加称呼前缀。",
+                "只输出回答本身，不要加称呼前缀。" +
+                "如果用板书/仿真演示更清楚，可在回答之后附一个 " +
+                "plenara-actions 代码块（board/sim/setParam 等动作），" +
+                "应用会当场演示；不需要演示就不要附。",
         )
     }
 
@@ -383,6 +386,118 @@ object Classroom {
         } else {
             text
         }
+    }
+
+    // ---- Teacher action script (v0.17.0 Block B) ----
+
+    /**
+     * Protocol text for whoever builds deck/lecture prompts
+     * (coordinator wires this into SystemPrompt): how a lecture
+     * segment carries a plenara-actions script the stage executes —
+     * spotlight, laser, whiteboard, sim + setParam, plot, ask.
+     * Actions live at the end of a slide's note; the stage strips
+     * them before anything is shown or spoken, and a slide without
+     * the block lectures exactly as before.
+     */
+    fun actionsProtocolPrompt(): String = buildString {
+        appendLine(
+            "课堂讲授时老师可以操作舞台：在每页讲义的 note 末尾附一个 " +
+                "plenara-actions 代码块（JSON 数组），应用会逐步执行；" +
+                "不附则按普通讲授进行。每页 4-10 个动作，讲授与操作交替：",
+        )
+        appendLine("```plenara-actions")
+        appendLine(
+            "[{\"type\":\"spotlight\",\"element\":1}," +
+                "{\"type\":\"say\",\"text\":\"先看这个定义。\"}," +
+                "{\"type\":\"laser\",\"x\":0.6,\"y\":0.35}," +
+                "{\"type\":\"board\",\"kind\":\"formula\"," +
+                "\"text\":\"a_n=a_1+(n-1)d\",\"x\":0.06,\"y\":0.08}," +
+                "{\"type\":\"board\",\"kind\":\"arrow\",\"x\":0.3," +
+                "\"y\":0.3,\"x2\":0.55,\"y2\":0.3}," +
+                "{\"type\":\"sim\",\"spec\":{\"title\":\"斜抛运动\"," +
+                "\"kind\":\"projectile\",\"params\":[{\"name\":\"angle\"," +
+                "\"label\":\"角度\",\"min\":5,\"max\":85,\"value\":45," +
+                "\"step\":1,\"unit\":\"°\"}]}}," +
+                "{\"type\":\"setParam\",\"name\":\"angle\",\"value\":60}," +
+                "{\"type\":\"ask\",\"question\":\"角度再大一点，" +
+                "射程会怎样？\"}," +
+                "{\"type\":\"pause\",\"seconds\":2}," +
+                "{\"type\":\"highlight\",\"element\":2}]",
+        )
+        appendLine("```")
+        appendLine(
+            "动作类型：say 讲授（text）；spotlight 聚光到第 element 个" +
+                "元素（0=标题，1 起为正文段落）；laser 激光笔（x/y 为" +
+                "0~1 相对坐标）；board 白板书写（kind 为 text/formula/" +
+                "shape/arrow，text 为内容或图形标注，x/y 锚点，x2/y2 " +
+                "为图形对角或箭头终点，shape 可加 \"shape\":\"circle\"）；" +
+                "clearBoard 擦白板；sim 打开仿真（spec 同 plenara-sim）；" +
+                "setParam 老师拖动仿真参数（name/value，学生能看到滑杆" +
+                "移动）；closeSim 收起仿真；plot 函数图像（spec 同 " +
+                "plenara-plot）；ask 向学生提问并等回答；pause 停顿" +
+                "（seconds）；highlight 高亮第 element 个元素。",
+        )
+        append(
+            "节奏：先 spotlight 再 say，板书/仿真出现后用 say 讲解，" +
+                "调参前先 ask 或预告；say 每句不超过 60 字。" +
+                "动作块只放在 note 末尾，不要写进 body。",
+        )
+    }
+
+    /**
+     * Actions scripted for one slide: parsed from its note (the
+     * protocol location) and, tolerantly, from narration script
+     * lines. Empty = legacy lecture flow for this slide.
+     */
+    fun slideActions(slide: SlideData?): List<ClassAction> {
+        if (slide == null) return emptyList()
+        val fromNote = ClassActionParser.extract(slide.note).actions
+        if (fromNote.isNotEmpty()) return fromNote
+        return slide.script.flatMap {
+            ClassActionParser.extract(it.say).actions
+        }
+    }
+
+    /** Slide text with any actions block removed (safe to show/speak). */
+    fun cleanSlideText(text: String): String =
+        ClassActionParser.extract(text).cleanText
+
+    /**
+     * A copy of [slide] whose note and narration lines have actions
+     * blocks stripped, so CoursePlayer segmentation and the 板书 card
+     * never speak or display raw action JSON.
+     */
+    fun sanitizedSlide(slide: SlideData): SlideData = slide.copy(
+        note = cleanSlideText(slide.note),
+        script = slide.script.map {
+            it.copy(say = cleanSlideText(it.say))
+        },
+    )
+
+    /**
+     * Point-and-ask prompt: the learner tapped something on stage
+     * (slide element / whiteboard item / sim / plot) and asked about
+     * it. [contextLabel] is what they pointed at.
+     */
+    fun pointAskPrompt(
+        teacherName: String,
+        deckTitle: String,
+        slide: SlideData?,
+        contextLabel: String,
+        question: String,
+    ): String = buildString {
+        appendLine(
+            "你正在上一节课《$deckTitle》，你是老师「$teacherName」，" +
+                "讲授口吻亲切清楚。",
+        )
+        appendLine("当前讲义页：")
+        appendLine(slideContext(slide))
+        appendLine("学生指着$contextLabel 提问：$question")
+        append(
+            "紧扣他指着的内容直接回答（150 字以内），" +
+                "先点明他指的是什么、为什么重要，再回答问题本身。" +
+                "只输出回答本身，不要加称呼前缀。",
+        )
     }
 
     // ---- After-class record ----

@@ -39,12 +39,12 @@ object CoursePlayer {
                 Step(
                     page = page,
                     focus = it.focus.coerceIn(0, elements.lastIndex),
-                    say = it.say.trim(),
+                    say = Classroom.cleanSlideText(it.say).trim(),
                 )
             }
         if (scripted.isNotEmpty()) return scripted
 
-        val noteSentences = splitSentences(slide.note)
+        val noteSentences = splitSentences(Classroom.cleanSlideText(slide.note))
         if (noteSentences.isEmpty()) {
             return elements.mapIndexed { index, element ->
                 Step(page = page, focus = index, say = speakable(element))

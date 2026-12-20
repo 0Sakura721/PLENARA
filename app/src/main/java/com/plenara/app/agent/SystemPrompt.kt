@@ -357,6 +357,18 @@ object SystemPrompt {
                 points 标关键点，segments:[{"x1":0,"y1":0,"x2":1,"y2":1,"label":""}]
                 画向量/几何线段。参数适合做成滑杆让学习者自己拖着看变化。
                 简单数值题、纯文字概念不要硬塞图像块。
+                物理/工程具象化用 plenara-sim 互动实验块（应用实时模拟，
+                可拖参数滑杆、播放暂停、看实时读数）：斜抛、单摆、弹簧、
+                电路、透镜成像、波叠加等能动手调的场景优先给实验块：
+                ```plenara-sim
+                {"title":"斜抛运动","kind":"projectile","params":[{"name":"v0","label":"初速度","min":1,"max":50,"value":20,"step":0.5,"unit":"m/s"},{"name":"angle","label":"抛射角","min":0,"max":90,"value":45,"step":1,"unit":"°"},{"name":"g","label":"重力加速度","min":1,"max":25,"value":9.8,"step":0.1,"unit":"m/s²"}],"note":"拖角度看射程变化"}
+                ```
+                kind 取值与参数名：projectile(v0,angle,g)、pendulum(length,angle0,g)、
+                spring(k,mass,amplitude)、circuit(voltage,R1,R2，可串并联切换)、
+                optics(focal,objectDistance，cm，focal 负为凹透镜)、
+                wave(amplitude,wavelength,frequency,amplitude2)、
+                custom（expr 为关于 x、t 与 params 的表达式，动画曲线）。
+                块外一两句说明让学习者拖什么、观察什么读数。
             """.trimIndent()
             sections += learningFlowInstructions(prefs.followupSuggestionsEnabled)
             return sections.joinToString("\n\n")
@@ -451,6 +463,18 @@ object SystemPrompt {
                 points 标关键点，segments:[{"x1":0,"y1":0,"x2":1,"y2":1,"label":""}]
                 画向量/几何线段。参数适合做成滑杆让学习者自己拖着看变化。
                 简单数值题、纯文字概念不要硬塞图像块。
+                物理/工程具象化用 plenara-sim 互动实验块（应用实时模拟，
+                可拖参数滑杆、播放暂停、看实时读数）：斜抛、单摆、弹簧、
+                电路、透镜成像、波叠加等能动手调的场景优先给实验块：
+                ```plenara-sim
+                {"title":"斜抛运动","kind":"projectile","params":[{"name":"v0","label":"初速度","min":1,"max":50,"value":20,"step":0.5,"unit":"m/s"},{"name":"angle","label":"抛射角","min":0,"max":90,"value":45,"step":1,"unit":"°"},{"name":"g","label":"重力加速度","min":1,"max":25,"value":9.8,"step":0.1,"unit":"m/s²"}],"note":"拖角度看射程变化"}
+                ```
+                kind 取值与参数名：projectile(v0,angle,g)、pendulum(length,angle0,g)、
+                spring(k,mass,amplitude)、circuit(voltage,R1,R2，可串并联切换)、
+                optics(focal,objectDistance，cm，focal 负为凹透镜)、
+                wave(amplitude,wavelength,frequency,amplitude2)、
+                custom（expr 为关于 x、t 与 params 的表达式，动画曲线）。
+                块外一两句说明让学习者拖什么、观察什么读数。
             """.trimIndent()
         sections += learningFlowInstructions(prefs.followupSuggestionsEnabled)
         return sections.joinToString("\n\n")
@@ -480,7 +504,7 @@ object SystemPrompt {
           「项目式学习」页有里程碑状态机，你负责讨论目标、建议里程碑拆解与
           复盘追问，不要替他把产物一次做完。
         $followupSection
-    """.trimIndent()
+    """.trimIndent() + "\n\n" + Classroom.actionsProtocolPrompt()
     }
 
     /** Current local date/time/weekday, for 今天/明天/本周 reasoning. */

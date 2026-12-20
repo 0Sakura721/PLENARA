@@ -202,7 +202,8 @@ object DeckExport {
         val slides = deck.slides.take(MAX_SLIDES)
         // Slide 1 is the cover; content slides follow.
         val slideCount = slides.size + 1
-        val notesIndexes = slides.indices.filter { slides[it].note.isNotBlank() }
+        val cleanNotes = slides.map { Classroom.cleanSlideText(it.note) }
+        val notesIndexes = slides.indices.filter { cleanNotes[it].isNotBlank() }
 
         val parts = LinkedHashMap<String, String>()
         parts["[Content_Types].xml"] = contentTypesXml(slideCount, notesIndexes)
@@ -226,12 +227,12 @@ object DeckExport {
             parts["ppt/slides/slide$slideNo.xml"] =
                 contentSlideXml(slide, index, slides.size, title)
             parts["ppt/slides/_rels/slide$slideNo.xml.rels"] =
-                slideRelsXml(notesIndex = index.takeIf { slide.note.isNotBlank() })
+                slideRelsXml(notesIndex = index.takeIf { cleanNotes[index].isNotBlank() })
         }
         notesIndexes.forEach { index ->
             val notesNo = index + 1
             parts["ppt/notesSlides/notesSlide$notesNo.xml"] =
-                notesSlideXml(slides[index].note)
+                notesSlideXml(cleanNotes[index])
             parts["ppt/notesSlides/_rels/notesSlide$notesNo.xml.rels"] =
                 notesSlideRelsXml(slideNo = index + 2)
         }
@@ -859,10 +860,11 @@ object DeckExport {
                 if (slide.body.isNotBlank()) {
                     appendLine(markdownToHtml(slide.body))
                 }
-                if (includeNotes && slide.note.isNotBlank()) {
+                val cleanNote = Classroom.cleanSlideText(slide.note)
+                if (includeNotes && cleanNote.isNotBlank()) {
                     appendLine("<aside class=\"note\">")
                     appendLine("<div class=\"note-title\">讲者备注</div>")
-                    appendLine(markdownToHtml(slide.note))
+                    appendLine(markdownToHtml(cleanNote))
                     appendLine("</aside>")
                 }
                 appendLine("</section>")
