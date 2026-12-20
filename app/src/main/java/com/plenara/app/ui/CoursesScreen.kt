@@ -1,5 +1,6 @@
 package com.plenara.app.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -163,6 +165,10 @@ fun CoursesScreen(
                                     }
                                 },
                                 modifier = Modifier.heightIn(min = 50.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color.White,
+                                    contentColor = Color(0xFF087DB1),
+                                ),
                             ) {
                                 Text(
                                     if (latest != null) {
@@ -175,6 +181,13 @@ fun CoursesScreen(
                             OutlinedButton(
                                 onClick = onOpenDeckLibrary,
                                 modifier = Modifier.heightIn(min = 50.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    Color.White.copy(alpha = 0.55f),
+                                ),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = Color.White,
+                                ),
                             ) { Text("讲义库", color = Color.White) }
                         }
                     }

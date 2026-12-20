@@ -26,6 +26,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -290,6 +291,10 @@ fun HomeScreen(
                                         }
                                     },
                                     modifier = Modifier.heightIn(min = 50.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color.White,
+                                        contentColor = Color(0xFF087DB1),
+                                    ),
                                 ) {
                                     Text(
                                         when {
@@ -303,6 +308,13 @@ fun HomeScreen(
                                 OutlinedButton(
                                     onClick = onOpenCourses,
                                     modifier = Modifier.heightIn(min = 50.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        Color.White.copy(alpha = 0.55f),
+                                    ),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = Color.White,
+                                    ),
                                 ) { Text("全部课程", color = Color.White) }
                             }
                         }
@@ -1281,14 +1293,10 @@ private fun HomeFlatCard(
 ) {
     val scheme = MaterialTheme.colorScheme
     val colors = CardDefaults.cardColors(
-        containerColor = containerColor ?: scheme.surfaceContainerLow,
+        containerColor = containerColor ?: scheme.surface,
     )
-    // outline (not outlineVariant) keeps the edge readable on the
-    // porcelain light background without hardening the dark theme.
-    val border = BorderStroke(
-        0.8.dp,
-        scheme.outline.copy(alpha = 0.55f),
-    )
+    // v0.14.2: blue-grey hairline on white cards (v1 mockup).
+    val border = BorderStroke(0.8.dp, scheme.outlineVariant)
     val elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     if (onClick != null) {
         Card(

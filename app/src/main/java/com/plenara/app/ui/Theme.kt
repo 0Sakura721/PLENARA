@@ -39,7 +39,7 @@ import kotlin.math.min
 // Principles (original implementation, principles borrowed from Linear/Arc
 // restraint, Telegram information density, Material You tonal systems):
 //  - Ink first: near-black blue-grey surfaces in 5 tonal steps; light theme
-//    is porcelain, not warm paper. Depth comes from tone + hairline borders,
+//    is cool blue-grey (v0.14.2; warm porcelain read washed/strange). Depth comes from tone + hairline borders,
 //    never from heavy shadows or saturated fills.
 //  - One luminous accent (user DIY) drives primary/secondary/tertiary via
 //    HSL derivation with saturation/lightness clamping, so ANY accent the
@@ -86,15 +86,11 @@ private val InkDark = darkColorScheme(
     scrim = Color(0xFF000000),
 )
 
-// v0.11.2 anti-washout pass: the porcelain base deepens one step and
-// every tonal step below the white card separates further, so cards,
-// tracks and hairlines read on the aurora backdrop instead of melting
-// into it. Measured (WCAG ratio): white card vs background 1.12->1.19,
-// outlineVariant hairline on white 1.51->1.95, outline on background
-// 2.23->3.06, onSurfaceVariant on background 6.82->7.63, primary on
-// primaryContainer 4.14->4.97. InkDark is unchanged (墨与极光).
+// v0.14.2 cool light palette (user: warm beige + white cards looked
+// washed/strange vs the approved v1 mockup): blue-grey background,
+// white cards, blue-grey hairlines. InkDark is unchanged.
 private val PorcelainLight = lightColorScheme(
-    primary = Color(0xFF0A62BC),
+    primary = Color(0xFF0E7FB5),
     onPrimary = Color.White,
     primaryContainer = Color(0xFFDCEBFB),
     onPrimaryContainer = Color(0xFF0A2E52),
@@ -106,24 +102,24 @@ private val PorcelainLight = lightColorScheme(
     onTertiary = Color.White,
     tertiaryContainer = Color(0xFFBFE9D4),
     onTertiaryContainer = Color(0xFF07392A),
-    background = Color(0xFFF2EBDD),
-    onBackground = Color(0xFF171A21),
+    background = Color(0xFFEEF3F7),
+    onBackground = Color(0xFF14212E),
     surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF171A21),
-    surfaceVariant = Color(0xFFE2D8C2),
-    onSurfaceVariant = Color(0xFF3E495E),
-    surfaceDim = Color(0xFFD8C9A8),
+    onSurface = Color(0xFF14212E),
+    surfaceVariant = Color(0xFFDCE6EF),
+    onSurfaceVariant = Color(0xFF54687A),
+    surfaceDim = Color(0xFFD7E1EA),
     surfaceBright = Color(0xFFFFFFFF),
     surfaceContainerLowest = Color(0xFFFFFFFF),
     surfaceContainerLow = Color(0xFFFFFFFF),
-    surfaceContainer = Color(0xFFEAE0CB),
-    surfaceContainerHigh = Color(0xFFE0D2B4),
-    surfaceContainerHighest = Color(0xFFD3C29C),
+    surfaceContainer = Color(0xFFE7EEF4),
+    surfaceContainerHigh = Color(0xFFDCE6EF),
+    surfaceContainerHighest = Color(0xFFCFDEEA),
     inverseSurface = Color(0xFF1B212C),
     inverseOnSurface = Color(0xFFF2F4F8),
     inversePrimary = Color(0xFF8FC2F5),
-    outline = Color(0xFF7C8798),
-    outlineVariant = Color(0xFFC4B99F),
+    outline = Color(0xFF93A7B8),
+    outlineVariant = Color(0xFFC9D6E1),
     error = Color(0xFFC62F3B),
     onError = Color.White,
     errorContainer = Color(0xFFF9DEDF),
@@ -442,7 +438,7 @@ fun PlenaraTheme(prefs: AppPreferences, content: @Composable () -> Unit) {
     // v0.10.2: system-bar icons follow the IN-APP theme, not the
     // system uiMode. enableEdgeToEdge() alone keyed off the system
     // setting, so an in-app light theme on a dark-mode phone showed
-    // white status-bar icons on a porcelain background (invisible).
+    // white status-bar icons on a light background (invisible).
     val view = LocalView.current
     val barBackground = colors.background
     SideEffect {
@@ -481,7 +477,7 @@ private fun computeColors(
 ): ColorScheme =
     if (prefs.useDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         // Dynamic color keeps the wallpaper hue but sits on our ink /
-        // porcelain surfaces, so the app identity survives the wallpaper.
+        // cool surfaces, so the app identity survives the wallpaper.
         val dynamic =
             if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         val base = if (dark) InkDark else PorcelainLight

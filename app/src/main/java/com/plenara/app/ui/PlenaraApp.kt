@@ -1500,7 +1500,6 @@ private fun FloatingBottomBar(
 ) {
     val imeVisible = WindowInsets.isImeVisible
     val scheme = MaterialTheme.colorScheme
-    val dark = rememberIsDarkScheme()
     val level = LocalMotionLevel.current
     val barVisibilityState = animateFloatAsState(
         targetValue = if (imeVisible) 0f else 1f,
@@ -1561,17 +1560,13 @@ private fun FloatingBottomBar(
             .navigationBarsPadding()
             .padding(horizontal = 20.dp)
             .padding(bottom = 12.dp)
-            // v0.11.3 flat: no shadow / no gradient — solid near-opaque
-            // surface with a hairline rim separates the bar.
+            // v0.14.2: dark navy capsule in BOTH themes (v1 mockup);
+            // the white light-mode bar looked washed on the page.
             .clip(shape)
-            .background(
-                // Telegram-like near-black capsule in dark mode.
-                if (dark) Color(0xFF151A21).copy(alpha = 0.94f)
-                else Color.White.copy(alpha = 0.95f),
-            )
+            .background(Color(0xFF14212E).copy(alpha = 0.97f))
             .border(
                 width = PDim.hairline,
-                color = scheme.outline.copy(alpha = if (dark) 0.35f else 0.45f),
+                color = Color.White.copy(alpha = 0.14f),
                 shape = shape,
             )
             .padding(horizontal = 5.dp, vertical = 5.dp),
@@ -1589,7 +1584,7 @@ private fun FloatingBottomBar(
                     .graphicsLayer { alpha = indicatorAlphaState.value }
                     .clip(RoundedCornerShape(50))
                     // Solid blue selected capsule (Telegram-like).
-                    .background(scheme.primary.copy(alpha = if (dark) 0.92f else 1f)),
+                    .background(blendColor(scheme.primary, Color.White, 0.16f)),
             )
         }
         Row(
@@ -1641,7 +1636,7 @@ private fun FloatingBottomBar(
                 val selected = if (dragging) entryIndex == liveIndex else tab == entry && !showSources
                 val tint = rememberAnimatedColor(
                     if (selected) Color.White
-                    else scheme.onSurfaceVariant.copy(alpha = 0.85f),
+                    else Color(0xFFAEBFCA),
                     durationMillis = 160,
                 )
                 val interactionSource = remember(entry) { MutableInteractionSource() }

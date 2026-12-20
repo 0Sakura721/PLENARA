@@ -263,20 +263,19 @@ fun SkeletonBox(
 }
 
 /**
- * Flat hero fill (v0.11.3): one solid accent tone deepened toward ink,
- * no gradient. White text sits on this in both themes. Returned as a
- * Brush so existing `.background(rememberHeroBrush())` call sites and
- * the DIY accent derivation stay unchanged.
+ * Hero fill (v0.14.2): accent-derived blue gradient matching the
+ * approved v1 mockup (#128FC7 -> #2AABEE -> #64C8F5 at the default
+ * accent); DIY accents shift the whole ramp, white text on top.
  */
 @Composable
 fun rememberHeroBrush(): Brush {
     val scheme = MaterialTheme.colorScheme
     val dark = scheme.background.luminance() < 0.5f
     return remember(scheme, dark) {
-        val flat = blendColor(
-            scheme.primary, Color(0xFF0A1220), if (dark) 0.38f else 0.26f,
-        )
-        Brush.linearGradient(listOf(flat, flat))
+        val start = blendColor(scheme.primary, Color(0xFF073B66), 0.22f)
+        val mid = blendColor(scheme.primary, Color.White, if (dark) 0.05f else 0.16f)
+        val end = blendColor(scheme.primary, Color.White, 0.38f)
+        Brush.linearGradient(listOf(start, mid, end))
     }
 }
 
