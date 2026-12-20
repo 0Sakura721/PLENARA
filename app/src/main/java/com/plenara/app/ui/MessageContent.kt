@@ -76,6 +76,8 @@ import com.plenara.app.agent.DeckData
 import com.plenara.app.agent.PlanData
 import com.plenara.app.agent.PlotData
 import com.plenara.app.agent.PlotParser
+import com.plenara.app.agent.SimParser
+import com.plenara.app.agent.SimSpec
 import com.plenara.app.agent.MemoryParser
 import com.plenara.app.agent.QuizData
 import com.plenara.app.agent.QuizResult
@@ -116,6 +118,8 @@ private sealed interface Segment {
     @Immutable
     data class Plot(val body: String) : Segment
     @Immutable
+    data class Sim(val body: String) : Segment
+    @Immutable
     data class GeneratedFile(val body: String) : Segment
     @Immutable
     data class GeneratedImage(val body: String) : Segment
@@ -141,6 +145,7 @@ private val deckCache = BoundedParseCache<DeckData?>(64)
 private val audioCache = BoundedParseCache<AudioData?>(64)
 private val tasksCache = BoundedParseCache<TasksData?>(64)
 private val plotCache = BoundedParseCache<PlotData?>(64)
+private val simCache = BoundedParseCache<SimSpec?>(64)
 private val toolChipCache = BoundedParseCache<List<ToolChipInfo>>(64)
 private val widgetHtmlCache = BoundedParseCache<String>(32)
 
@@ -188,6 +193,7 @@ private fun parseSegments(raw: String): List<Segment> {
                 "plenara-tasks" -> Segment.Tasks(content)
                 "plenara-diagram" -> Segment.Diagram(content)
                 "plenara-plot" -> Segment.Plot(content)
+                "plenara-sim" -> Segment.Sim(content)
                 "plenara-file" -> Segment.GeneratedFile(content)
                 "plenara-image" -> Segment.GeneratedImage(content)
                 "plenara-ask" -> Segment.Ask(content)
@@ -401,6 +407,34 @@ fun MessageContent(
                     }
                 }
 
+                is Segment.Sim -> {
+                    val sim = remember(segment.body) {
+                        simCache.getOrPut(segment.body) {
+                            SimParser.parse(segment.body)
+                        }
+                    }
+                    when {
+                        sim != null -> key(messageId, segment.body) {
+                            SimCard(
+                                spec = sim,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+                        }
+                        // Still-streaming JSON: placeholder, not raw text.
+                        segment.body.isBlank() ||
+                            segment.body.trim().let {
+                                it.startsWith("{") && !it.endsWith("}")
+                            } -> PlotPlaceholder(
+                            modifier = Modifier.padding(vertical = 4.dp),
+                            label = "正在生成实验…",
+                        )
+                        else -> CodeBlock(
+                            language = "plenara-sim",
+                            code = segment.body,
+                        )
+                    }
+                }
+
                 is Segment.GeneratedFile -> GeneratedFileCard(
                     body = segment.body,
                     onFileAction = onFileAction,
@@ -422,9 +456,12 @@ fun MessageContent(
     }
 }
 
-/** Streaming placeholder while a plenara-plot JSON body is incomplete. */
+/** Streaming placeholder while a plenara-plot/sim JSON body is incomplete. */
 @Composable
-private fun PlotPlaceholder(modifier: Modifier = Modifier) {
+private fun PlotPlaceholder(
+    modifier: Modifier = Modifier,
+    label: String = "正在生成图像…",
+) {
     val scheme = MaterialTheme.colorScheme
     Row(
         modifier = modifier
@@ -442,7 +479,7 @@ private fun PlotPlaceholder(modifier: Modifier = Modifier) {
         PIcon(kind = PIconKind.Chart, color = scheme.primary, size = 18.dp)
         Spacer(Modifier.width(8.dp))
         Text(
-            text = "正在生成图像…",
+            text = label,
             style = MaterialTheme.typography.bodyMedium,
             color = scheme.onSurfaceVariant,
         )

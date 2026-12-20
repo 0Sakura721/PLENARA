@@ -8,8 +8,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -60,13 +63,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.plenara.app.PlenaraViewModel
+import com.plenara.app.agent.ActionPlayer
+import com.plenara.app.agent.ActionPlayerState
+import com.plenara.app.agent.BoardItem
+import com.plenara.app.agent.ClassAction
+import com.plenara.app.agent.ClassActionParser
 import com.plenara.app.agent.Classroom
 import com.plenara.app.agent.ClassroomAnswer
 import com.plenara.app.agent.ClassroomPhase
 import com.plenara.app.agent.ClassroomQuizOutcome
 import com.plenara.app.agent.CoursePlayer
 import com.plenara.app.agent.DeckData
+import com.plenara.app.agent.PlotData
 import com.plenara.app.agent.QuizData
+import com.plenara.app.agent.SimSpec
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -84,6 +94,15 @@ import kotlinx.coroutines.launch
  * question, local summary) so the lesson never stalls on the network.
  * Pause/skip/exit invalidate a run token so late TTS callbacks and
  * in-flight replies can never advance a lesson the learner left.
+ *
+ * v0.17.0 Block B （老师操作界面）: a lecture slide may carry a
+ * plenara-actions script (agent/ClassActions.kt) — the stage then
+ * executes say/spotlight/laser/board/sim/setParam/plot/ask/pause/
+ * highlight step by step through an ActionPlayer queue, with
+ * pause/resume, skip-next-action, raise-hand interrupt that keeps
+ * the queue position, and point-and-ask on slide elements, the
+ * whiteboard, the sim and the plot. Slides without actions keep
+ * the legacy narration flow exactly as before.
  */
 
 private enum class CaptionKind { TEACHER, CLASSMATE, ME, SYSTEM }
@@ -165,6 +184,39 @@ fun ClassroomDialog(
     var summaryDisplay by remember(deck) { mutableStateOf<String?>(null) }
     var recordSaved by remember(deck) { mutableStateOf(false) }
 
+    // Teacher action stage (v0.17.0 Block B). The player is pure
+    // logic; playerTick mirrors its transitions into composition.
+    val actionPlayer = remember(deck) { ActionPlayer() }
+    var playerTick by remember(deck) { mutableIntStateOf(0) }
+    var actionOriginLecture by remember(deck) { mutableStateOf(false) }
+    var askFromAction by remember(deck) { mutableStateOf(false) }
+    val boardItems = remember(deck) {
+        mutableStateListOf<BoardItem>()
+    }
+    var showWhiteboard by remember(deck) { mutableStateOf(false) }
+    var selectedBoardIndex by remember(deck) { mutableIntStateOf(-1) }
+    var laserX by remember(deck) { mutableStateOf<Float?>(null) }
+    var laserY by remember(deck) { mutableStateOf<Float?>(null) }
+    var focusOverride by remember(deck) { mutableStateOf<Int?>(null) }
+    var highlightElement by remember(deck) {
+        mutableStateOf<Int?>(null)
+    }
+    var simSpec by remember(deck) { mutableStateOf<SimSpec?>(null) }
+    var showSim by remember(deck) { mutableStateOf(false) }
+    var simExternalParams by remember(deck) {
+        mutableStateOf<Map<String, Double>>(emptyMap())
+    }
+    var simNonce by remember(deck) { mutableIntStateOf(0) }
+    var plotData by remember(deck) { mutableStateOf<PlotData?>(null) }
+    var showPlot by remember(deck) { mutableStateOf(false) }
+    // Point-and-ask: what the learner tapped, shown as a chip above
+    // the input. Local state only — no focus request, so the
+    // keyboard never opens/closes on its own.
+    var askContext by remember(deck) { mutableStateOf<String?>(null) }
+    var askContextElement by remember(deck) {
+        mutableStateOf<Int?>(null)
+    }
+
     val segment = plan.getOrNull(segmentIndex)
     val slideIndex = when {
         segment == null -> deck.slides.lastIndex
@@ -175,11 +227,25 @@ fun ClassroomDialog(
         else -> 0
     }.coerceIn(0, deck.slides.lastIndex.coerceAtLeast(0))
     val slide = deck.slides.getOrNull(slideIndex)
+    // Sanitized slide: plenara-actions blocks are stripped from the
+    // note/script so narration and the 板书 card never speak or show
+    // raw action JSON.
     val lectureSteps = remember(deck, slideIndex) {
-        slide?.let { CoursePlayer.stepsForSlide(slideIndex, it) }
-            .orEmpty()
+        slide?.let {
+            CoursePlayer.stepsForSlide(
+                slideIndex,
+                Classroom.sanitizedSlide(it),
+            )
+        }.orEmpty()
     }
-    val focusElement = lectureSteps.getOrNull(lectureStep)?.focus ?: 0
+    val cleanNote = remember(slide) {
+        slide?.let { Classroom.cleanSlideText(it.note) }.orEmpty()
+    }
+    val focusElement = focusOverride
+        ?: lectureSteps.getOrNull(lectureStep)?.focus ?: 0
+    // Reading playerTick subscribes this composition to player
+    // transitions (the player itself is plain, non-snapshot logic).
+    val playerVersion = playerTick
 
     // Steps for the live segment, computed from state (not from a
     // composition-captured list) so advancing slide -> slide inside a
@@ -188,7 +254,10 @@ fun ClassroomDialog(
         val seg = plan.getOrNull(segmentIndex) ?: return emptyList()
         val at = deck.slides.getOrNull(seg.slideIndex)
             ?: return emptyList()
-        return CoursePlayer.stepsForSlide(seg.slideIndex, at)
+        return CoursePlayer.stepsForSlide(
+            seg.slideIndex,
+            Classroom.sanitizedSlide(at),
+        )
     }
 
     fun addCaption(
@@ -272,12 +341,15 @@ fun ClassroomDialog(
                 viewModel.classroomClassmateLine(classmate, deck, slide)
             }.getOrNull()
             if (token != runToken) return@launch
-            if (!line.isNullOrBlank()) {
-                classmateLines += classmate.name to line
+            val cleanLine = line?.let {
+                ClassActionParser.extract(it).cleanText
+            }
+            if (!cleanLine.isNullOrBlank()) {
+                classmateLines += classmate.name to cleanLine
                 speakingClassmateId = classmate.id
                 addCaption(
                     classmate.name,
-                    line,
+                    cleanLine,
                     CaptionKind.CLASSMATE,
                     classmate.colorArgb,
                 )
@@ -287,6 +359,204 @@ fun ClassroomDialog(
             }
             next()
         }
+    }
+
+
+    // ---- Teacher action execution (v0.17.0 Block B) ----
+
+    fun syncPlayer() {
+        playerTick += 1
+    }
+
+    lateinit var executeCurrentAction: () -> Unit
+    lateinit var advanceAction: () -> Unit
+
+    // Queue exhausted: a lecture script hands over to the classmate
+    // beat then the next segment; an ad-hoc demonstration (from a
+    // raised-hand answer) returns to the interrupted lesson.
+    fun finishActions() {
+        syncPlayer()
+        laserX = null
+        laserY = null
+        highlightElement = null
+        askFromAction = false
+        val phase = plan.getOrNull(segmentIndex)?.phase
+        if (actionOriginLecture &&
+            phase == ClassroomPhase.LECTURE
+        ) {
+            val token = runToken
+            maybeClassmateThen {
+                if (token == runToken) {
+                    enterSegment(segmentIndex + 1, playing)
+                }
+            }
+        } else {
+            playing = false
+            if (started) interrupted = true
+        }
+    }
+
+    advanceAction = {
+        val next = actionPlayer.advance()
+        syncPlayer()
+        if (next == null) {
+            if (actionPlayer.isFinished) finishActions()
+        } else {
+            executeCurrentAction()
+        }
+    }
+
+    executeCurrentAction = {
+        val action = actionPlayer.current()
+        if (action == null ||
+            actionPlayer.state != ActionPlayerState.PLAYING
+        ) {
+            syncPlayer()
+        } else {
+            val token = runToken
+            // Non-speech actions hold the stage briefly so the
+            // learner sees each move land; token-guarded like TTS.
+            fun pace(ms: Long) {
+                scope.launch {
+                    delay(ms)
+                    if (token == runToken) advanceAction()
+                }
+            }
+            when (action) {
+                is ClassAction.Say -> {
+                    teacherCaption(action.text)
+                    speakThen(action.text, token) { advanceAction() }
+                }
+                is ClassAction.Spotlight -> {
+                    focusOverride = action.element
+                    highlightElement = null
+                    pace(420L)
+                }
+                is ClassAction.Highlight -> {
+                    focusOverride = action.element
+                    highlightElement = action.element
+                    pace(650L)
+                }
+                is ClassAction.Laser -> {
+                    laserX = action.x
+                    laserY = action.y
+                    pace(520L)
+                }
+                is ClassAction.Board -> {
+                    boardItems += action.item
+                    if (boardItems.size > 40) {
+                        boardItems.subList(
+                            0,
+                            boardItems.size - 40,
+                        ).clear()
+                    }
+                    selectedBoardIndex = -1
+                    showWhiteboard = true
+                    pace(560L)
+                }
+                ClassAction.ClearBoard -> {
+                    boardItems.clear()
+                    selectedBoardIndex = -1
+                    pace(320L)
+                }
+                is ClassAction.Sim -> {
+                    simSpec = action.spec
+                    simExternalParams = emptyMap()
+                    simNonce += 1
+                    showSim = true
+                    pace(700L)
+                }
+                ClassAction.CloseSim -> {
+                    showSim = false
+                    pace(320L)
+                }
+                is ClassAction.SetParam -> {
+                    if (simSpec != null) {
+                        showSim = true
+                        simExternalParams = simExternalParams +
+                            (action.name to action.value)
+                        simNonce += 1
+                        pace(850L)
+                    } else {
+                        // No sim on stage: the move has nowhere to
+                        // land, skip it without stalling the queue.
+                        pace(200L)
+                    }
+                }
+                is ClassAction.Plot -> {
+                    plotData = action.spec
+                    showPlot = true
+                    pace(700L)
+                }
+                is ClassAction.Ask -> {
+                    actionPlayer.awaitAnswer()
+                    askFromAction = true
+                    interactionQuestion = action.question
+                    interactionDone = false
+                    awaitingAnswer = true
+                    teacherCaption(action.question)
+                    if (prefs.classroomVoiceEnabled &&
+                        !speaker.engineFailed
+                    ) {
+                        speaker.speakTracked(action.question) { }
+                    }
+                }
+                is ClassAction.Pause -> pace(
+                    (action.seconds * 1_000).toLong()
+                        .coerceIn(200L, 15_000L),
+                )
+            }
+            syncPlayer()
+        }
+    }
+
+    fun startActions(
+        actions: List<ClassAction>,
+        originLecture: Boolean,
+        autoplay: Boolean,
+    ) {
+        actionOriginLecture = originLecture
+        actionPlayer.load(actions, autoplay)
+        syncPlayer()
+        if (autoplay && actions.isNotEmpty()) executeCurrentAction()
+    }
+
+    // Learner-driven skip of the action on stage. Works playing,
+    // paused, interrupted, or while an ask awaits its answer
+    // (skipping the ask abandons the question and plays on).
+    fun skipNextAction() {
+        if (!actionPlayer.isActive) return
+        invalidate()
+        busy = false
+        if (askFromAction) {
+            askFromAction = false
+            awaitingAnswer = false
+        }
+        val next = actionPlayer.skip()
+        syncPlayer()
+        if (next == null) {
+            finishActions()
+        } else if (playing &&
+            actionPlayer.state == ActionPlayerState.PLAYING
+        ) {
+            executeCurrentAction()
+        }
+    }
+
+    // Point-and-ask: tapping a slide element / whiteboard item /
+    // sim / plot arms the input with a context chip. It never
+    // touches playback or keyboard focus by itself.
+    fun pointAsk(label: String, element: Int? = null) {
+        if (!started || busy || awaitingAnswer) return
+        val phase = plan.getOrNull(segmentIndex)?.phase
+        if (phase == ClassroomPhase.QUIZ ||
+            phase == ClassroomPhase.SUMMARY
+        ) {
+            return
+        }
+        askContext = label
+        askContextElement = element
+        if (element != null) focusOverride = element
     }
 
     speakLectureStep = {
@@ -323,6 +593,17 @@ fun ClassroomDialog(
         } else {
             segmentIndex = target
             interrupted = false
+            laserX = null
+            laserY = null
+            highlightElement = null
+            focusOverride = null
+            if (next.phase != ClassroomPhase.LECTURE &&
+                actionPlayer.isActive
+            ) {
+                actionPlayer.clear()
+                askFromAction = false
+                syncPlayer()
+            }
             val token = runToken
             when (next.phase) {
                 ClassroomPhase.INTRO -> {
@@ -336,7 +617,20 @@ fun ClassroomDialog(
                 }
                 ClassroomPhase.LECTURE -> {
                     lectureStep = 0
-                    if (autoplay) speakLectureStep()
+                    val actions = Classroom.slideActions(
+                        deck.slides.getOrNull(next.slideIndex),
+                    )
+                    if (actions.isNotEmpty()) {
+                        startActions(
+                            actions,
+                            originLecture = true,
+                            autoplay = autoplay,
+                        )
+                    } else {
+                        actionPlayer.clear()
+                        syncPlayer()
+                        if (autoplay) speakLectureStep()
+                    }
                 }
                 ClassroomPhase.INTERACTION -> {
                     interactionQuestion = null
@@ -354,13 +648,16 @@ fun ClassroomDialog(
                             ?: Classroom.interactionFallback(atSlide)
                         if (token != runToken) return@launch
                         busy = false
-                        interactionQuestion = question
+                        val cleanQuestion = ClassActionParser
+                            .extract(question).cleanText
+                            .ifBlank { question }
+                        interactionQuestion = cleanQuestion
                         awaitingAnswer = true
-                        teacherCaption(question)
+                        teacherCaption(cleanQuestion)
                         if (prefs.classroomVoiceEnabled &&
                             !speaker.engineFailed
                         ) {
-                            speaker.speakTracked(question) { }
+                            speaker.speakTracked(cleanQuestion) { }
                         }
                     }
                 }
@@ -416,14 +713,17 @@ fun ClassroomDialog(
                                     answers.toList(),
                                     outcomes.toList(),
                                 )
-                            summaryDisplay = display
-                            teacherCaption(display)
+                            val cleanDisplay = ClassActionParser
+                                .extract(display).cleanText
+                                .ifBlank { display }
+                            summaryDisplay = cleanDisplay
+                            teacherCaption(cleanDisplay)
                             playing = false
                             if (prefs.classroomVoiceEnabled &&
                                 !speaker.engineFailed
                             ) {
                                 speaker.speakTracked(
-                                    display.take(320),
+                                    cleanDisplay.take(320),
                                 ) { }
                             }
                         }
@@ -436,6 +736,19 @@ fun ClassroomDialog(
     fun startLesson() {
         started = true
         playing = true
+        boardItems.clear()
+        showWhiteboard = false
+        selectedBoardIndex = -1
+        simSpec = null
+        showSim = false
+        simExternalParams = emptyMap()
+        plotData = null
+        showPlot = false
+        askContext = null
+        askContextElement = null
+        askFromAction = false
+        actionPlayer.clear()
+        syncPlayer()
         invalidate()
         enterSegment(0, true)
     }
@@ -443,6 +756,8 @@ fun ClassroomDialog(
     fun pauseLesson() {
         playing = false
         busy = false
+        actionPlayer.pause()
+        syncPlayer()
         invalidate()
     }
 
@@ -454,6 +769,26 @@ fun ClassroomDialog(
         interrupted = false
         playing = true
         invalidate()
+        if (actionPlayer.isActive) {
+            // Resume the action queue at the exact position the
+            // pause/interrupt froze it; an interrupted ask goes
+            // back to awaiting its answer.
+            actionPlayer.resume()
+            syncPlayer()
+            when (actionPlayer.state) {
+                ActionPlayerState.PLAYING -> executeCurrentAction()
+                ActionPlayerState.AWAITING_ANSWER ->
+                    awaitingAnswer = true
+                else -> Unit
+            }
+            return
+        }
+        if (actionPlayer.isFinished && actionOriginLecture &&
+            segment?.phase == ClassroomPhase.LECTURE
+        ) {
+            enterSegment(segmentIndex + 1, true)
+            return
+        }
         when (segment?.phase) {
             ClassroomPhase.INTRO -> enterSegment(0, true)
             ClassroomPhase.LECTURE -> speakLectureStep()
@@ -479,6 +814,9 @@ fun ClassroomDialog(
         invalidate()
         busy = false
         awaitingAnswer = false
+        askFromAction = false
+        actionPlayer.clear()
+        syncPlayer()
         enterSegment(segmentIndex + 1, playing)
     }
 
@@ -520,21 +858,51 @@ fun ClassroomDialog(
             if (token != runToken) return@launch
             busy = false
             interactionDone = true
-            answers += ClassroomAnswer(question, answer, feedback)
-            teacherCaption(feedback)
-            speakThen(feedback, token) {
-                enterSegment(segmentIndex + 1, playing)
+            val extracted = ClassActionParser.extract(feedback)
+            val cleanFeedback = extracted.cleanText
+                .ifBlank { feedback }
+            answers += ClassroomAnswer(
+                question,
+                answer,
+                cleanFeedback,
+            )
+            teacherCaption(cleanFeedback)
+            // Demonstration moves inside the feedback play right
+            // after the ask, before the lecture queue continues.
+            if (extracted.actions.isNotEmpty() &&
+                actionPlayer.isActive
+            ) {
+                actionPlayer.insertNext(extracted.actions)
+                syncPlayer()
+            }
+            speakThen(cleanFeedback, token) {
+                if (askFromAction) {
+                    askFromAction = false
+                    val next = actionPlayer.answerGiven()
+                    syncPlayer()
+                    if (next == null) {
+                        finishActions()
+                    } else {
+                        executeCurrentAction()
+                    }
+                } else {
+                    enterSegment(segmentIndex + 1, playing)
+                }
             }
         }
     }
 
-    fun raiseHand(question: String) {
+    fun raiseHand(question: String, displayText: String = question) {
         val wasPlaying = playing
         playing = false
         invalidate()
+        // Freeze the action queue at its current position; the
+        // lesson resumes from exactly this action afterwards.
+        actionPlayer.interrupt()
+        syncPlayer()
         interrupted = true
         busy = true
-        addCaption("我", question, CaptionKind.ME)
+        addCaption("我", displayText, CaptionKind.ME)
         val token = runToken
         val atSlide = slide
         scope.launch {
@@ -550,13 +918,47 @@ fun ClassroomDialog(
                 "课后在会话里细聊。"
             if (token != runToken) return@launch
             busy = false
-            teacherCaption(answer)
-            if (prefs.classroomVoiceEnabled && !speaker.engineFailed) {
-                speaker.speakTracked(answer) { }
+            val extracted = ClassActionParser.extract(answer)
+            val cleanAnswer = extracted.cleanText.ifBlank { answer }
+            teacherCaption(cleanAnswer)
+            if (extracted.actions.isEmpty()) {
+                if (prefs.classroomVoiceEnabled &&
+                    !speaker.engineFailed
+                ) {
+                    speaker.speakTracked(cleanAnswer) { }
+                }
+                // Resume is explicit （继续上课） so the learner
+                // controls when the lesson moves on; wasPlaying is
+                // informational.
+                if (!wasPlaying) interrupted = true
+            } else {
+                // The teacher demonstrates while answering: speak the
+                // answer first, then run the demo moves — inserted
+                // after the frozen action when a lecture queue is
+                // live, so the queue position is never lost.
+                speakThen(cleanAnswer, token) {
+                    interrupted = false
+                    playing = true
+                    if (actionPlayer.isActive) {
+                        actionPlayer.insertNext(extracted.actions)
+                        actionPlayer.resume()
+                        syncPlayer()
+                        if (actionPlayer.state ==
+                            ActionPlayerState.PLAYING
+                        ) {
+                            executeCurrentAction()
+                        } else {
+                            awaitingAnswer = true
+                        }
+                    } else {
+                        startActions(
+                            extracted.actions,
+                            originLecture = false,
+                            autoplay = true,
+                        )
+                    }
+                }
             }
-            // Resume is explicit （继续上课） so the learner controls
-            // when the lesson moves on; wasPlaying is informational.
-            if (!wasPlaying) interrupted = true
         }
     }
 
@@ -567,7 +969,18 @@ fun ClassroomDialog(
         if (awaitingAnswer) {
             submitInteraction(text)
         } else {
-            raiseHand(text)
+            val context = askContext
+            askContext = null
+            askContextElement = null
+            selectedBoardIndex = -1
+            if (context != null) {
+                raiseHand(
+                    question = "（指着$context）$text",
+                    displayText = text,
+                )
+            } else {
+                raiseHand(text)
+            }
         }
     }
 
@@ -711,8 +1124,9 @@ fun ClassroomDialog(
                 )
 
                 val stage: @Composable (Modifier) -> Unit = { modifier ->
+                  Box(modifier = modifier) {
                     Card(
-                        modifier = modifier,
+                        modifier = Modifier.fillMaxSize(),
                         shape = RoundedCornerShape(18.dp),
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme
@@ -910,23 +1324,27 @@ fun ClassroomDialog(
                                             selectedElement =
                                                 focusElement,
                                             onSelectElement = { element ->
-                                                if (segment?.phase ==
-                                                    ClassroomPhase.LECTURE
-                                                ) {
-                                                    val step = CoursePlayer
-                                                        .stepForElement(
-                                                            currentLectureSteps(),
-                                                            slideIndex,
-                                                            element,
-                                                        )
-                                                    if (step >= 0) {
-                                                        lectureStep = step
-                                                        if (playing) {
-                                                            invalidate()
-                                                            speakLectureStep()
-                                                        }
-                                                    }
-                                                }
+                                                val text = CoursePlayer
+                                                    .elementsOf(slide)
+                                                    .getOrNull(element)
+                                                    ?.replace(
+                                                        Regex("\\s+"),
+                                                        " ",
+                                                    )
+                                                    ?.trim()
+                                                    ?.take(28)
+                                                pointAsk(
+                                                    label = if (
+                                                        text.isNullOrBlank()
+                                                    ) {
+                                                        "讲义第 " +
+                                                            "${element + 1}" +
+                                                            " 个要点"
+                                                    } else {
+                                                        "讲义「$text」"
+                                                    },
+                                                    element = element,
+                                                )
                                             },
                                         )
                                     } else {
@@ -937,8 +1355,157 @@ fun ClassroomDialog(
                                             fontWeight = FontWeight.Bold,
                                         )
                                     }
+                                    val highlighted = highlightElement
+                                    if (highlighted != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(
+                                                    RoundedCornerShape(50),
+                                                )
+                                                .background(
+                                                    MaterialTheme
+                                                        .colorScheme
+                                                        .primaryContainer,
+                                                )
+                                                .padding(
+                                                    horizontal = 10.dp,
+                                                    vertical = 4.dp,
+                                                ),
+                                        ) {
+                                            Text(
+                                                "高亮：第 " +
+                                                    "${highlighted + 1}" +
+                                                    " 个要点",
+                                                style = MaterialTheme
+                                                    .typography.labelMedium,
+                                                fontWeight =
+                                                    FontWeight.Bold,
+                                                color = MaterialTheme
+                                                    .colorScheme
+                                                    .onPrimaryContainer,
+                                            )
+                                        }
+                                    }
+                                    if (showWhiteboard) {
+                                        Whiteboard(
+                                            items = boardItems,
+                                            selectedIndex =
+                                                selectedBoardIndex,
+                                            onItemTap = { index, item ->
+                                                selectedBoardIndex = index
+                                                pointAsk(
+                                                    item.contextLabel(),
+                                                )
+                                            },
+                                        )
+                                    }
+                                    val activeSim = simSpec
+                                    if (showSim && activeSim != null) {
+                                        Row(
+                                            verticalAlignment =
+                                                Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                "仿真 · " +
+                                                    activeSim.title
+                                                        .ifBlank { "实验" },
+                                                style = MaterialTheme
+                                                    .typography.labelLarge,
+                                                color = MaterialTheme
+                                                    .colorScheme.primary,
+                                                fontWeight =
+                                                    FontWeight.Bold,
+                                                modifier =
+                                                    Modifier.weight(1f),
+                                                maxLines = 1,
+                                                overflow =
+                                                    TextOverflow.Ellipsis,
+                                            )
+                                            TextButton(
+                                                onClick = {
+                                                    pointAsk(
+                                                        "仿真「" +
+                                                            activeSim.title
+                                                                .ifBlank {
+                                                                    "实验"
+                                                                } +
+                                                            "」",
+                                                    )
+                                                },
+                                            ) {
+                                                Text("指着仿真问")
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    showSim = false
+                                                },
+                                            ) {
+                                                Text("收起")
+                                            }
+                                        }
+                                        SimCard(
+                                            spec = activeSim,
+                                            modifier = Modifier
+                                                .fillMaxWidth(),
+                                            externalParams =
+                                                simExternalParams,
+                                            paramNonce = simNonce,
+                                        )
+                                    }
+                                    val activePlot = plotData
+                                    if (showPlot && activePlot != null) {
+                                        Row(
+                                            verticalAlignment =
+                                                Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                "图像 · " +
+                                                    activePlot.title
+                                                        .ifBlank {
+                                                            "函数图像"
+                                                        },
+                                                style = MaterialTheme
+                                                    .typography.labelLarge,
+                                                color = MaterialTheme
+                                                    .colorScheme.primary,
+                                                fontWeight =
+                                                    FontWeight.Bold,
+                                                modifier =
+                                                    Modifier.weight(1f),
+                                                maxLines = 1,
+                                                overflow =
+                                                    TextOverflow.Ellipsis,
+                                            )
+                                            TextButton(
+                                                onClick = {
+                                                    pointAsk(
+                                                        "图像「" +
+                                                            activePlot.title
+                                                                .ifBlank {
+                                                                    "函数图像"
+                                                                } +
+                                                            "」",
+                                                    )
+                                                },
+                                            ) {
+                                                Text("指着图像问")
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    showPlot = false
+                                                },
+                                            ) {
+                                                Text("收起")
+                                            }
+                                        }
+                                        PlotCard(
+                                            plot = activePlot,
+                                            modifier = Modifier
+                                                .fillMaxWidth(),
+                                        )
+                                    }
                                     if (showBoard &&
-                                        !slide?.note.isNullOrBlank()
+                                        cleanNote.isNotBlank()
                                     ) {
                                         Card(
                                             shape = RoundedCornerShape(
@@ -977,8 +1544,7 @@ fun ClassroomDialog(
                                                         FontWeight.Bold,
                                                 )
                                                 MarkdownText(
-                                                    text = slide?.note
-                                                        .orEmpty(),
+                                                    text = cleanNote,
                                                     baseStyle =
                                                         MaterialTheme
                                                             .typography
@@ -991,6 +1557,33 @@ fun ClassroomDialog(
                             }
                         }
                     }
+                    // Teacher laser pointer (relative stage coords).
+                    val lx = laserX
+                    val ly = laserY
+                    if (lx != null && ly != null) {
+                        BoxWithConstraints(
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .offset(
+                                        x = maxWidth * lx - 7.dp,
+                                        y = maxHeight * ly - 7.dp,
+                                    )
+                                    .size(14.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        MaterialTheme.colorScheme.error,
+                                    )
+                                    .border(
+                                        2.dp,
+                                        MaterialTheme.colorScheme.surface,
+                                        CircleShape,
+                                    ),
+                            )
+                        }
+                    }
+                  }
                 }
 
                 val sidePanel: @Composable (Modifier) -> Unit = { modifier ->
@@ -1129,6 +1722,43 @@ fun ClassroomDialog(
                     )
                 }
 
+                // Teacher action readout: where the queue is, what
+                // the teacher is doing, and whether it is waiting.
+                if (playerVersion >= 0 && actionPlayer.isActive) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement =
+                            Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "老师操作 " +
+                                "${actionPlayer.index + 1}/" +
+                                "${actionPlayer.size} · " +
+                                (actionPlayer.current()?.label ?: "") +
+                                when (actionPlayer.state) {
+                                    ActionPlayerState.PAUSED ->
+                                        "（已暂停）"
+                                    ActionPlayerState.INTERRUPTED ->
+                                        "（已打断，位置保留）"
+                                    ActionPlayerState
+                                        .AWAITING_ANSWER ->
+                                        "（等你回答）"
+                                    else -> ""
+                                },
+                            style = MaterialTheme.typography
+                                .labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        LinearProgressIndicator(
+                            progress = { actionPlayer.progress() },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
                 // Controls.
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1166,6 +1796,14 @@ fun ClassroomDialog(
                             Text("继续")
                         }
                     }
+                    if (actionPlayer.isActive) {
+                        OutlinedButton(
+                            onClick = { skipNextAction() },
+                            enabled = started && !busy,
+                        ) {
+                            Text("下一动作")
+                        }
+                    }
                     OutlinedButton(
                         onClick = { skipSegment() },
                         enabled = started &&
@@ -1173,7 +1811,14 @@ fun ClassroomDialog(
                     ) {
                         Text("跳过本节")
                     }
-                    if (!slide?.note.isNullOrBlank()) {
+                    TextButton(
+                        onClick = {
+                            showWhiteboard = !showWhiteboard
+                        },
+                    ) {
+                        Text(if (showWhiteboard) "收起白板" else "白板")
+                    }
+                    if (cleanNote.isNotBlank()) {
                         TextButton(
                             onClick = { showBoard = !showBoard },
                         ) {
@@ -1226,20 +1871,96 @@ fun ClassroomDialog(
                     )
                     Spacer(Modifier.weight(1f))
                     Text(
-                        text = when (segment?.phase) {
-                            ClassroomPhase.INTERACTION ->
-                                if (awaitingAnswer) {
-                                    "轮到你回答"
-                                } else {
-                                    "互动环节"
-                                }
-                            ClassroomPhase.QUIZ -> "小测环节"
-                            ClassroomPhase.SUMMARY -> "总结环节"
-                            else -> "有问题随时举手"
+                        text = when {
+                            awaitingAnswer -> "轮到你回答"
+                            segment?.phase ==
+                                ClassroomPhase.INTERACTION ->
+                                "互动环节"
+                            segment?.phase == ClassroomPhase.QUIZ ->
+                                "小测环节"
+                            segment?.phase ==
+                                ClassroomPhase.SUMMARY -> "总结环节"
+                            askContext != null -> "指着问老师"
+                            else -> "有问题随时举手或点选提问"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+
+                // Point-and-ask context chip.
+                val pointedContext = askContext
+                if (pointedContext != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement =
+                            Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    MaterialTheme.colorScheme
+                                        .primaryContainer,
+                                )
+                                .padding(
+                                    horizontal = 12.dp,
+                                    vertical = 6.dp,
+                                ),
+                        ) {
+                            Text(
+                                "指着$pointedContext 提问",
+                                style = MaterialTheme.typography
+                                    .labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme
+                                    .onPrimaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (askContextElement != null &&
+                            segment?.phase == ClassroomPhase.LECTURE
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    val element = askContextElement
+                                    askContext = null
+                                    askContextElement = null
+                                    if (element != null) {
+                                        focusOverride = element
+                                        val step = CoursePlayer
+                                            .stepForElement(
+                                                currentLectureSteps(),
+                                                slideIndex,
+                                                element,
+                                            )
+                                        if (step >= 0) {
+                                            lectureStep = step
+                                        }
+                                        if (playing &&
+                                            !actionPlayer.isActive
+                                        ) {
+                                            invalidate()
+                                            speakLectureStep()
+                                        }
+                                    }
+                                },
+                            ) {
+                                Text("讲到这里")
+                            }
+                        }
+                        TextButton(
+                            onClick = {
+                                askContext = null
+                                askContextElement = null
+                                selectedBoardIndex = -1
+                            },
+                        ) {
+                            Text("取消")
+                        }
+                    }
                 }
 
                 // Raise-hand / answer input (text or voice).
@@ -1253,10 +1974,11 @@ fun ClassroomDialog(
                         modifier = Modifier.weight(1f),
                         placeholder = {
                             Text(
-                                if (awaitingAnswer) {
-                                    "说说你的理解…"
-                                } else {
-                                    "举手提问…"
+                                when {
+                                    awaitingAnswer -> "说说你的理解…"
+                                    askContext != null ->
+                                        "指着这里问老师…"
+                                    else -> "举手提问…"
                                 },
                             )
                         },

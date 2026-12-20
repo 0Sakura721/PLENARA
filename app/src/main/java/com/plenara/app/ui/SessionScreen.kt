@@ -123,7 +123,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.plenara.app.LessonSteeringUiState
 import com.plenara.app.PlenaraViewModel
+import com.plenara.app.agent.SteeringKind
 import com.plenara.app.agent.ThinkTags
 import com.plenara.app.agent.BackgroundTaskStatus
 import com.plenara.app.agent.DeepSeek
@@ -227,6 +229,7 @@ val reviewing by viewModel.reviewing.collectAsState()
 val contextSnapshot by viewModel.contextSnapshot.collectAsState()
 val lessonOutline by viewModel.lessonOutline.collectAsState()
 val backgroundTasks by viewModel.backgroundTasks.collectAsState()
+val lessonSteering by viewModel.lessonSteering.collectAsState()
 var followupsDismissedFor by remember { mutableLongStateOf(0L) }
 val bottomBarInset = LocalBottomBarInset.current
 
@@ -1704,6 +1707,37 @@ color = MaterialTheme.colorScheme.primary,
                         }
                     }
                 }
+            }
+
+            // v0.17 整课中途引导：生成中可改方向（对剩余章节生效），
+            // 停止后可带引导续生成，结束后迟到的引导转追问建议。
+            // 输入为本地状态；键盘避让靠下方输入区已有的 imePadding，
+            // 这里不再叠加，避免键盘反复开合/跳动。
+            lessonSteering?.takeIf { steering ->
+                steering.active || steering.followUp != null ||
+                    steering.resumableDeckId != null
+            }?.let { steering ->
+                LessonSteeringCard(
+                    steering = steering,
+                    modifier = centered.padding(
+                        horizontal = 12.dp, vertical = 4.dp,
+                    ),
+                    onSubmit = { kind, text ->
+                        viewModel.submitLessonSteering(kind, text)
+                    },
+                    onResume = {
+                        steering.resumableDeckId?.let { deckId ->
+                            viewModel.resumeLessonGeneration(deckId)
+                        }
+                    },
+                    onDismissFollowUp = {
+                        viewModel.dismissLessonFollowUp()
+                    },
+                    onFillFollowUp = { text ->
+                        updateInput(text)
+                        viewModel.dismissLessonFollowUp()
+                    },
+                )
             }
 
             // v0.12 @资料/@文件夹 建议：输入 @ 后点选插入，发送时注入原文
@@ -4370,6 +4404,150 @@ private fun ReasoningCard(
 }
 
 /** Small pill for queue / tool / summarizing status. */
+/**
+ * v0.17 中途引导卡（整课生成进度区）。快捷 chip 与自由文本都只对
+ * 尚未开始的章节生效；已提交的引导以标签展示生效起点。停止后
+ * 显示续生成入口，结束后迟到的引导显示为追问建议。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LessonSteeringCard(
+    steering: LessonSteeringUiState,
+    modifier: Modifier = Modifier,
+    onSubmit: (SteeringKind, String) -> Unit,
+    onResume: () -> Unit,
+    onDismissFollowUp: () -> Unit,
+    onFillFollowUp: (String) -> Unit,
+) {
+    var steeringText by remember(steering.topic, steering.deckId) {
+        mutableStateOf("")
+    }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .border(
+                0.8.dp,
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.34f),
+                RoundedCornerShape(14.dp),
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PIcon(
+                kind = PIconKind.Compass,
+                color = MaterialTheme.colorScheme.primary,
+                size = 18.dp,
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "中途引导",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = when {
+                    steering.active &&
+                        steering.sectionIndex >= steering.totalSections ->
+                        "讲义已完成，正在生成测验/闪卡"
+                    steering.active ->
+                        "正在生成第 ${steering.sectionIndex + 1}/" +
+                            "${steering.totalSections} 节 · 对剩余章节生效"
+                    steering.resumableDeckId != null ->
+                        "已停止 · 还剩 ${steering.remainingSections} 节"
+                    else -> "整课已生成"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        if (steering.instructionLabels.isNotEmpty() ||
+            steering.skipPending
+        ) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                steering.instructionLabels.forEach { label ->
+                    StatusChip("引导 · $label")
+                }
+                if (steering.skipPending) {
+                    StatusChip("引导 · 将跳过下一节")
+                }
+            }
+        }
+        steering.followUp?.let { followUp ->
+            Text(
+                text = followUp,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { onFillFollowUp(followUp) }) {
+                    Text("填入输入框")
+                }
+                TextButton(onClick = onDismissFollowUp) {
+                    Text("知道了")
+                }
+            }
+        }
+        if (steering.resumableDeckId != null && !steering.active) {
+            OutlinedButton(
+                onClick = onResume,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    "继续生成剩余 ${steering.remainingSections} 节" +
+                        if (steering.instructionLabels.isEmpty() &&
+                            !steering.skipPending
+                        ) {
+                            ""
+                        } else {
+                            "（带上已提交的引导）"
+                        },
+                )
+            }
+        }
+        if (steering.active || steering.resumableDeckId != null) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                SteeringKind.QUICK.forEach { kind ->
+                    AssistChip(
+                        onClick = { onSubmit(kind, "") },
+                        enabled = kind != SteeringKind.SKIP_SECTION ||
+                            !steering.skipPending,
+                        label = { Text(kind.label) },
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = steeringText,
+                    onValueChange = { steeringText = it },
+                    placeholder = { Text("或说说想怎么改…") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = {
+                        onSubmit(SteeringKind.FREE_TEXT, steeringText)
+                        steeringText = ""
+                    },
+                    enabled = steeringText.isNotBlank(),
+                ) { Text("引导") }
+            }
+        }
+    }
+}
+
 @Composable
 private fun StatusChip(text: String) {
     Box(

@@ -199,6 +199,7 @@ private fun PlenaraAppContent(
     val weeklyGenerating by viewModel.weeklyGenerating.collectAsState()
     val evidenceCounts by viewModel.evidenceCounts.collectAsState()
     val decks by viewModel.decks.collectAsState()
+    val deckUndoStates by viewModel.deckUndoStates.collectAsState()
     val deckBusyPage by viewModel.deckBusyPage.collectAsState()
     val pblProjects by viewModel.pblProjects.collectAsState()
     val pblRunningMilestoneId by viewModel.pblRunningMilestoneId
@@ -980,6 +981,17 @@ private fun PlenaraAppContent(
                             viewModel.deleteDeck(deckId)
                         },
                         busyPage = deckBusyPage,
+                        undoStates = deckUndoStates,
+                        onUndoDeckEdit = viewModel::undoDeckEdit,
+                        onRedoDeckEdit = viewModel::redoDeckEdit,
+                        onEditPage = { id, i, t, b, n ->
+                            viewModel.editDeckPage(id, i, t, b, n)
+                        },
+                        onDeletePage = viewModel::deleteDeckPage,
+                        onEditOutlineSection = { id, i, t, g ->
+                            viewModel.editDeckOutlineSection(id, i, t, g)
+                        },
+                        onResumeDeck = viewModel::resumeLessonGeneration,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
                 }

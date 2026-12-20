@@ -72,9 +72,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.plenara.app.PlenaraViewModel
+import com.plenara.app.agent.Classroom
 import com.plenara.app.agent.CoursePlayer
 import com.plenara.app.agent.DeckData
 import com.plenara.app.agent.DeckExport
+import com.plenara.app.agent.SimParser
+import com.plenara.app.agent.SimSpec
 import com.plenara.app.agent.SlideData
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -216,7 +219,8 @@ fun DeckCard(
                     )
                 }
                 if (firstSlide.body.isNotBlank()) {
-                    val preview = firstSlide.body.trim()
+                    val preview = deckSimBlockRegex
+                        .replace(firstSlide.body.trim(), "【互动实验】")
                     MarkdownText(
                         text = if (preview.length > 180) {
                             preview.take(180) + "…"
@@ -871,6 +875,31 @@ internal fun SlideBody(
     selectedElement: Int = 0,
     onSelectElement: (Int) -> Unit = {},
 ) {
+    // A page carrying a plenara-sim block renders the live experiment
+    // scene inline (text before/after as Markdown). Spotlight dimming
+    // is skipped on such pages so sliders stay fully usable.
+    val simParts = remember(slide) { splitDeckSimParts(slide.body) }
+    if (simParts.any { it.sim != null }) {
+        Text(
+            text = slide.title.takeIf { it.isNotBlank() }
+                ?: "第 ${index + 1} 页",
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Bold,
+        )
+        simParts.forEach { part ->
+            when {
+                part.sim != null -> SimCard(
+                    spec = part.sim,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                !part.text.isNullOrBlank() -> MarkdownText(
+                    text = part.text,
+                    baseStyle = MaterialTheme.typography.bodyLarge,
+                )
+            }
+        }
+        return
+    }
     if (!spotlight) {
         Text(
             text = slide.title.takeIf { it.isNotBlank() }
@@ -1023,6 +1052,42 @@ private fun deckSlideElements(slide: SlideData): List<String> = buildList {
     }
 }
 
+/** Fenced plenara-sim block inside a slide body (closed or trailing). */
+private val deckSimBlockRegex = Regex(
+    "```plenara-sim[^\\n]*\\n(.*?)(?:```|\\z)",
+    RegexOption.DOT_MATCHES_ALL,
+)
+
+private data class DeckSimPart(val text: String?, val sim: SimSpec?)
+
+/**
+ * Splits a slide body into Markdown text and parsed plenara-sim scenes.
+ * A block that fails to parse stays as raw text (visible, not lost).
+ */
+private fun splitDeckSimParts(body: String): List<DeckSimPart> {
+    if (!body.contains("plenara-sim")) {
+        return listOf(DeckSimPart(body, null))
+    }
+    val parts = mutableListOf<DeckSimPart>()
+    var cursor = 0
+    for (match in deckSimBlockRegex.findAll(body)) {
+        if (match.range.first > cursor) {
+            parts += DeckSimPart(body.substring(cursor, match.range.first), null)
+        }
+        val sim = SimParser.parse(match.groupValues[1])
+        parts += if (sim != null) {
+            DeckSimPart(null, sim)
+        } else {
+            DeckSimPart(match.value, null)
+        }
+        cursor = match.range.last + 1
+    }
+    if (cursor < body.length) {
+        parts += DeckSimPart(body.substring(cursor), null)
+    }
+    return parts.ifEmpty { listOf(DeckSimPart(body, null)) }
+}
+
 /** Speaker-notes block for one slide. */
 @Composable
 private fun SlideNotes(slide: SlideData) {
@@ -1032,7 +1097,8 @@ private fun SlideNotes(slide: SlideData) {
         color = MaterialTheme.colorScheme.primary,
         fontWeight = FontWeight.Bold,
     )
-    if (slide.note.isBlank()) {
+    val cleanNote = Classroom.cleanSlideText(slide.note)
+    if (cleanNote.isBlank()) {
         Text(
             text = "本页没有备注",
             style = MaterialTheme.typography.bodyMedium,
@@ -1040,7 +1106,7 @@ private fun SlideNotes(slide: SlideData) {
         )
     } else {
         MarkdownText(
-            text = slide.note,
+            text = cleanNote,
             baseStyle = MaterialTheme.typography.bodyMedium.copy(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             ),
@@ -1058,9 +1124,10 @@ private fun deckToMarkdown(deck: DeckData): String = buildString {
             appendLine()
             appendLine(slide.body.trim())
         }
-        if (slide.note.isNotBlank()) {
+        val cleanNote = Classroom.cleanSlideText(slide.note)
+        if (cleanNote.isNotBlank()) {
             appendLine()
-            slide.note.trim().lines().forEachIndexed { lineIndex, line ->
+            cleanNote.trim().lines().forEachIndexed { lineIndex, line ->
                 if (lineIndex == 0) {
                     appendLine("> 备注：$line")
                 } else {
@@ -1234,10 +1301,11 @@ private fun deckToHtml(deck: DeckData): String {
             if (slide.body.isNotBlank()) {
                 appendLine(markdownToHtml(slide.body))
             }
-            if (slide.note.isNotBlank()) {
+            val cleanNote = Classroom.cleanSlideText(slide.note)
+            if (cleanNote.isNotBlank()) {
                 appendLine("<div class=\"note\">")
                 appendLine("<div class=\"note-title\">讲者备注</div>")
-                appendLine(markdownToHtml(slide.note))
+                appendLine(markdownToHtml(cleanNote))
                 appendLine("</div>")
             }
             appendLine("</section>")
