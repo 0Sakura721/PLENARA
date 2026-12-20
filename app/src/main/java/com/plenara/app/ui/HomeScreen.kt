@@ -98,6 +98,10 @@ fun HomeScreen(
     onOpenCourses: () -> Unit = {},
     onOpenDeck: (Long) -> Unit = {},
     onCreateCourse: (String) -> Unit = {},
+    /** v0.18 GOALS: 学习舱目标入口卡 -> 全屏目标页。 */
+    onOpenGoals: () -> Unit = {},
+    /** v0.18 FEED: 学习舱顶部动态入口卡 -> 全屏动态页。 */
+    onOpenFeed: () -> Unit = {},
 ) {
     val sessions by viewModel.sessions.collectAsState()
     val concepts by viewModel.concepts.collectAsState()
@@ -113,6 +117,9 @@ fun HomeScreen(
     val growth by viewModel.growth.collectAsState()
     val decks by viewModel.decks.collectAsState()
     val pblProjects by viewModel.pblProjects.collectAsState()
+    // v0.18 FEED: 顶部动态入口（最新卡 + 新卡角标）。
+    val feedCards by viewModel.feedCards.collectAsState()
+    val feedNewCount by viewModel.feedNewCount.collectAsState()
     EnsureDefaultConfig(viewModel)
     var showSetupWizard by remember { mutableStateOf(false) }
     val adaptive = LocalAdaptive.current
@@ -217,6 +224,53 @@ fun HomeScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 4.dp),
                         )
+                    }
+                    // v0.18 FEED: 学习舱顶部动态入口卡。最新卡标题
+                    // 预览 + 新卡角标；点开全屏动态页（返回回这里）。
+                    HomeFlatCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onOpenFeed,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PIconChip(
+                                kind = PIconKind.Spark,
+                                color = MaterialTheme.colorScheme.primary,
+                                size = 42.dp,
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment =
+                                        Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        "动态",
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    if (feedNewCount > 0) {
+                                        Spacer(Modifier.width(8.dp))
+                                        PBadge(
+                                            "$feedNewCount 张新卡",
+                                            MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    feedCards.firstOrNull()?.title
+                                        ?: "按你的方针现写学习卡片，点开看看",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                            Text("›")
+                        }
                     }
                     Box(
                         modifier = Modifier
@@ -440,6 +494,16 @@ fun HomeScreen(
                             Text("›")
                         }
                     }
+                    // v0.18 GOALS: 目标入口 + 下一批子任务（可直接勾，
+                    // 勾完发 XP；点行进目标页）。旧「学习目标」区在
+                    // 下方保留（AI 排计划/归档），数据同为 goals 表。
+                    GoalsEntryCard(
+                        goals = goals,
+                        onOpenGoals = onOpenGoals,
+                        onToggleSubtask = { goalId, subtaskId ->
+                            viewModel.toggleGoalSubtask(goalId, subtaskId)
+                        },
+                    )
                     // v0.14.3 theme-aware create card: pale surface in
                     // light mode (black card read as mixed), dark navy
                     // only in dark mode.

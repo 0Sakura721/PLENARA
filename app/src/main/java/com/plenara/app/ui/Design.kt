@@ -158,6 +158,8 @@ enum class PIconKind {
     Message, Refresh, Download, Plug, Quiz, PlanList, WrongMark,
     Repeat, Compass, Toggle, WidgetGrid, Note, Chart, Clock,
     Wallet, Eye, Lock, Mic, Send, Star, Flag,
+    // v0.18 FEED: love / delete card actions.
+    Heart, Trash,
 }
 
 @Composable
@@ -735,6 +737,30 @@ fun PIcon(
                     lineTo(18f * u, 12.6f * u)
                     cubicTo(12.4f * u, 13.6f * u, 9.4f * u, 11f * u, 6f * u, 12.4f * u)
                 }
+            }
+            PIconKind.Heart -> path {
+                moveTo(12f * u, 20.2f * u)
+                cubicTo(6f * u, 16.4f * u, 3.8f * u, 13.2f * u, 3.8f * u, 9.9f * u)
+                cubicTo(3.8f * u, 6.9f * u, 6f * u, 4.8f * u, 8.7f * u, 4.8f * u)
+                cubicTo(10.2f * u, 4.8f * u, 11.4f * u, 5.6f * u, 12f * u, 6.7f * u)
+                cubicTo(12.6f * u, 5.6f * u, 13.8f * u, 4.8f * u, 15.3f * u, 4.8f * u)
+                cubicTo(18f * u, 4.8f * u, 20.2f * u, 6.9f * u, 20.2f * u, 9.9f * u)
+                cubicTo(20.2f * u, 13.2f * u, 18f * u, 16.4f * u, 12f * u, 20.2f * u)
+                close()
+            }
+            PIconKind.Trash -> {
+                line(4.5f, 6.5f, 19.5f, 6.5f)
+                line(9.5f, 6.5f, 9.5f, 4.2f)
+                line(14.5f, 6.5f, 14.5f, 4.2f)
+                line(9.5f, 4.2f, 14.5f, 4.2f)
+                path {
+                    moveTo(6.2f * u, 6.5f * u)
+                    lineTo(7.2f * u, 19.6f * u)
+                    lineTo(16.8f * u, 19.6f * u)
+                    lineTo(17.8f * u, 6.5f * u)
+                }
+                line(10f, 10.5f, 10.4f, 16f)
+                line(14f, 10.5f, 13.6f, 16f)
             }
         }
     }

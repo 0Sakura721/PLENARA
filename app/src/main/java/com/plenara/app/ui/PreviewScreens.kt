@@ -509,6 +509,63 @@ fun SettingsPreviewLight() = PreviewFrame(dark = false) { SettingsPreviewBody() 
 @Composable
 fun SettingsPreviewDark() = PreviewFrame(dark = true) { SettingsPreviewBody() }
 
+// v0.18 FEED preview: real FeedCardView with fake cards (the page
+// itself needs a ViewModel; card + brief chrome mirror FeedScreen).
+@Composable
+private fun ColumnScope.FeedPreviewBody() {
+    val now = System.currentTimeMillis()
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        PTopBar(title = "动态", subtitle = "按你的方针现写的学习卡片", onBack = {})
+        FeedCardView(
+            card = com.plenara.app.data.FeedCardEntity(
+                id = 1,
+                type = "daily_quiz",
+                title = "今日一题：判别式的符号",
+                body = "二次方程的判别式说明根的情况如何？先自己算，再点立即开始。",
+                topic = "判别式",
+                why = "判别式掌握度 42%，且昨天错过同类题。",
+                seen = false,
+                createdAt = now,
+            ),
+            onStart = {},
+            onDiscuss = {},
+            onToggleLove = {},
+            onDelete = {},
+        )
+        FeedCardView(
+            card = com.plenara.app.data.FeedCardEntity(
+                id = 2,
+                type = "review",
+                title = "有 5 项复习到期了",
+                body = "按遗忘曲线，这些内容现在复习收益最高。",
+                topic = "判别式",
+                why = "本地数据：到期复习共 5 项。",
+                source = "local",
+                seen = true,
+                createdAt = now - 7_200_000L,
+            ),
+            onStart = {},
+            onDiscuss = {},
+            onToggleLove = {},
+            onDelete = {},
+        )
+    }
+}
+
+@Preview(name = "Feed Light", widthDp = 411, heightDp = 891, showBackground = true)
+@Composable
+fun FeedPreviewLight() = PreviewFrame(dark = false) { FeedPreviewBody() }
+
+@Preview(name = "Feed Dark", widthDp = 411, heightDp = 891, showBackground = true)
+@Composable
+fun FeedPreviewDark() = PreviewFrame(dark = true) { FeedPreviewBody() }
+
 @Preview(name = "ModelConfig Light", widthDp = 411, heightDp = 891, showBackground = true)
 @Composable
 fun ModelConfigPreviewLight() =

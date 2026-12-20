@@ -182,6 +182,10 @@ private fun PlenaraAppContent(
     // v0.12: deck library / PBL full-screen layers.
     var showDeckLibrary by rememberSaveable { mutableStateOf(false) }
     var showPbl by rememberSaveable { mutableStateOf(false) }
+    // v0.18 GOALS: full-screen goals layer from the 学习舱 entry card.
+    var showGoals by rememberSaveable { mutableStateOf(false) }
+    // v0.18 FEED: full-screen 动态 layer from the 学习舱 top entry card.
+    var showFeed by rememberSaveable { mutableStateOf(false) }
     var pblOpenId by rememberSaveable { mutableStateOf<String?>(null) }
     var deckOpenId by rememberSaveable { mutableStateOf<Long?>(null) }
     val notice by viewModel.notice.collectAsState()
@@ -226,6 +230,17 @@ private fun PlenaraAppContent(
     androidx.activity.compose.BackHandler(showPbl) {
         focusManager.clearFocus()
         if (pblOpenId != null) pblOpenId = null else showPbl = false
+    }
+    // v0.18 GOALS: detail/form back is handled inside GoalsScreen
+    // first (its BackHandler only enables off-list), this closes it.
+    androidx.activity.compose.BackHandler(showGoals) {
+        focusManager.clearFocus()
+        showGoals = false
+    }
+    // v0.18 FEED: back returns to 学习舱 (the pager never moved).
+    androidx.activity.compose.BackHandler(showFeed) {
+        focusManager.clearFocus()
+        showFeed = false
     }
     val haptics = LocalHapticFeedback.current
     // Due-review badge on the 复习 tab (flashcards + concepts due now).
@@ -397,6 +412,8 @@ private fun PlenaraAppContent(
         }
         tab = entry
         showSources = false
+        // FEED: any tab jump closes the 动态 overlay.
+        showFeed = false
         scrollPagerTo(entry)
     }
 
@@ -440,6 +457,8 @@ private fun PlenaraAppContent(
         deckOpenId = null
         showPbl = false
         pblOpenId = null
+        showGoals = false
+        showFeed = false
         showWeeklyDetail = false
         try {
             when {
@@ -716,7 +735,8 @@ private fun PlenaraAppContent(
                         .onSizeChanged { pagerWidthPx = it.width },
                     beyondViewportPageCount = beyondViewportCount,
                     userScrollEnabled = !showSources && !showDeckLibrary &&
-                        !showPbl && !showAppLock && !showLaunchSplash,
+                        !showPbl && !showGoals && !showFeed && !showAppLock &&
+                        !showLaunchSplash,
                     key = { page -> visibleTabs[page].name },
                 ) { page ->
                     val entry = visibleTabs[page]
@@ -788,6 +808,16 @@ private fun PlenaraAppContent(
                                                 topic, 20, "系统学习",
                                             )
                                             goTo(Tab.SESSION)
+                                        },
+                                        // v0.18 GOALS entry.
+                                        onOpenGoals = {
+                                            focusManager.clearFocus()
+                                            showGoals = true
+                                        },
+                                        // v0.18 FEED entry （学习舱顶部卡）.
+                                        onOpenFeed = {
+                                            focusManager.clearFocus()
+                                            showFeed = true
                                         },
                                     )
                                     Tab.COURSES -> CoursesScreen(
@@ -1099,6 +1129,78 @@ private fun PlenaraAppContent(
                     )
                 }
             }
+        }
+    }
+
+    // v0.18 GOALS layer (tracking list / create / detail).
+    if (!showAppLock && showGoals) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                // Consume taps so blank areas never fall through to
+                // the bottom bar / page underneath.
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { },
+        ) {
+            GoalsScreen(
+                viewModel = viewModel,
+                onBack = { showGoals = false },
+                onOpenReview = {
+                    showGoals = false
+                    goTo(Tab.REVIEW)
+                },
+                onOpenDeckLibrary = {
+                    showGoals = false
+                    showDeckLibrary = true
+                },
+                onGeneratePlan = { goal ->
+                    showGoals = false
+                    viewModel.generateGoalPlan(goal)
+                    goTo(Tab.SESSION)
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+
+    // v0.18 FEED layer （动态：brief + 现写卡片，返回回学习舱）.
+    if (!showAppLock && showFeed) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                // Consume taps so blank areas never fall through to
+                // the bottom bar / page underneath.
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { },
+        ) {
+            FeedScreen(
+                viewModel = viewModel,
+                onBack = { showFeed = false },
+                onStartCard = { card ->
+                    // 立即开始：new 问老师 session, action auto-sent.
+                    if (viewModel.startFeedCard(card)) {
+                        goTo(Tab.SESSION)
+                    }
+                },
+                onDiscussCard = { card ->
+                    // 讨论：带卡进问老师预填，学习者写自己的问题。
+                    val prefill = viewModel.discussFeedCard(card)
+                    if (prefill != null) {
+                        goTo(Tab.SESSION)
+                        sessionPrefill = SessionPrefill(
+                            id = System.currentTimeMillis(),
+                            text = prefill,
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
         }
     }
 
