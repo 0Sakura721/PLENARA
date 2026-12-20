@@ -35,7 +35,7 @@ class FeedScreenshotTest : ScreenshotTestBase() {
                     type = "experiment",
                     title = "拖一拖：单摆周期只和摆长有关吗",
                     body = "把摆长从 0.5m 拉到 2m，周期大约变成几倍？" +
-                        "先预测，再打开实验验证 $T=2\\pi\\sqrt{L/g}$。",
+                        "先预测，再打开实验验证 \$T=2\\pi\\sqrt{L/g}\$。",
                     topic = "单摆",
                     why = "你最近在学简谐运动，实验比公式更记得住。",
                     actionPrompt = "给我单摆实验",
@@ -86,7 +86,7 @@ class FeedScreenshotTest : ScreenshotTestBase() {
                 FeedCardEntity(
                     type = "daily_quiz",
                     title = "今日一题：判别式的符号",
-                    body = "二次方程 $x^2-4x+3=0$ 的判别式是多少？" +
+                    body = "二次方程 \$x^2-4x+3=0\$ 的判别式是多少？" +
                         "它说明根的情况如何？先自己算，再点立即开始对答案。",
                     topic = "判别式",
                     why = "判别式掌握度 42%，且昨天错过同类题。",
