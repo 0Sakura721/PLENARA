@@ -1,6 +1,7 @@
 package com.plenara.app.screenshot
 
 import com.plenara.app.data.ConceptEvidenceCount
+import com.plenara.app.ui.CoursesScreen
 import com.plenara.app.ui.HomeScreen
 import com.plenara.app.ui.ReviewScreen
 import com.plenara.app.ui.SessionScreen
@@ -11,7 +12,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * 今日 / 学习空状态 / 学习消息流 / 复习，亮 + 深各一张。
+ * 学习舱 / 课程 / 问老师空状态 / 问老师消息流 / 复习，亮 + 深各一张。
  * 页面入口只收 ViewModel，故走真实 VM + DAO 播种（见基座注释）。
  */
 @RunWith(RobolectricTestRunner::class)
@@ -39,10 +40,37 @@ class MainPagesScreenshotTest : ScreenshotTestBase() {
         }
         // growth 是 WhileSubscribed，订阅后才回流；等假数据齐了再拍，
         // 避免拍到 XP=0 的首帧。
-        awaitCondition("今日页假数据回流") {
+        awaitCondition("学习舱假数据回流") {
             vm.sessions.value.isNotEmpty() && vm.growth.value.xp > 0
         }
         capture("home", dark)
+    }
+
+    @Test
+    fun courses_light() = courses(dark = false)
+
+    @Test
+    fun courses_dark() = courses(dark = true)
+
+    private fun courses(dark: Boolean) {
+        val (vm, prefs) = prepare(dark)
+        render(prefs) {
+            CoursesScreen(
+                viewModel = vm,
+                onOpenDeck = {},
+                onAskTeacher = {},
+                onOpenSession = {},
+                onCreateCourse = {},
+                onOpenSources = {},
+                onOpenDeckLibrary = {},
+                onOpenPbl = {},
+                onStartReview = {},
+            )
+        }
+        awaitCondition("课程页假数据回流") {
+            vm.sessions.value.isNotEmpty() && vm.concepts.value.isNotEmpty()
+        }
+        capture("courses", dark)
     }
 
     @Test
