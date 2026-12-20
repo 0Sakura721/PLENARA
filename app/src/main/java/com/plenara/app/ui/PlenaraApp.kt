@@ -16,6 +16,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
@@ -72,6 +74,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.SideEffect
@@ -115,6 +119,7 @@ import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // v0.14 学习舱优先（用户 2026-12-20 选定 v1）：冷启动落学习舱，
@@ -236,29 +241,45 @@ private fun PlenaraAppContent(
     var classicBarWidthPx by remember { mutableIntStateOf(0) }
     val imeVisibleClassic = WindowInsets.isImeVisible
 
-    // Keep-alive navigation: a tab (or sources) mounts on first visit
-    // and then stays composed, preserving scroll / input state. Only
-    // visited pages ever mount.
-    var visitedTabs by remember { mutableStateOf(setOf(Tab.HOME)) }
-    var sourcesVisited by remember { mutableStateOf(false) }
-    LaunchedEffect(tab) {
-        if (tab !in visitedTabs) visitedTabs = visitedTabs + tab
+    // Interconnected pager navigation (v0.15.2, Telegram-style):
+    // swiping the page content and scrubbing the bottom bar drive
+    // the same HorizontalPager offset, so the adjacent page peeks
+    // in under the finger and the bar indicator follows the page
+    // continuously. `tab` remains the settled/programmatic target
+    // for rail/sidebar/back logic; the pager is the visual truth.
+    val pagerState = rememberPagerState(
+        initialPage = visibleTabs.indexOf(tab).coerceAtLeast(0),
+    ) { visibleTabs.size }
+    val pagerScope = rememberCoroutineScope()
+    var pagerWidthPx by remember { mutableIntStateOf(0) }
+    // Start with one page beyond the viewport (adjacent page ready
+    // to peek in), then widen idle-staggered after cold start until
+    // all five pages stay composed (keep-alive scroll/input state,
+    // like the old stack) without paying five first-mounts on the
+    // first frame.
+    var beyondViewportCount by remember { mutableIntStateOf(1) }
+    LaunchedEffect(Unit) {
+        while (beyondViewportCount < visibleTabs.size - 1) {
+            delay(450)
+            beyondViewportCount++
+        }
     }
+    val pageFloat = pagerState.currentPage + pagerState.currentPageOffsetFraction
+    val nearestTab = visibleTabs[pageFloatIndex(pageFloat, visibleTabs.size)]
+    var sourcesVisited by remember { mutableStateOf(false) }
     LaunchedEffect(showSources) {
         if (showSources) sourcesVisited = true
     }
-    // Idle-prewarm every tab page staggered after cold start so the
-    // first bottom-bar scrub never pays first-mount composition
-    // mid-drag (user video 2026-12-20: scrub stutter). Hidden pages
-    // stay scaled to zero / semantics-cleared, so this only costs
-    // idle composition, one page at a time.
-    LaunchedEffect(Unit) {
-        for (entry in listOf(Tab.COURSES, Tab.REVIEW, Tab.SESSION, Tab.SETTINGS)) {
-            delay(450)
-            if (entry !in visitedTabs) visitedTabs = visitedTabs + entry
+    // Page swipe settled on a new tab: sync state and drop focus /
+    // keyboard from the page left behind (no flicker loop: the bar
+    // hides via graphicsLayer only).
+    LaunchedEffect(pagerState.settledPage) {
+        val entry = visibleTabs[pagerState.settledPage]
+        if (entry != tab) {
+            tab = entry
+            focusManager.clearFocus()
         }
     }
-    val mountedTabs = visitedTabs + tab
     val mountedSources = sourcesVisited || showSources
 
     // prefs 初始值 onboardingDone=false，稍等 DataStore 首帧加载，避免老用户闪现引导。
@@ -328,6 +349,44 @@ private fun PlenaraAppContent(
         viewModel.dismissNotice()
     }
 
+    /** Programmatic pager move: fast tween, instant when motion off. */
+    fun scrollPagerTo(entry: Tab) {
+        val index = visibleTabs.indexOf(entry)
+        if (index < 0) return
+        pagerScope.launch {
+            val millis = motionMillisFor(prefs.motionLevel, 160, 120)
+            if (millis <= 0) {
+                pagerState.scrollToPage(index)
+            } else {
+                pagerState.animateScrollToPage(
+                    index,
+                    animationSpec = tween(millis),
+                )
+            }
+        }
+    }
+
+    /**
+     * Bottom-bar scrub drives the pager offset live (same offset the
+     * page swipe moves): raw delta in page pixels, synchronous, so
+     * the page tracks the bar finger with no coroutine queue lag.
+     */
+    fun scrubPagerTo(targetPageFloat: Float) {
+        if (pagerWidthPx <= 0) return
+        val current = pagerState.currentPage +
+            pagerState.currentPageOffsetFraction
+        val delta = (clampPageFloat(targetPageFloat, visibleTabs.size) -
+            current) * pagerWidthPx
+        if (delta != 0f) pagerState.dispatchRawDelta(delta)
+    }
+
+    /** Bar release: snap the pager to the nearest page. */
+    fun settlePager() {
+        val current = pagerState.currentPage +
+            pagerState.currentPageOffsetFraction
+        scrollPagerTo(visibleTabs[pageFloatIndex(current, visibleTabs.size)])
+    }
+
     fun goTo(entry: Tab) {
         if (entry != tab) {
             // A hidden page must not keep focus / the keyboard.
@@ -337,6 +396,7 @@ private fun PlenaraAppContent(
         }
         tab = entry
         showSources = false
+        scrollPagerTo(entry)
     }
 
     fun openSources() {
@@ -514,24 +574,21 @@ private fun PlenaraAppContent(
                                 }
                                 val itemWidthPx =
                                     classicBarWidthPx / visibleTabs.size.toFloat()
-                                var lastScrubIndex = -1
+                                // Bar scrub drives the pager offset
+                                // live (v0.15.2 interconnected):
+                                // finger x maps to a continuous
+                                // page position, release snaps.
                                 detectHorizontalDragGestures(
-                                    onDragStart = { lastScrubIndex = -1 },
+                                    onDragStart = {
+                                        if (showSources) showSources = false
+                                    },
+                                    onDragEnd = { settlePager() },
+                                    onDragCancel = { settlePager() },
                                 ) { change, _ ->
                                     change.consume()
-                                    // Finger x -> indicator-offset space
-                                    // (subtract half a tab) so nearest-
-                                    // tab rounding = tab under finger.
-                                    val scrub = bottomBarScrubIndex(
-                                        lastScrubIndex,
-                                        change.position.x - itemWidthPx / 2f,
-                                        itemWidthPx,
-                                        visibleTabs.size,
+                                    scrubPagerTo(
+                                        change.position.x / itemWidthPx - 0.5f,
                                     )
-                                    if (scrub != null) {
-                                        lastScrubIndex = scrub
-                                        selectFromBar(visibleTabs[scrub])
-                                    }
                                 }
                             },
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -542,7 +599,7 @@ private fun PlenaraAppContent(
                         windowInsets = WindowInsets(0, 0, 0, 0),
                     ) {
                         visibleTabs.forEach { entry ->
-                            val selected = tab == entry && !showSources
+                            val selected = nearestTab == entry && !showSources
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { selectFromBar(entry) },
@@ -594,7 +651,7 @@ private fun PlenaraAppContent(
                         },
                     ) {
                         visibleTabs.forEach { entry ->
-                            val selected = tab == entry && !showSources
+                            val selected = nearestTab == entry && !showSources
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { selectFromBar(entry) },
@@ -627,7 +684,7 @@ private fun PlenaraAppContent(
                     // Tablet / desktop width: permanent side panel.
                     SidePanel(
                         viewModel = viewModel,
-                        tab = tab,
+                        tab = nearestTab,
                         showSources = showSources,
                         onSelect = { selectFromBar(it) },
                         onOpenSources = { openSources() },
@@ -641,12 +698,44 @@ private fun PlenaraAppContent(
               CompositionLocalProvider(
                 LocalBottomBarInset provides bottomBarInset,
               ) {
-                Tab.entries.forEach { entry ->
-                    if (entry in mountedTabs) {
-                        key(entry) {
-                            KeepAlivePage(
-                                selected = !showSources && tab == entry,
-                            ) {
+                // Page swipe (v0.15.2): HorizontalPager follows the
+                // finger, adjacent page peeks in, release snaps /
+                // flings to nearest. Nested scroll lets vertical
+                // lists win vertical gestures and inner horizontal
+                // scrollers (chips rows, code/table scroll, sliders)
+                // consume their own horizontal drags first; the
+                // pager takes the leftover. Overlays (sources /
+                // deck library / PBL / lock) disable page swipe so
+                // their own gestures (deck card swipe, seek slider,
+                // classroom) are never pager-swiped.
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .onSizeChanged { pagerWidthPx = it.width },
+                    beyondViewportPageCount = beyondViewportCount,
+                    userScrollEnabled = !showSources && !showDeckLibrary &&
+                        !showPbl && !showAppLock && !showLaunchSplash,
+                    key = { page -> visibleTabs[page].name },
+                ) { page ->
+                    val entry = visibleTabs[page]
+                    val settled = page == pagerState.settledPage && !showSources
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (settled) {
+                                    Modifier
+                                } else {
+                                    Modifier.clearAndSetSemantics { }
+                                },
+                            )
+                            .background(MaterialTheme.colorScheme.background)
+                            .auroraBackdrop(),
+                    ) {
+                        CompositionLocalProvider(
+                            LocalPageVisible provides settled,
+                        ) {
                                 when (entry) {
                                     Tab.HOME -> HomeScreen(
                                         viewModel = viewModel,
@@ -771,7 +860,6 @@ private fun PlenaraAppContent(
                                         },
                                     )
                                 }
-                            }
                         }
                     }
                 }
@@ -805,11 +893,17 @@ private fun PlenaraAppContent(
     // edge like Telegram's newer bar; content scrolls underneath.
     if (floatingBar) {
         FloatingBottomBar(
-            tab = tab,
+            pageFloat = pageFloat,
             showSources = showSources,
             dueReviewCount = dueReviewCount,
             accentColor = prefs.accentColor,
             onSelect = { selectFromBar(it) },
+            onScrubStart = {
+                if (showSources) showSources = false
+                pagerScope.launch { pagerState.stopScroll() }
+            },
+            onScrub = { scrubPagerTo(it) },
+            onScrubEnd = { settlePager() },
             modifier = Modifier.align(Alignment.BottomCenter)
                 .then(
                     if (showAppLock || showLaunchSplash) {
@@ -1432,6 +1526,19 @@ private fun TabBadge(count: Int, modifier: Modifier = Modifier) {
     }
 }
 
+/** Clamps a continuous pager position to the tab range. */
+internal fun clampPageFloat(pageFloat: Float, count: Int): Float {
+    if (count <= 0) return 0f
+    return pageFloat.coerceIn(0f, (count - 1).toFloat())
+}
+
+/** Nearest tab index for a continuous pager position (half up). */
+internal fun pageFloatIndex(pageFloat: Float, count: Int): Int {
+    if (count <= 0) return 0
+    return (clampPageFloat(pageFloat, count) + 0.5f).toInt()
+        .coerceIn(0, count - 1)
+}
+
 /** Clamps a bottom-bar indicator offset to the pill's travel range. */
 internal fun clampBottomBarOffset(offsetPx: Float, itemWidthPx: Float, count: Int): Float {
     if (itemWidthPx <= 0f || count <= 0) return 0f
@@ -1477,11 +1584,14 @@ internal fun bottomBarScrubIndex(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FloatingBottomBar(
-    tab: Tab,
+    pageFloat: Float,
     showSources: Boolean,
     dueReviewCount: Int,
     accentColor: Long,
     onSelect: (Tab) -> Unit,
+    onScrubStart: () -> Unit,
+    onScrub: (Float) -> Unit,
+    onScrubEnd: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val imeVisible = WindowInsets.isImeVisible
@@ -1495,39 +1605,36 @@ private fun FloatingBottomBar(
     val shape = RoundedCornerShape(50)
     var barWidthPx by remember { mutableIntStateOf(0) }
     val itemWidthPx = if (barWidthPx > 0) barWidthPx / visibleTabs.size.toFloat() else 0f
-    // Finger sliding (v0.14.1) + live page scrubbing (v0.14.6,
-    // WeChat-style): dragging across the pill moves the indicator
-    // with the finger and selects each tab the moment the finger
-    // crosses into it — the page switches mid-drag, not on release.
-    // Fight avoidance: while dragging, indicatorOffsetPx is purely
-    // dragOffsetPx (finger-driven) and the settle LaunchedEffect is
-    // guarded by !dragging, so onSelect changing `tab` mid-drag only
-    // retargets a dormant animation; pointerInput keys
-    // (imeVisible, itemWidthPx) don't change on tab switch, so the
-    // gesture and dragOffsetPx are never reset mid-drag.
-    val indicatorAnim = remember { Animatable(0f) }
+    // Interconnected scrub (v0.15.2): the indicator is a pure
+    // function of the pager offset (pageFloat), whether the finger
+    // is swiping the page or scrubbing this bar. Bar drag maps the
+    // finger to a continuous page position and drives the pager
+    // through onScrub; release snaps via onScrubEnd. No separate
+    // indicator animation to fight the pager.
     var dragging by remember { mutableStateOf(false) }
-    var lastLiveIndex by remember { mutableIntStateOf(-1) }
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }
-    var settleNonce by remember { mutableIntStateOf(0) }
-    var settleFromPx by remember { mutableFloatStateOf(0f) }
-    val selectedIndex = visibleTabs.indexOf(tab).coerceAtLeast(0)
-    LaunchedEffect(selectedIndex, itemWidthPx, level, settleNonce) {
-        if (!dragging && itemWidthPx > 0f) {
-            if (settleNonce > 0) indicatorAnim.snapTo(settleFromPx)
-            val target = selectedIndex * itemWidthPx
-            // <=120ms so the capsule never visibly lags the page.
-            val millis = motionMillisFor(level, 120, 90)
-            if (millis <= 0) indicatorAnim.snapTo(target)
-            else indicatorAnim.animateTo(target, tween(millis))
-        }
-    }
-    val indicatorOffsetPx = if (dragging) dragOffsetPx else indicatorAnim.value
-    val liveIndex = if (dragging && itemWidthPx > 0f) {
-        bottomBarTabIndexForOffset(dragOffsetPx, itemWidthPx, visibleTabs.size)
+    // pointerInput below is keyed only on ime/itemWidth so the drag
+    // detector never restarts mid-scrub; read the latest page offset
+    // and callbacks through updated-state refs instead of captures.
+    val pageFloatState = rememberUpdatedState(pageFloat)
+    val onScrubState = rememberUpdatedState(onScrub)
+    val onScrubStartState = rememberUpdatedState(onScrubStart)
+    val onScrubEndState = rememberUpdatedState(onScrubEnd)
+    val indicatorOffsetPx = if (dragging) {
+        dragOffsetPx
     } else {
-        selectedIndex
+        clampBottomBarOffset(
+            pageFloat * itemWidthPx, itemWidthPx, visibleTabs.size,
+        )
     }
+    val liveIndex = pageFloatIndex(
+        if (dragging && itemWidthPx > 0f) {
+            dragOffsetPx / itemWidthPx
+        } else {
+            pageFloat
+        },
+        visibleTabs.size,
+    )
     val indicatorAlphaState = animateFloatAsState(
         targetValue = if (!dragging && showSources) 0f else 1f,
         animationSpec = tween(motionMillisFor(level, 120, 90)),
@@ -1603,40 +1710,23 @@ private fun FloatingBottomBar(
                     var accumulated = 0f
                     detectHorizontalDragGestures(
                         onDragStart = {
+                            onScrubStartState.value()
                             dragging = true
-                            startIndicator = indicatorAnim.value
-                            accumulated = 0f
-                            dragOffsetPx = clampBottomBarOffset(
-                                startIndicator, itemWidthPx, visibleTabs.size,
+                            startIndicator = clampBottomBarOffset(
+                                pageFloatState.value * itemWidthPx,
+                                itemWidthPx,
+                                visibleTabs.size,
                             )
-                            // Sources overlay: no tab is current, so
-                            // the first movement selects live.
-                            lastLiveIndex = if (showSources) {
-                                -1
-                            } else {
-                                bottomBarTabIndexForOffset(
-                                    dragOffsetPx, itemWidthPx, visibleTabs.size,
-                                )
-                            }
+                            accumulated = 0f
+                            dragOffsetPx = startIndicator
                         },
                         onDragEnd = {
-                            // Page already scrubbed live; release
-                            // only settles the capsule.
-                            val index = bottomBarTabIndexForOffset(
-                                dragOffsetPx, itemWidthPx, visibleTabs.size,
-                            )
-                            settleFromPx = dragOffsetPx
                             dragging = false
-                            if (index != lastLiveIndex) {
-                                onSelect(visibleTabs[index])
-                            }
-                            settleNonce++
+                            onScrubEndState.value()
                         },
                         onDragCancel = {
-                            // Keep the page scrubbed to; just settle.
-                            settleFromPx = dragOffsetPx
                             dragging = false
-                            settleNonce++
+                            onScrubEndState.value()
                         },
                     ) { change, dragAmount ->
                         change.consume()
@@ -1646,16 +1736,9 @@ private fun FloatingBottomBar(
                             itemWidthPx,
                             visibleTabs.size,
                         )
-                        val scrub = bottomBarScrubIndex(
-                            lastLiveIndex,
-                            dragOffsetPx,
-                            itemWidthPx,
-                            visibleTabs.size,
-                        )
-                        if (scrub != null) {
-                            lastLiveIndex = scrub
-                            onSelect(visibleTabs[scrub])
-                        }
+                        // Drive the pager to the same continuous
+                        // position: page and indicator move as one.
+                        onScrubState.value(dragOffsetPx / itemWidthPx)
                     }
                 },
             // No spacing: equal weights keep the sliding indicator
@@ -1663,7 +1746,7 @@ private fun FloatingBottomBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             visibleTabs.forEachIndexed { entryIndex, entry ->
-                val selected = if (dragging) entryIndex == liveIndex else tab == entry && !showSources
+                val selected = entryIndex == liveIndex && !showSources
                 val tint = rememberAnimatedColor(
                     if (selected) Color.White
                     else scheme.onSurfaceVariant,
