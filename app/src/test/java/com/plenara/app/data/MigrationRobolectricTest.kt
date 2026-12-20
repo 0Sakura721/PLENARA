@@ -492,4 +492,116 @@ class MigrationRobolectricTest {
             helper.close()
         }
     }
+
+    // v0.18 GOALS: 9 -> 10 只给 goals 加七列（Feed 表由协调合并）。
+    @Test
+    fun migration9to10AddsGoalColumnsWithDefaults() {
+        val helper = openDb(9)
+        try {
+            val db = helper.writableDatabase
+            // v9 的 goals 表（v3 建表形态）。
+            db.execSQL(
+                "CREATE TABLE goals (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "title TEXT NOT NULL, deadlineAt INTEGER NOT NULL, " +
+                    "dailyMinutes INTEGER NOT NULL, " +
+                    "createdAt INTEGER NOT NULL, archived INTEGER NOT NULL)",
+            )
+            db.execSQL(
+                "INSERT INTO goals VALUES " +
+                    "(1, '旧目标', 9000, 30, 1000, 0)",
+            )
+
+            PlenaraDatabase.MIGRATION_9_10.migrate(db)
+
+            // 旧数据保留，新列默认值：学习分类、空清单、追踪中。
+            assertEquals(
+                "旧目标",
+                db.queryStrings("SELECT title FROM goals").single(),
+            )
+            assertEquals(
+                "学习",
+                db.queryStrings("SELECT category FROM goals").single(),
+            )
+            assertEquals(
+                "",
+                db.queryStrings("SELECT notes FROM goals").single(),
+            )
+            assertEquals(
+                "[]",
+                db.queryStrings("SELECT subtasksJson FROM goals").single(),
+            )
+            assertEquals(
+                "[]",
+                db.queryStrings(
+                    "SELECT linkedConceptsJson FROM goals",
+                ).single(),
+            )
+            assertEquals(
+                0L,
+                db.queryLong("SELECT completedAt FROM goals"),
+            )
+            assertEquals(0L, db.queryLong("SELECT xpAwarded FROM goals"))
+            // updatedAt 回填为 createdAt。
+            assertEquals(1000L, db.queryLong("SELECT updatedAt FROM goals"))
+        } finally {
+            helper.close()
+        }
+    }
+
+    // v0.18 FEED: 同一个 9 -> 10 步里建 feed_cards 表。
+    @Test
+    fun migration9to10CreatesFeedCardsTableWithDefaultsAndIndices() {
+        val helper = openDb(9)
+        try {
+            val db = helper.writableDatabase
+            // MIGRATION_9_10 同时给 goals 加列（GOALS 部分），
+            // 这里建 v9 goals 表让整步可跑。
+            db.execSQL(
+                "CREATE TABLE goals (" +
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "title TEXT NOT NULL, deadlineAt INTEGER NOT NULL, " +
+                    "dailyMinutes INTEGER NOT NULL, " +
+                    "createdAt INTEGER NOT NULL, archived INTEGER NOT NULL)",
+            )
+            db.execSQL(
+                "INSERT INTO goals VALUES (1, '旧目标', 0, 20, 1000, 0)",
+            )
+
+            PlenaraDatabase.MIGRATION_9_10.migrate(db)
+
+            assertTrue("feed_cards" in db.tableNames())
+            assertTrue("index_feed_cards_createdAt" in db.indexNames())
+            assertTrue("index_feed_cards_deletedAt" in db.indexNames())
+            // 旧目标数据保留（同一步的 GOALS 部分不受影响）。
+            assertEquals(
+                "旧目标",
+                db.queryStrings("SELECT title FROM goals").single(),
+            )
+
+            // 默认值：概念小讲、模型来源、未喜欢/未讨论/未看/活行。
+            db.execSQL(
+                "INSERT INTO feed_cards (title, createdAt) " +
+                    "VALUES ('判别式小讲', 2000)",
+            )
+            assertEquals(
+                "concept",
+                db.queryStrings("SELECT type FROM feed_cards").single(),
+            )
+            assertEquals(
+                "model",
+                db.queryStrings("SELECT source FROM feed_cards").single(),
+            )
+            assertEquals(
+                "",
+                db.queryStrings("SELECT body FROM feed_cards").single(),
+            )
+            assertEquals(0L, db.queryLong("SELECT loved FROM feed_cards"))
+            assertEquals(0L, db.queryLong("SELECT discussed FROM feed_cards"))
+            assertEquals(0L, db.queryLong("SELECT seen FROM feed_cards"))
+            assertEquals(0L, db.queryLong("SELECT deletedAt FROM feed_cards"))
+        } finally {
+            helper.close()
+        }
+    }
 }
