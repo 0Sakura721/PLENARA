@@ -13,8 +13,8 @@ android {
         applicationId = "com.plenara.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 30
-        versionName = "0.14.4"
+        versionCode = 31
+        versionName = "0.14.5"
     }
 
     // Fixed signing (v0.13.1): credentials come from the environment only
