@@ -74,7 +74,9 @@ private fun buildRemoteViews(context: Context): RemoteViews {
         )
         setOnClickPendingIntent(
             R.id.widget_root,
-            openAppPendingIntent(context, requestCode = 7_101, route = "home"),
+            openAppPendingIntent(context, requestCode = 7_101, route = "home") {
+                putExtra("open_tab", "home")
+            },
         )
         setOnClickPendingIntent(
             R.id.widget_btn_ask,
