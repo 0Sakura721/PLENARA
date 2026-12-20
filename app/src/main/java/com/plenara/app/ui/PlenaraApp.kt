@@ -115,16 +115,25 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// 主页即对话：学习（对话）排第一且为冷启动默认落点；今日保留为第二页。
-private enum class Tab(val label: String, val iconRes: Int) {
-    SESSION("学习", R.drawable.ic_session),
-    HOME("今日", R.drawable.ic_home),
+// v0.14 学习舱优先（用户 2026-12-20 选定 v1）：冷启动落学习舱，
+// 底栏为学习舱 / 课程 / 复习 / 我的；对话降为隐藏页「问老师」，
+// 从学习舱与课程页进入，不再是产品中心。
+private enum class Tab(
+    val label: String,
+    val iconRes: Int,
+    val inBar: Boolean = true,
+) {
+    HOME("学习舱", R.drawable.ic_home),
+    COURSES("课程", R.drawable.ic_session),
     REVIEW("复习", R.drawable.ic_review),
     SETTINGS("我的", R.drawable.ic_person),
+    SESSION("问老师", R.drawable.ic_session, inBar = false),
 }
 
+private val visibleTabs: List<Tab> = Tab.entries.filter { it.inBar }
+
 /** Sources sits after the last tab for slide-direction purposes. */
-private const val SOURCES_INDEX = 4
+private const val SOURCES_INDEX = 5
 
 /**
  * One external entry into the app (share sheet, process-text toolbar,
@@ -163,7 +172,7 @@ private fun PlenaraAppContent(
     onLaunchRequestConsumed: () -> Unit,
 ) {
     val adaptive = LocalAdaptive.current
-    var tab by rememberSaveable { mutableStateOf(Tab.SESSION) }
+    var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
     var showSources by rememberSaveable { mutableStateOf(false) }
     // v0.12: deck library / PBL full-screen layers.
     var showDeckLibrary by rememberSaveable { mutableStateOf(false) }
@@ -226,7 +235,7 @@ private fun PlenaraAppContent(
     // Keep-alive navigation: a tab (or sources) mounts on first visit
     // and then stays composed, preserving scroll / input state. Only
     // visited pages ever mount.
-    var visitedTabs by remember { mutableStateOf(setOf(Tab.SESSION)) }
+    var visitedTabs by remember { mutableStateOf(setOf(Tab.HOME)) }
     var sourcesVisited by remember { mutableStateOf(false) }
     LaunchedEffect(tab) {
         if (tab !in visitedTabs) visitedTabs = visitedTabs + tab
@@ -434,6 +443,7 @@ private fun PlenaraAppContent(
                 request.openTab == "session" -> goTo(Tab.SESSION)
                 request.openTab == "settings" -> goTo(Tab.SETTINGS)
                 request.openTab == "home" -> goTo(Tab.HOME)
+                request.openTab == "courses" -> goTo(Tab.COURSES)
             }
         } finally {
             onLaunchRequestConsumed()
@@ -502,7 +512,7 @@ private fun PlenaraAppContent(
                         // flicker root cause in classic-bar mode).
                         windowInsets = WindowInsets(0, 0, 0, 0),
                     ) {
-                        Tab.entries.forEach { entry ->
+                        visibleTabs.forEach { entry ->
                             val selected = tab == entry && !showSources
                             NavigationBarItem(
                                 selected = selected,
@@ -554,7 +564,7 @@ private fun PlenaraAppContent(
                             }
                         },
                     ) {
-                        Tab.entries.forEach { entry ->
+                        visibleTabs.forEach { entry ->
                             val selected = tab == entry && !showSources
                             NavigationRailItem(
                                 selected = selected,
@@ -653,6 +663,46 @@ private fun PlenaraAppContent(
                                             showDeckLibrary = true
                                         },
                                         onOpenPbl = { showPbl = true },
+                                        onOpenCourses = { goTo(Tab.COURSES) },
+                                        onOpenDeck = { deckId ->
+                                            deckOpenId = deckId
+                                            showDeckLibrary = true
+                                        },
+                                        onCreateCourse = { topic ->
+                                            viewModel.newSession()
+                                            viewModel.requestLessonOutline(
+                                                topic, 20, "系统学习",
+                                            )
+                                            goTo(Tab.SESSION)
+                                        },
+                                    )
+                                    Tab.COURSES -> CoursesScreen(
+                                        viewModel = viewModel,
+                                        onOpenDeck = { deckId ->
+                                            deckOpenId = deckId
+                                            showDeckLibrary = true
+                                        },
+                                        onAskTeacher = {
+                                            viewModel.newSession()
+                                            goTo(Tab.SESSION)
+                                        },
+                                        onOpenSession = { sessionId ->
+                                            viewModel.openSession(sessionId)
+                                            goTo(Tab.SESSION)
+                                        },
+                                        onCreateCourse = { topic ->
+                                            viewModel.newSession()
+                                            viewModel.requestLessonOutline(
+                                                topic, 20, "系统学习",
+                                            )
+                                            goTo(Tab.SESSION)
+                                        },
+                                        onOpenSources = { openSources() },
+                                        onOpenDeckLibrary = {
+                                            showDeckLibrary = true
+                                        },
+                                        onOpenPbl = { showPbl = true },
+                                        onStartReview = { goTo(Tab.REVIEW) },
                                     )
                                     Tab.SESSION -> SessionScreen(
                                         viewModel = viewModel,
@@ -1269,7 +1319,7 @@ private fun SidePanel(
         }
 
         Spacer(Modifier.height(18.dp))
-        Tab.entries.forEach { entry ->
+        visibleTabs.forEach { entry ->
             SidePanelItem(
                 label = entry.label,
                 iconRes = entry.iconRes,
@@ -1444,15 +1494,15 @@ private fun FloatingBottomBar(
     )
     val shape = RoundedCornerShape(50)
     var barWidthPx by remember { mutableIntStateOf(0) }
-    val itemWidthPx = if (barWidthPx > 0) barWidthPx / Tab.entries.size.toFloat() else 0f
+    val itemWidthPx = if (barWidthPx > 0) barWidthPx / visibleTabs.size.toFloat() else 0f
     val indicatorOffsetState = animateFloatAsState(
-        targetValue = tab.ordinal * itemWidthPx,
+        targetValue = visibleTabs.indexOf(tab).coerceAtLeast(0) * itemWidthPx,
         // Telegram-style slide, capped at the 160ms red-line.
         animationSpec = tween(motionMillisFor(level, 160, 110)),
         label = "floatingIndicator",
     )
     val indicatorAlphaState = animateFloatAsState(
-        targetValue = if (showSources) 0f else 1f,
+        targetValue = if (showSources || tab !in visibleTabs) 0f else 1f,
         animationSpec = tween(motionMillisFor(level, 160, 110)),
         label = "floatingIndicatorAlpha",
     )
@@ -1517,7 +1567,7 @@ private fun FloatingBottomBar(
             // exactly aligned with each item.
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Tab.entries.forEach { entry ->
+            visibleTabs.forEach { entry ->
                 val selected = tab == entry && !showSources
                 val tint = rememberAnimatedColor(
                     if (selected) Color.White

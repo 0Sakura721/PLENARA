@@ -94,6 +94,9 @@ fun HomeScreen(
     onStartVariantQueue: (List<WrongAnswerEntity>) -> Unit = {},
     onOpenDeckLibrary: () -> Unit = {},
     onOpenPbl: () -> Unit = {},
+    onOpenCourses: () -> Unit = {},
+    onOpenDeck: (Long) -> Unit = {},
+    onCreateCourse: (String) -> Unit = {},
 ) {
     val sessions by viewModel.sessions.collectAsState()
     val concepts by viewModel.concepts.collectAsState()
@@ -130,6 +133,7 @@ fun HomeScreen(
     // 键盘稳定性：诊断主题输入状态 hoist 到 LazyColumn 之外，
     // onValueChange 只改本地状态，不写偏好、不回流覆盖编辑态。
     var diagnosisTopic by rememberSaveable { mutableStateOf("") }
+    var courseTopic by rememberSaveable { mutableStateOf("") }
     val variantQueue = remember(wrongAnswers) {
         WrongConquest.todayQueue(wrongAnswers, System.currentTimeMillis())
     }
@@ -175,306 +179,298 @@ fun HomeScreen(
             modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item {
-                PlenaraEntrance(index = 0, motionLevel = prefs.motionLevel) {
-                    val scheme = MaterialTheme.colorScheme
-                    val level = Growth.levelForXp(growth.xp).coerceAtLeast(1)
-                    val levelStart = Growth.xpForLevel(level)
-                    val levelNext = Growth.xpForLevel(level + 1)
-                    val levelProgress = if (levelNext > levelStart) {
-                        (growth.xp - levelStart).toFloat() /
-                            (levelNext - levelStart)
-                    } else {
-                        1f
-                    }.coerceIn(0f, 1f)
-                    val tasksDone = todayTasks.count { it.done }
+            // v0.14 学习舱（用户选定 v1）：品牌/问候 -> 继续学习 hero ->
+            // 真实统计 -> 今日任务 -> 直接开课。下方保留原今日页全部
+            // 功能（成长/快捷入口/诊断/变式/周报/任务/目标/最近会话）。
+            item(key = "study-cabin") {
+                val latestDeck = StudyCabinLogic.latestDeck(decks)
+                val masteryPercent =
+                    StudyCabinLogic.averageMasteryPercent(concepts)
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = if (adaptive.shortHeight) 8.dp else 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "PLENARA",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedButton(onClick = onOpenSessionTab) {
+                            Text("问老师")
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        ChatAvatar(name = "我", size = 38.dp)
+                    }
+                    Column {
+                        Text(
+                            "$greeting",
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "今天不用想学什么，接着上次往前走。" +
+                                if (streak > 0) " 已连续学习 $streak 天。" else "",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = if (adaptive.shortHeight) 8.dp else 16.dp)
-                            .clip(RoundedCornerShape(20.dp))
+                            .clip(RoundedCornerShape(24.dp))
                             .background(rememberHeroBrush())
-                            .border(
-                                0.8.dp,
-                                Color.White.copy(alpha = 0.20f),
-                                RoundedCornerShape(20.dp),
-                            ),
+                            .padding(20.dp),
                     ) {
-                        Column(
-                            modifier = Modifier.padding(
-                                horizontal = 20.dp, vertical = 20.dp,
-                            ),
-                        ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    greeting,
-                                    style = if (adaptive.shortHeight) {
-                                        MaterialTheme.typography.titleLarge
-                                    } else {
-                                        MaterialTheme.typography.headlineMedium
-                                    },
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                )
-                                Text(
-                                    dateLine,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = Color.White.copy(alpha = 0.88f),
-                                    modifier = Modifier.padding(top = 4.dp),
-                                )
-                                Row(
-                                    modifier = Modifier
-                                        .padding(top = 12.dp)
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(Color.White.copy(alpha = 0.16f))
-                                        .border(
-                                            0.7.dp,
-                                            Color.White.copy(alpha = 0.28f),
-                                            RoundedCornerShape(999.dp),
-                                        )
-                                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    PIcon(
-                                        kind = PIconKind.Flame,
-                                        color = Color(0xFFFFB25E),
-                                        size = 18.dp,
-                                    )
-                                    Text(
-                                        "连续学习 $streak 天",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                    )
-                                    if (growth.freezeCount > 0) {
-                                        Text(
-                                            "· 补签卡 ${growth.freezeCount}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = Color.White.copy(alpha = 0.88f),
-                                        )
-                                    }
-                                }
-                            }
-                            // 等级环（扁平）：纯色细环，无发光层/端点
-                            Box(
-                                modifier = Modifier.size(84.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                val ringTrack = Color.White.copy(alpha = 0.30f)
-                                Canvas(modifier = Modifier.size(84.dp)) {
-                                    val stroke = 7.dp.toPx()
-                                    val inset = stroke / 2f + 3.dp.toPx()
-                                    val arcSize = Size(
-                                        size.width - inset * 2,
-                                        size.height - inset * 2,
-                                    )
-                                    val arcTopLeft = Offset(inset, inset)
-                                    drawArc(
-                                        color = ringTrack,
-                                        startAngle = -90f,
-                                        sweepAngle = 360f,
-                                        useCenter = false,
-                                        topLeft = arcTopLeft,
-                                        size = arcSize,
-                                        style = Stroke(width = stroke, cap = StrokeCap.Round),
-                                    )
-                                    if (levelProgress > 0f) {
-                                        drawArc(
-                                            color = Color(0xFFFFD98A),
-                                            startAngle = -90f,
-                                            sweepAngle = 360f * levelProgress,
-                                            useCenter = false,
-                                            topLeft = arcTopLeft,
-                                            size = arcSize,
-                                            style = Stroke(
-                                                width = stroke, cap = StrokeCap.Round,
-                                            ),
-                                        )
-                                    }
-                                }
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(
-                                        "Lv.$level",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                    )
-                                    Text(
-                                        "${growth.xp} XP",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White.copy(alpha = 0.90f),
-                                    )
-                                }
-                            }
-                        }
-                        // 今日目标进度
-                        Text(
-                            if (todayTasks.isEmpty()) {
-                                "今日目标：还没有任务，定个目标开始吧"
-                            } else {
-                                "今日目标：已完成 $tasksDone / ${todayTasks.size}"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White.copy(alpha = 0.92f),
-                            modifier = Modifier.padding(top = 16.dp),
-                        )
-                        PProgressBar(
-                            progress = if (todayTasks.isEmpty()) {
-                                0f
-                            } else {
-                                tasksDone.toFloat() / todayTasks.size
-                            },
-                            height = 8.dp,
-                            color = Color(0xFFFFD98A),
-                            trackColor = Color.White.copy(alpha = 0.32f),
-                            modifier = Modifier.padding(top = 8.dp),
-                        )
-                        }
-                    }
-                }
-            }
-
-            // 主 CTA：继续上次 / 开始新学习；没填密钥时先引导填密钥。
-            item {
-                PlenaraEntrance(index = 0, motionLevel = prefs.motionLevel) {
-                    HomeFlatCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            if (!settings.isConfigured) {
-                                Text(
-                                    "先填入 API 密钥，就可以开始学习",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    "PLENARA 使用你自己的模型接口，三步就能配好：" +
-                                        "选服务商、粘贴密钥、测试连接。",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 4.dp),
-                                )
-                                Button(
-                                    onClick = { showSetupWizard = true },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 52.dp)
-                                        .padding(top = 16.dp),
-                                ) { Text("填入 API 密钥开始") }
-                            } else if (lastSession != null) {
-                                Text(
-                                    "继续上次学习",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    lastSession.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(top = 4.dp),
-                                )
-                                Row(
-                                    modifier = Modifier.padding(top = 16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Button(
-                                        onClick = { onOpenSession(lastSession.id) },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 52.dp),
-                                    ) { Text("继续学习") }
-                                    OutlinedButton(
-                                        onClick = { onOpenSession(null) },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 52.dp),
-                                    ) { Text("开始新学习") }
-                                }
-                            } else {
-                                Text(
-                                    "开始你的第一次学习",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    "说出一个目标、贴一道题，或点下面的主题直接开始。",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 4.dp),
-                                )
-                                Button(
-                                    onClick = { onOpenSession(null) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 52.dp)
-                                        .padding(top = 16.dp),
-                                ) { Text("开始新学习") }
-                            }
-                            // 一键主题：点一下直接开新会话并发出第一句。
-                            val topicAccents = rememberSectionAccents(6)
-                            FlowRow(
+                        Column {
+                            Text(
+                                if (latestDeck != null) {
+                                    "继续学习"
+                                } else if (lastSession != null) {
+                                    "继续上次学习"
+                                } else {
+                                    "开始第一门课"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White.copy(alpha = 0.88f),
+                            )
+                            Text(
+                                latestDeck?.title ?: lastSession?.title
+                                    ?: "输入主题，生成一整节互动课",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                            Text(
+                                if (latestDeck != null) {
+                                    StudyCabinLogic.deckPageLabel(latestDeck) +
+                                        " · 掌握度 $masteryPercent%"
+                                } else if (lastSession != null) {
+                                    "回到上次会话，或在下方直接开一门新课。"
+                                } else {
+                                    "先出大纲确认，再逐节生成讲义、测验与课堂。"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.90f),
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                            PProgressBar(
+                                progress = if (latestDeck != null) {
+                                    StudyCabinLogic.deckProgress(latestDeck)
+                                } else {
+                                    masteryPercent / 100f
+                                },
+                                height = 8.dp,
+                                color = Color.White,
+                                trackColor = Color.White.copy(alpha = 0.32f),
+                                modifier = Modifier.padding(top = 16.dp),
+                            )
+                            Row(
                                 modifier = Modifier.padding(top = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                homeTopicSuggestions.forEachIndexed { topicIndex, topic ->
-                                    val chipColor = topicAccents[topicIndex % 6]
-                                    val chipInteraction = remember {
-                                        androidx.compose.foundation.interaction
-                                            .MutableInteractionSource()
-                                    }
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(chipColor.copy(alpha = 0.16f))
-                                            .border(
-                                                0.8.dp,
-                                                chipColor.copy(alpha = 0.50f),
-                                                RoundedCornerShape(999.dp),
-                                            )
-                                            .pressScale(
-                                                chipInteraction, pressedScale = 0.95f,
-                                            )
-                                            .clickable(
-                                                interactionSource = chipInteraction,
-                                                indication = null,
-                                            ) {
-                                                if (settings.isConfigured) {
-                                                    viewModel.newSession()
-                                                    viewModel.send(
-                                                        "我想学习「$topic」。" +
-                                                            "请先用一两个问题诊断我的基础，" +
-                                                            "再带我一步步学透。",
-                                                    )
-                                                    onOpenSessionTab()
-                                                } else {
-                                                    showSetupWizard = true
-                                                }
-                                            }
-                                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(7.dp)
-                                                .clip(androidx.compose.foundation.shape.CircleShape)
-                                                .background(chipColor),
-                                        )
-                                        Text(
-                                            topic,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                    }
+                                Button(
+                                    onClick = {
+                                        when {
+                                            !settings.isConfigured ->
+                                                showSetupWizard = true
+                                            latestDeck != null ->
+                                                onOpenDeck(latestDeck.id)
+                                            lastSession != null ->
+                                                onOpenSession(lastSession.id)
+                                            else -> onOpenCourses()
+                                        }
+                                    },
+                                    modifier = Modifier.heightIn(min = 50.dp),
+                                ) {
+                                    Text(
+                                        when {
+                                            !settings.isConfigured -> "填入 API 密钥"
+                                            latestDeck != null -> "进入课堂"
+                                            lastSession != null -> "继续学习"
+                                            else -> "去开课"
+                                        },
+                                    )
                                 }
+                                OutlinedButton(
+                                    onClick = onOpenCourses,
+                                    modifier = Modifier.heightIn(min = 50.dp),
+                                ) { Text("全部课程", color = Color.White) }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        StatCard(
+                            value = dueTotal.toString(),
+                            label = "待复习知识点",
+                            modifier = Modifier.weight(1f),
+                        )
+                        StatCard(
+                            value = unmasteredWrong.toString(),
+                            label = "错题待攻克",
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    HomeSectionTitle("今日任务")
+                    HomeFlatCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            if (latestDeck != null) {
+                                onOpenDeck(latestDeck.id)
+                            } else {
+                                onOpenCourses()
+                            }
+                        },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PIconChip(
+                                kind = PIconKind.Book,
+                                color = MaterialTheme.colorScheme.primary,
+                                size = 42.dp,
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "完成一节互动课",
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    latestDeck?.title ?: "先开一门课，课堂会自动推进",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text("›")
+                        }
+                    }
+                    HomeFlatCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onStartReview,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PIconChip(
+                                kind = PIconKind.Repeat,
+                                color = Color(0xFF6547D7),
+                                size = 42.dp,
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "复习 $dueTotal 个知识点",
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    "按遗忘曲线自动安排",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant,
+                                )
+                            }
+                            Text("›")
+                        }
+                    }
+                    HomeFlatCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            if (variantQueue.isNotEmpty()) {
+                                onStartVariantQueue(variantQueue)
+                            } else {
+                                onStartReview()
+                            }
+                        },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PIconChip(
+                                kind = PIconKind.Target,
+                                color = Color(0xFFC66A00),
+                                size = 42.dp,
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "攻克 $unmasteredWrong 道错题",
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    if (todayTasks.isEmpty()) {
+                                        "生成同类变式题"
+                                    } else {
+                                        "今日目标已完成 " +
+                                            "${todayTasks.count { it.done }} / " +
+                                            "${todayTasks.size}"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme
+                                        .onSurfaceVariant,
+                                )
+                            }
+                            Text("›")
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(Color(0xFF14212E))
+                            .padding(16.dp),
+                    ) {
+                        Column {
+                            Text(
+                                "想学什么？直接开一门课",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                            )
+                            Row(
+                                modifier = Modifier.padding(top = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = courseTopic,
+                                    onValueChange = { courseTopic = it },
+                                    placeholder = {
+                                        Text("例如：三天搞懂二次函数")
+                                    },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Button(
+                                    onClick = {
+                                        val trimmed = courseTopic.trim()
+                                        if (!settings.isConfigured) {
+                                            showSetupWizard = true
+                                        } else if (trimmed.isNotEmpty()) {
+                                            onCreateCourse(trimmed)
+                                            courseTopic = ""
+                                        }
+                                    },
+                                    enabled = courseTopic.isNotBlank(),
+                                    modifier = Modifier.heightIn(min = 52.dp),
+                                ) { Text("开课") }
                             }
                         }
                     }

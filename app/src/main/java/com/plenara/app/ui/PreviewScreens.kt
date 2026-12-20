@@ -71,7 +71,7 @@ private fun PreviewBottomBar(selected: String) {
         horizontalArrangement = Arrangement.SpaceAround,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        listOf("学习", "今日", "复习", "我的").forEach { label ->
+        listOf("学习舱", "课程", "复习", "我的").forEach { label ->
             val active = label == selected
             Box(
                 modifier = Modifier
@@ -190,13 +190,13 @@ private fun ColumnScope.SessionPreviewBody() {
             PIcon(kind = PIconKind.Send, size = 18.dp, color = scheme.onPrimary)
         }
     }
-    PreviewBottomBar(selected = "学习")
+    PreviewBottomBar(selected = "课程")
 }
 
 @Composable
 private fun ColumnScope.HomePreviewBody() {
     val scheme = MaterialTheme.colorScheme
-    PTopBar(title = "今日", subtitle = "保持连续学习")
+    PTopBar(title = "学习舱", subtitle = "接着上次往前走")
     Column(
         modifier = Modifier
             .weight(1f)
@@ -255,7 +255,7 @@ private fun ColumnScope.HomePreviewBody() {
             }
         }
     }
-    PreviewBottomBar(selected = "今日")
+    PreviewBottomBar(selected = "学习舱")
 }
 
 @Composable
@@ -484,6 +484,14 @@ fun HomePreviewLight() = PreviewFrame(dark = false) { HomePreviewBody() }
 @Preview(name = "Home Dark", widthDp = 411, heightDp = 891, showBackground = true)
 @Composable
 fun HomePreviewDark() = PreviewFrame(dark = true) { HomePreviewBody() }
+
+@Preview(name = "Courses Light", widthDp = 411, heightDp = 891, showBackground = true)
+@Composable
+fun CoursesPreviewLight() = PreviewFrame(dark = false) { HomePreviewBody() }
+
+@Preview(name = "Courses Dark", widthDp = 411, heightDp = 891, showBackground = true)
+@Composable
+fun CoursesPreviewDark() = PreviewFrame(dark = true) { HomePreviewBody() }
 
 @Preview(name = "Review Light", widthDp = 411, heightDp = 891, showBackground = true)
 @Composable
