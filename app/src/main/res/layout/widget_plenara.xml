@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- PLENARA home-screen widget: ink panel, due count + streak,
+<!-- COGNARA home-screen widget: ink panel, due count + streak,
      quick-ask and review shortcuts. RemoteViews-supported views only. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
@@ -19,7 +19,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="PLENARA"
+            android:text="COGNARA"
             android:textColor="#5EA8FF"
             android:textSize="13sp"
             android:textStyle="bold" />
