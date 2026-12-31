@@ -1,10 +1,10 @@
-# PLENARA
+# COGNARA
 
-**Personalized Learning & Exploration Native Adaptive Reasoning Agent**
+**Cognitive Orchestrated Guidance, Navigation & Adaptive Reasoning Agent**
 
 > 一个人学，模型满血，学到真会。
 
-PLENARA 是为一个人自学而做的 Android 应用：学习舱为中心、互动课堂为形态，让一个满血模型当你的专属学习智能体——先诊断你会什么、卡在哪，再自己决定这一步该讲解、反问、出题、生成可交互演示，还是让你复述验证；同时在本地记住你的概念掌握度、易错点和复习排期。
+COGNARA（`cognara` 分支，源自 PLENARA v0.18）是为一个人自学而做的 Android 应用：学习舱为中心、互动课堂为形态，让一个满血模型当你的专属学习智能体——先诊断你会什么、卡在哪，再自己决定这一步该讲解、反问、出题、生成可交互演示，还是让你复述验证；同时在本地记住你的概念掌握度、易错点和复习排期。
 
 [![Test](https://github.com/0Sakura721/PLENARA/actions/workflows/test.yml/badge.svg)](https://github.com/0Sakura721/PLENARA/actions/workflows/test.yml)
 
@@ -12,7 +12,9 @@ PLENARA 是为一个人自学而做的 Android 应用：学习舱为中心、互
 
 ## 下载
 
-最新构建 APK 直接下载（无需解压）：https://github.com/0Sakura721/PLENARA/releases/download/latest/PLENARA.apk
+COGNARA 分支最新构建 APK 直接下载（无需解压）：https://github.com/0Sakura721/PLENARA/releases/download/cognara-branch/COGNARA.apk
+
+（仓库仍为 0Sakura721/PLENARA；`main` 分支的 PLENARA 发布在 `latest` 标签，互不覆盖。）
 
 版本历史见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -33,7 +35,7 @@ PLENARA 是为一个人自学而做的 Android 应用：学习舱为中心、互
 2. 打开应用，按向导填入你的 API Key（推荐 DeepSeek，也可自定义 OpenAI 兼容端点）。
 3. 在学习舱输入主题直接开一门课，或点「先测测我」做入门诊断；自由追问走「问老师」。
 
-PLENARA 没有后端、不内置模型（BYOK）：Key 只存本机加密存储，只发送到你配置的地址；会话、记忆、闪卡都在本地数据库，不上传。建议用你能拿到的最强模型。
+COGNARA 没有后端、不内置模型（BYOK）：Key 只存本机加密存储，只发送到你配置的地址；会话、记忆、闪卡都在本地数据库，不上传。建议用你能拿到的最强模型。
 
 ## 架构简述
 
@@ -46,7 +48,7 @@ PLENARA 没有后端、不内置模型（BYOK）：Key 只存本机加密存储�
 
 ## 原创声明
 
-PLENARA 为原创设计与实现：可以借鉴公开产品的思路（如多智能体讨论、资料接地、间隔重复、游戏化），但代码、界面与提示词全部自研，不复制 OpenMAIC 或任何其他项目的内容。
+COGNARA 为原创设计与实现：可以借鉴公开产品的思路（如多智能体讨论、资料接地、间隔重复、游戏化），但代码、界面与提示词全部自研，不复制 OpenMAIC 或任何其他项目的内容。
 
 ## 已知限制
 

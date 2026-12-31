@@ -1,13 +1,18 @@
-# PLENARA
+# COGNARA
 
-**Personalized Learning & Exploration Native Adaptive Reasoning Agent**
+**Cognitive Orchestrated Guidance, Navigation & Adaptive Reasoning Agent**
 
 > One learner. Full model. Real mastery.
 > 一个人学，模型满血，学到真会。
 
+COGNARA branch (`cognara`, from PLENARA v0.18, becoming v0.19.0):
+user-visible name is COGNARA; package `com.plenara.app`, internal
+`plenara-*` protocol blocks and `PLENARA_*` signing secrets are kept
+for compatibility. Historical entries below keep the PLENARA name.
+
 Named 2026-12-18. Originally clean-room; on 2026-12-18 the user lifted
 that restriction ("可以参考任何东西，但必须是原创，可大改"): ideas from
-any product may inspire PLENARA, but code, UI, and prompts must remain
+any product may inspire COGNARA, but code, UI, and prompts must remain
 original — nothing copied from OpenMAIC or anywhere else.
 
 ## v0.12.0（2026-12-19）：四题型 + 讲义库 + PBL + 后台任务
