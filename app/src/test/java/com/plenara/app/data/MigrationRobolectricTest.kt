@@ -604,4 +604,103 @@ class MigrationRobolectricTest {
             helper.close()
         }
     }
+
+    // v0.19: 10 -> 11 quiz_attempts 复合主键（多题各一行）。
+    @Test
+    fun migration10to11WidensQuizAttemptPrimaryKey() {
+        val helper = openDb(10)
+        try {
+            val db = helper.writableDatabase
+            // v10 形态：messageId 单主键 + v7 的 concept/source 列。
+            db.execSQL(
+                "CREATE TABLE quiz_attempts (" +
+                    "messageId INTEGER NOT NULL PRIMARY KEY, " +
+                    "selectedIndex INTEGER NOT NULL, " +
+                    "correct INTEGER NOT NULL, " +
+                    "createdAt INTEGER NOT NULL, concept TEXT, " +
+                    "source TEXT NOT NULL DEFAULT 'quiz')",
+            )
+            db.execSQL(
+                "INSERT INTO quiz_attempts VALUES " +
+                    "(10, 1, 1, 2700, '导数', 'quiz')",
+            )
+            db.execSQL(
+                "INSERT INTO quiz_attempts VALUES " +
+                    "(11, 0, 0, 2800, NULL, 'quiz-multiple')",
+            )
+
+            PlenaraDatabase.MIGRATION_10_11.migrate(db)
+
+            // 旧行保留，身份回填 questionIndex=0 / contentHash=''。
+            assertEquals(2L, db.queryLong("SELECT COUNT(*) FROM quiz_attempts"))
+            assertEquals(
+                1L,
+                db.queryLong(
+                    "SELECT selectedIndex FROM quiz_attempts " +
+                        "WHERE messageId=10",
+                ),
+            )
+            assertEquals(
+                "导数",
+                db.queryStrings(
+                    "SELECT concept FROM quiz_attempts WHERE messageId=10",
+                ).single(),
+            )
+            assertEquals(
+                0L,
+                db.queryLong(
+                    "SELECT questionIndex FROM quiz_attempts " +
+                        "WHERE messageId=11",
+                ),
+            )
+            assertEquals(
+                "",
+                db.queryStrings(
+                    "SELECT contentHash FROM quiz_attempts " +
+                        "WHERE messageId=11",
+                ).single(),
+            )
+            assertEquals(
+                "quiz-multiple",
+                db.queryStrings(
+                    "SELECT source FROM quiz_attempts WHERE messageId=11",
+                ).single(),
+            )
+
+            // 同一消息的第 2、3 题可各写一行（旧单主键做不到）。
+            db.execSQL(
+                "INSERT INTO quiz_attempts (messageId, selectedIndex, " +
+                    "correct, createdAt, concept, source, " +
+                    "questionIndex, contentHash) VALUES " +
+                    "(10, 2, 0, 2900, '导数', 'quiz', 1, 'hash-b')",
+            )
+            db.execSQL(
+                "INSERT INTO quiz_attempts (messageId, selectedIndex, " +
+                    "correct, createdAt, concept, source, " +
+                    "questionIndex, contentHash) VALUES " +
+                    "(10, 0, 1, 3000, '极限', 'quiz-fill', 2, 'hash-c')",
+            )
+            assertEquals(
+                3L,
+                db.queryLong(
+                    "SELECT COUNT(*) FROM quiz_attempts " +
+                        "WHERE messageId=10",
+                ),
+            )
+            // 复合主键仍防同题重复行。
+            val duplicateRejected = runCatching {
+                db.execSQL(
+                    "INSERT INTO quiz_attempts (messageId, " +
+                        "selectedIndex, correct, createdAt, " +
+                        "questionIndex, contentHash) VALUES " +
+                        "(10, 1, 1, 3100, 1, 'hash-b')",
+                )
+            }.isFailure
+            assertTrue(duplicateRejected)
+            // 临时表已清理。
+            assertTrue("quiz_attempts_new" !in db.tableNames())
+        } finally {
+            helper.close()
+        }
+    }
 }
