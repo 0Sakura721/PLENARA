@@ -63,6 +63,7 @@ fun FeedScreen(
 ) {
     val cards by viewModel.feedCards.collectAsState()
     val prefs by viewModel.prefs.collectAsState()
+    val s = Strings.of(prefs.language)
     val generating by viewModel.feedGenerating.collectAsState()
     val error by viewModel.feedError.collectAsState()
     val bottomBarInset = LocalBottomBarInset.current
@@ -79,8 +80,8 @@ fun FeedScreen(
 
     Column(modifier = modifier.fillMaxSize()) {
         PTopBar(
-            title = "动态",
-            subtitle = "按你的方针现写的学习卡片",
+            title = s.feedTitle,
+            subtitle = s.feedSubtitle,
             onBack = onBack,
             actions = {
                 Box(
@@ -121,6 +122,7 @@ fun FeedScreen(
         ) {
             item(key = "feed-brief") {
                 FeedBriefCard(
+                    s = s,
                     brief = prefs.feedBrief,
                     autoGenerate = prefs.feedAutoGenerate,
                     onSaveBrief = { viewModel.saveFeedBrief(it) },
@@ -153,7 +155,7 @@ fun FeedScreen(
                             }
                             TextButton(
                                 onClick = { viewModel.cancelFeedGeneration() },
-                            ) { Text("取消") }
+                            ) { Text(s.cancel) }
                         }
                     }
                 }
@@ -218,6 +220,7 @@ fun FeedScreen(
             }
             items(cards, key = { it.id }) { card ->
                 FeedCardView(
+                    s = s,
                     card = card,
                     onStart = { onStartCard(card) },
                     onDiscuss = { onDiscussCard(card) },
@@ -244,6 +247,7 @@ fun FeedScreen(
 @Composable
 private fun FeedBriefCard(
     brief: String,
+    s: AppStrings = Strings.zh,
     autoGenerate: Boolean,
     onSaveBrief: (String) -> Unit,
     onAutoGenerateChange: (Boolean) -> Unit,
@@ -272,7 +276,7 @@ private fun FeedBriefCard(
                         draft = brief
                         editing = true
                     },
-                ) { Text("编辑") }
+                ) { Text(s.edit) }
             }
         }
         if (editing) {
@@ -299,7 +303,7 @@ private fun FeedBriefCard(
                     modifier = Modifier.weight(1f),
                 )
                 PGhostButton(
-                    text = "取消",
+                    text = s.cancel,
                     onClick = { editing = false },
                 )
             }
@@ -343,6 +347,7 @@ private fun FeedBriefCard(
 @Composable
 fun FeedCardView(
     card: FeedCardEntity,
+    s: AppStrings = Strings.zh,
     onStart: () -> Unit,
     onDiscuss: () -> Unit,
     onToggleLove: () -> Unit,
@@ -440,7 +445,7 @@ fun FeedCardView(
             Spacer(Modifier.weight(1f))
             FeedActionButton(
                 icon = PIconKind.Trash,
-                label = "删除",
+                label = s.delete,
                 active = false,
                 danger = true,
                 onClick = onDelete,

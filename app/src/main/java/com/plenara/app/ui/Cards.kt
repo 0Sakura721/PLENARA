@@ -34,6 +34,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,6 +67,24 @@ private val PartialAmber = Color(0xFFD9930D)
 
 /** 简答题的作答阶段：编辑 -> AI 批改中 -> 自评降级 / 已出结果。 */
 private enum class ShortPhase { EDITING, GRADING, SELF_GRADE, DONE }
+
+/** GRADING 落盘降为 EDITING：批改协程不随旋转/进程回收存活。 */
+private val ShortPhaseSaver =
+    Saver<androidx.compose.runtime.MutableState<ShortPhase>, String>(
+        save = { state ->
+            if (state.value == ShortPhase.GRADING) {
+                ShortPhase.EDITING.name
+            } else {
+                state.value.name
+            }
+        },
+        restore = { name ->
+            mutableStateOf(
+                ShortPhase.entries.firstOrNull { it.name == name }
+                    ?: ShortPhase.EDITING,
+            )
+        },
+    )
 
 /** Small gradient glyph chip used as a card header icon. */
 @Composable
@@ -125,6 +145,12 @@ fun QuizCard(
     ) -> ShortAnswerGrade?)? = null,
     /** v0.12 恢复已判定的新题型结果（统筹层持久化后回填）。 */
     restoredResult: QuizResult? = null,
+    /**
+     * v0.19 多题复合身份 key（messageId:questionIndex:hash）。
+     * 同一消息多道题（含题面完全相同的题）靠它隔离作答状态；
+     * 缺省退回题面+题型（课堂等单题场景）。
+     */
+    identityKey: String = quiz.question + "|" + quiz.type.id,
 ) {
     val attemptKey = if (quiz.type == QuizType.SINGLE) {
         attempt?.selectedIndex
@@ -132,8 +158,7 @@ fun QuizCard(
         null
     }
     var result by remember(
-        quiz.question,
-        quiz.type,
+        identityKey,
         attemptKey,
         restoredResult?.score,
         restoredResult?.textAnswer,
@@ -145,29 +170,39 @@ fun QuizCard(
                 ?.let { QuizGrader.gradeSingle(quiz, it) },
         )
     }
-    var justAnswered by remember(quiz.question, quiz.type) {
+    var justAnswered by remember(identityKey) {
         mutableStateOf(false)
     }
-    var multiSelected by remember(
-        quiz.question,
-        quiz.type,
+    // v0.19 旋转保活：未提交的多选勾选 / 填空简答输入 / 自评阶段
+    // 走 rememberSaveable 并以 identityKey 为输入，旋转或进程回收
+    // 后按题恢复、绝不串题。已判定结果由快照/attempt 恢复。
+    // 多选存 List（Set 不可直接存 bundle）。
+    var multiSelectedList by rememberSaveable(
+        identityKey,
         restoredResult?.selectedIndices,
     ) {
-        mutableStateOf(restoredResult?.selectedIndices?.toSet().orEmpty())
+        mutableStateOf(restoredResult?.selectedIndices.orEmpty())
     }
-    var textInput by remember(
-        quiz.question,
-        quiz.type,
+    val multiSelected = multiSelectedList.toSet()
+    var textInput by rememberSaveable(
+        identityKey,
         restoredResult?.textAnswer,
     ) {
         mutableStateOf(restoredResult?.textAnswer.orEmpty())
     }
-    var shortPhase by remember(quiz.question, quiz.type, restoredResult?.score) {
+    // GRADING 不可恢复（批改协程随组合销毁）：saver 把它降为
+    // EDITING 落盘，恢复后输入文本还在、重新提交即可，
+    // 不会卡在“批改中”；组合存活期间 GRADING 正常显示。
+    var shortPhase by rememberSaveable(
+        identityKey,
+        restoredResult?.score,
+        stateSaver = ShortPhaseSaver,
+    ) {
         mutableStateOf(
             if (restoredResult != null) ShortPhase.DONE else ShortPhase.EDITING,
         )
     }
-    var gradeFailed by remember(quiz.question, quiz.type) {
+    var gradeFailed by rememberSaveable(identityKey) {
         mutableStateOf(false)
     }
     val haptics = LocalHapticFeedback.current
@@ -301,11 +336,12 @@ fun QuizCard(
                                 justAnswered = justAnswered,
                                 multiSelect = true,
                                 onPick = {
-                                    multiSelected = if (index in multiSelected) {
-                                        multiSelected - index
-                                    } else {
-                                        multiSelected + index
-                                    }
+                                    multiSelectedList =
+                                        if (index in multiSelected) {
+                                            multiSelectedList - index
+                                        } else {
+                                            multiSelectedList + index
+                                        }
                                 },
                             )
                         }

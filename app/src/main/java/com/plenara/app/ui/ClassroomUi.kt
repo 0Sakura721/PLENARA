@@ -72,6 +72,8 @@ import com.plenara.app.agent.Classroom
 import com.plenara.app.agent.ClassroomAnswer
 import com.plenara.app.agent.ClassroomPhase
 import com.plenara.app.agent.ClassroomQuizOutcome
+import com.plenara.app.agent.ClassroomResume
+import com.plenara.app.agent.ClassroomResumeCodec
 import com.plenara.app.agent.CoursePlayer
 import com.plenara.app.agent.DeckData
 import com.plenara.app.agent.PlotData
@@ -120,6 +122,12 @@ fun ClassroomDialog(
     deck: DeckData,
     viewModel: PlenaraViewModel,
     onDismiss: () -> Unit,
+    /**
+     * Stored deck id when the caller has one (deck library); 0 for
+     * inline chat decks, whose resume identity falls back to a
+     * content hash (see ClassroomResumeCodec.deckKey).
+     */
+    deckId: Long = 0L,
 ) {
     val prefs by viewModel.prefs.collectAsState()
     val teacher = remember(prefs.tutors) {
@@ -134,7 +142,11 @@ fun ClassroomDialog(
     val plan = remember(deck) { Classroom.plan(deck) }
     val phases = remember(plan) { Classroom.phasesOf(plan) }
     val scope = rememberCoroutineScope()
-    val speaker = rememberTtsSpeaker()
+    val ttsModelConfig by viewModel.ttsModelConfig.collectAsState()
+    val speaker = rememberTtsSpeaker(
+        modelConfig = ttsModelConfig,
+        onModelFallback = { reason -> viewModel.notify(reason) },
+    )
     val adaptive = LocalAdaptive.current
 
     var segmentIndex by remember(deck) { mutableIntStateOf(0) }
@@ -183,6 +195,18 @@ fun ClassroomDialog(
     var summaryRaw by remember(deck) { mutableStateOf<String?>(null) }
     var summaryDisplay by remember(deck) { mutableStateOf<String?>(null) }
     var recordSaved by remember(deck) { mutableStateOf(false) }
+
+    // Progress persistence (v0.19): snapshot into
+    // prefs.classroomResumeJson on segment/answer change and on
+    // exit; restored paused on re-entry; cleared at the summary.
+    val deckKey = remember(deck, deckId) {
+        ClassroomResumeCodec.deckKey(deck, deckId)
+    }
+    var resumeApplied by remember(deck) { mutableStateOf(false) }
+    /** In-lesson time already banked (paused time excluded). */
+    var elapsedBaseMs by remember(deck) { mutableStateOf(0L) }
+    /** Wall-clock start of the current playing stretch; 0 = paused. */
+    var sessionStartMs by remember(deck) { mutableStateOf(0L) }
 
     // Teacher action stage (v0.17.0 Block B). The player is pure
     // logic; playerTick mirrors its transitions into composition.
@@ -299,10 +323,137 @@ fun ClassroomDialog(
         onDispose { speaker.stop() }
     }
 
+    fun elapsedNowMs(): Long = elapsedBaseMs +
+        if (sessionStartMs > 0L) {
+            (System.currentTimeMillis() - sessionStartMs)
+                .coerceAtLeast(0L)
+        } else {
+            0L
+        }
+
+    /** Banks the current playing stretch into [elapsedBaseMs]. */
+    fun foldElapsed() {
+        if (sessionStartMs > 0L) {
+            elapsedBaseMs = elapsedNowMs()
+            sessionStartMs = 0L
+        }
+    }
+
+    /**
+     * Saves the lesson snapshot (deck, segment/page, phase, answers,
+     * outcomes, classmate lines, elapsed). No-op before the lesson
+     * starts or once the summary is up (completion clears instead).
+     * Goes through updatePrefs, whose debounced flush lands in
+     * DataStore well before a later kill in normal use.
+     */
+    fun persistResume() {
+        if (!started || summaryDisplay != null) return
+        val seg = plan.getOrNull(segmentIndex) ?: return
+        val json = ClassroomResumeCodec.encode(
+            ClassroomResume(
+                deckKey = deckKey,
+                deckTitle = deck.title,
+                segmentIndex = segmentIndex,
+                slideIndex = seg.slideIndex,
+                phase = seg.phase.name,
+                lectureStep = lectureStep,
+                quizIndex = quizIndex,
+                answers = answers.toList(),
+                outcomes = outcomes.toList(),
+                classmateLines = classmateLines.toList(),
+                elapsedMs = elapsedNowMs(),
+                updatedAt = System.currentTimeMillis(),
+            ),
+        )
+        viewModel.updatePrefs { current ->
+            if (current.classroomResumeJson == json) {
+                current
+            } else {
+                current.copy(classroomResumeJson = json)
+            }
+        }
+    }
+
+    /** Clears the snapshot only if it is this deck's (single slot). */
+    fun clearResumeIfMine() {
+        viewModel.updatePrefs { current ->
+            val saved = ClassroomResumeCodec
+                .decode(current.classroomResumeJson)
+            if (saved?.deckKey == deckKey) {
+                current.copy(classroomResumeJson = "")
+            } else {
+                current
+            }
+        }
+    }
+
+    // Restore an in-progress lesson for this deck, paused, once the
+    // stored prefs arrive (the flow starts at defaults). Starting
+    // manually first wins: a started lesson is never rewound.
+    LaunchedEffect(prefs.classroomResumeJson) {
+        if (resumeApplied || started) return@LaunchedEffect
+        val resume = ClassroomResumeCodec
+            .decode(prefs.classroomResumeJson)
+            ?: return@LaunchedEffect
+        if (resume.deckKey != deckKey || !resume.hasProgress) {
+            return@LaunchedEffect
+        }
+        val target = ClassroomResumeCodec
+            .resumeSegmentIndex(resume, plan)
+            ?: return@LaunchedEffect
+        resumeApplied = true
+        segmentIndex = target
+        lectureStep = resume.lectureStep
+        quizIndex = resume.quizIndex
+        answers.clear()
+        answers.addAll(resume.answers)
+        outcomes.clear()
+        outcomes.addAll(resume.outcomes)
+        classmateLines.clear()
+        classmateLines.addAll(resume.classmateLines)
+        // Preserve the classmate throttle across the restart.
+        if (classmateLines.isNotEmpty()) {
+            lastClassmateSegment = target
+        }
+        elapsedBaseMs = resume.elapsedMs
+        sessionStartMs = 0L
+        started = true
+        playing = false
+        interrupted = true
+        val minutes = (resume.elapsedMs / 60_000L).toInt()
+        addCaption(
+            "课堂",
+            "已恢复上次进度：第 ${target + 1}/${plan.size} 环节" +
+                "（${plan[target].phase.label}）" +
+                if (resume.answers.isNotEmpty()) {
+                    "，已回答 ${resume.answers.size} 次"
+                } else {
+                    ""
+                } +
+                if (minutes > 0) "，已上课约 $minutes 分钟" else "" +
+                "。点「继续上课」接着讲。",
+            CaptionKind.SYSTEM,
+        )
+    }
+
+    // Save on every meaningful change (segment/page, narration
+    // step, quiz item, answers, outcomes, classmate lines).
+    LaunchedEffect(
+        segmentIndex, lectureStep, quizIndex,
+        answers.size, outcomes.size, classmateLines.size, started,
+    ) {
+        if (started) persistResume()
+    }
+
+    // Lesson complete once the summary is on stage: no resume.
+    LaunchedEffect(summaryDisplay) {
+        if (summaryDisplay != null) clearResumeIfMine()
+    }
+
     // Speak (or pace by reading time when voice is off), then run
     // [onDone] only if this beat is still the live one.
     fun speakThen(text: String, token: Int, onDone: () -> Unit) {
-        if (prefs.classroomVoiceEnabled && !speaker.engineFailed) {
+        if (prefs.classroomVoiceEnabled && speaker.canSpeak) {
             speaker.speakTracked(text) {
                 if (token == runToken) onDone()
             }
@@ -353,6 +504,22 @@ fun ClassroomDialog(
                     CaptionKind.CLASSMATE,
                     classmate.colorArgb,
                 )
+                // Classmate voice (v0.19): read the line aloud via
+                // the same TTS speaker, then hand the floor back.
+                // Throttling is the existing shouldClassmateSpeak
+                // cap/gap plus the 90-char line cap; the toggle and
+                // engine failure fall back to the silent beat.
+                // Pause/exit stop() voids the tracked callback, so a
+                // stale line can never advance a left lesson.
+                if (prefs.classmateVoiceEnabled && speaker.canSpeak) {
+                    speaker.speakTracked(cleanLine) {
+                        if (token == runToken) {
+                            speakingClassmateId = null
+                            next()
+                        }
+                    }
+                    return@launch
+                }
                 delay(900L)
                 if (token != runToken) return@launch
                 speakingClassmateId = null
@@ -496,7 +663,7 @@ fun ClassroomDialog(
                     awaitingAnswer = true
                     teacherCaption(action.question)
                     if (prefs.classroomVoiceEnabled &&
-                        !speaker.engineFailed
+                        speaker.canSpeak
                     ) {
                         speaker.speakTracked(action.question) { }
                     }
@@ -655,7 +822,7 @@ fun ClassroomDialog(
                         awaitingAnswer = true
                         teacherCaption(cleanQuestion)
                         if (prefs.classroomVoiceEnabled &&
-                            !speaker.engineFailed
+                            speaker.canSpeak
                         ) {
                             speaker.speakTracked(cleanQuestion) { }
                         }
@@ -720,7 +887,7 @@ fun ClassroomDialog(
                             teacherCaption(cleanDisplay)
                             playing = false
                             if (prefs.classroomVoiceEnabled &&
-                                !speaker.engineFailed
+                                speaker.canSpeak
                             ) {
                                 speaker.speakTracked(
                                     cleanDisplay.take(320),
@@ -734,6 +901,14 @@ fun ClassroomDialog(
     }
 
     fun startLesson() {
+        // Fresh lesson: any restored/other snapshot is superseded
+        // by the first persistResume from segment 0.
+        answers.clear()
+        outcomes.clear()
+        classmateLines.clear()
+        lastClassmateSegment = -1
+        elapsedBaseMs = 0L
+        sessionStartMs = System.currentTimeMillis()
         started = true
         playing = true
         boardItems.clear()
@@ -756,15 +931,20 @@ fun ClassroomDialog(
     fun pauseLesson() {
         playing = false
         busy = false
+        foldElapsed()
         actionPlayer.pause()
         syncPlayer()
         invalidate()
+        persistResume()
     }
 
     fun resumeLesson() {
         if (!started) {
             startLesson()
             return
+        }
+        if (sessionStartMs == 0L) {
+            sessionStartMs = System.currentTimeMillis()
         }
         interrupted = false
         playing = true
@@ -821,6 +1001,14 @@ fun ClassroomDialog(
     }
 
     fun saveRecordAndExit() {
+        // Exit mid-lesson keeps a resume snapshot; exit after the
+        // summary (complete) clears it.
+        foldElapsed()
+        if (summaryDisplay != null) {
+            clearResumeIfMine()
+        } else {
+            persistResume()
+        }
         invalidate()
         if (!recordSaved &&
             (summaryDisplay != null || answers.isNotEmpty() ||
@@ -923,7 +1111,7 @@ fun ClassroomDialog(
             teacherCaption(cleanAnswer)
             if (extracted.actions.isEmpty()) {
                 if (prefs.classroomVoiceEnabled &&
-                    !speaker.engineFailed
+                    speaker.canSpeak
                 ) {
                     speaker.speakTracked(cleanAnswer) { }
                 }
@@ -1869,7 +2057,20 @@ fun ClassroomDialog(
                             }
                         },
                     )
-                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "同学语音",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Switch(
+                        checked = prefs.classmateVoiceEnabled,
+                        onCheckedChange = { checked ->
+                            viewModel.updatePrefs {
+                                it.copy(
+                                    classmateVoiceEnabled = checked,
+                                )
+                            }
+                        },
+                    )
                     Text(
                         text = when {
                             awaitingAnswer -> "轮到你回答"
@@ -1885,6 +2086,11 @@ fun ClassroomDialog(
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        // Shrinks/ellipsizes on narrow screens so the
+                        // three voice switches never overflow the row.
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
 

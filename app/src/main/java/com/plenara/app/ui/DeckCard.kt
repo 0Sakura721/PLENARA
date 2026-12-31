@@ -98,6 +98,8 @@ import kotlinx.coroutines.withContext
 fun DeckCard(
     deck: DeckData,
     modifier: Modifier = Modifier,
+    /** Stored deck id when known (deck library); 0 for inline decks. */
+    deckId: Long = 0L,
     onAskAbout: ((String) -> Unit)? = null,
     /** v0.13: non-null enables the 进入课堂 (classroom mode) entry. */
     viewModel: PlenaraViewModel? = null,
@@ -315,6 +317,7 @@ fun DeckCard(
             deck = deck,
             viewModel = viewModel,
             onDismiss = { showClassroom = false },
+            deckId = deckId,
         )
     }
 
@@ -1288,7 +1291,7 @@ private fun deckToHtml(deck: DeckData): String {
         )
         appendLine("</head><body>")
         appendLine("<h1>${escapeHtml(title)}</h1>")
-        appendLine("<div class=\"meta\">共 ${deck.slides.size} 页 · PLENARA 讲义</div>")
+        appendLine("<div class=\"meta\">共 ${deck.slides.size} 页 · COGNARA 讲义</div>")
         deck.slides.forEachIndexed { slideIndex, slide ->
             appendLine("<section class=\"slide\">")
             appendLine(

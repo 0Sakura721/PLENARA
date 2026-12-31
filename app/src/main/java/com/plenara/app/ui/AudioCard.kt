@@ -22,6 +22,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.plenara.app.agent.AudioData
 import com.plenara.app.agent.AudioSegment
+import com.plenara.app.net.TtsModelConfig
 import java.util.Locale
 
 /**
@@ -41,11 +43,21 @@ import java.util.Locale
  * by segment through its own [TextToSpeech] engine. With two or more
  * speakers the voice alternates pitch/rate so the dialogue stays distinct.
  * Tapping a segment plays from there.
+ *
+ * When [modelConfig] enables model TTS, segments are synthesized through
+ * the model endpoint instead (single configured voice; pitch alternation
+ * does not apply) and any failure falls back to the system engine with a
+ * visible disclosure row.
  */
 @Composable
-fun AudioCard(audio: AudioData, modifier: Modifier = Modifier) {
+fun AudioCard(
+    audio: AudioData,
+    modifier: Modifier = Modifier,
+    modelConfig: TtsModelConfig? = null,
+) {
     val context = LocalContext.current
     val speaker = remember(audio) { SegmentSpeaker(context, audio.segments) }
+    SideEffect { speaker.modelConfig = modelConfig }
     DisposableEffect(speaker) {
         onDispose { speaker.shutdown() }
     }
@@ -98,6 +110,14 @@ fun AudioCard(audio: AudioData, modifier: Modifier = Modifier) {
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
             )
+
+            speaker.fallbackReason?.let { reason ->
+                Text(
+                    text = reason,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
 
             if (total == 0) {
                 Text(
@@ -220,6 +240,36 @@ private class SegmentSpeaker(
     context: Context,
     private val segments: List<AudioSegment>,
 ) {
+    private val appContext = context.applicationContext
+
+    /**
+     * Model-TTS slot; when configured, segments play through a
+     * [TtsSpeaker] (which itself falls back to the system engine with
+     * disclosure) instead of this class's own engine.
+     */
+    var modelConfig: TtsModelConfig? = null
+        set(value) {
+            field = value
+            modelSpeaker?.modelConfig = value
+        }
+
+    private var modelSpeaker: TtsSpeaker? = null
+
+    private val modelActive: Boolean
+        get() = modelConfig?.isModelConfigured == true
+
+    /** Fallback disclosure from the model path, for the card UI. */
+    val fallbackReason: String?
+        get() = modelSpeaker?.fallbackReason
+
+    private fun obtainModelSpeaker(): TtsSpeaker =
+        modelSpeaker ?: TtsSpeaker(appContext).also { created ->
+            created.modelConfig = modelConfig
+            created.onModelLoadingChanged = { loading ->
+                if (playing) isPreparing = loading
+            }
+            modelSpeaker = created
+        }
     var currentIndex by mutableStateOf(0)
         private set
     var isPlaying by mutableStateOf(false)
@@ -230,8 +280,11 @@ private class SegmentSpeaker(
         private set
     var isPreparing by mutableStateOf(false)
         private set
-    var engineFailed by mutableStateOf(false)
-        private set
+    private var engineFailedState by mutableStateOf(false)
+
+    /** System-engine failure only matters when model TTS is not active. */
+    val engineFailed: Boolean
+        get() = engineFailedState && !modelActive
 
     @Volatile
     private var ready = false
@@ -285,7 +338,7 @@ private class SegmentSpeaker(
                 }
             }
         } else {
-            engineFailed = true
+            engineFailedState = true
             pendingPlay = false
             isPreparing = false
             updatePlayingState(false)
@@ -312,6 +365,7 @@ private class SegmentSpeaker(
         if (segments.isEmpty()) return
         invalidateUtterance()
         tts?.stop()
+        modelSpeaker?.stop()
         currentIndex = index.coerceIn(0, segments.lastIndex)
         isFinished = false
         isPaused = false
@@ -326,6 +380,7 @@ private class SegmentSpeaker(
         pendingPlay = false
         isPreparing = false
         tts?.stop()
+        modelSpeaker?.stop()
     }
 
     fun stop() {
@@ -337,6 +392,7 @@ private class SegmentSpeaker(
         isPreparing = false
         currentIndex = 0
         tts?.stop()
+        modelSpeaker?.stop()
     }
 
     fun shutdown() {
@@ -347,11 +403,13 @@ private class SegmentSpeaker(
         tts?.stop()
         tts?.shutdown()
         tts = null
+        modelSpeaker?.shutdown()
+        modelSpeaker = null
     }
 
     private fun startPlayback() {
         updatePlayingState(true)
-        if (ready) {
+        if (modelActive || ready) {
             speakCurrent()
         } else {
             // Engine still initializing: queue the request.
@@ -361,6 +419,10 @@ private class SegmentSpeaker(
     }
 
     private fun speakCurrent() {
+        if (modelActive) {
+            speakCurrentWithModel()
+            return
+        }
         val engine = tts ?: return
         var index = currentIndex
         var clean = ""
@@ -397,6 +459,48 @@ private class SegmentSpeaker(
         if (result == TextToSpeech.ERROR) {
             // No listener callback will follow; advance past this segment.
             onUtteranceEnded(utteranceId)
+        }
+    }
+
+    private fun speakCurrentWithModel() {
+        var index = currentIndex
+        var clean = ""
+        while (index < segments.size) {
+            clean = plainTextForSpeech(segments[index].text)
+            if (clean.isNotBlank()) break
+            index++
+        }
+        if (index >= segments.size) {
+            finishPlayback()
+            return
+        }
+        currentIndex = index
+        val utteranceId = "plenara-audio-model-${++utteranceSeq}"
+        currentUtteranceId = utteranceId
+        isPreparing = true
+        obtainModelSpeaker().speakTracked(clean) { success ->
+            // TtsSpeaker only calls back for the live request; the id
+            // check additionally guards pause/stop races.
+            if (utteranceId != currentUtteranceId || !playing) {
+                return@speakTracked
+            }
+            isPreparing = false
+            if (!success) {
+                // Model and system fallback both failed: stop here
+                // rather than silently skipping the rest.
+                currentUtteranceId = null
+                updatePlayingState(false)
+                isPaused = true
+                return@speakTracked
+            }
+            currentUtteranceId = null
+            val next = currentIndex + 1
+            if (next >= segments.size) {
+                finishPlayback()
+            } else {
+                currentIndex = next
+                speakCurrent()
+            }
         }
     }
 

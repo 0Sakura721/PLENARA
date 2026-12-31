@@ -20,6 +20,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -29,16 +30,29 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.plenara.app.DeckUndoUiState
+import com.plenara.app.agent.DeckData
+import com.plenara.app.agent.SlideData
+import com.plenara.app.agent.VideoExport
+import com.plenara.app.agent.VideoExportResult
+import com.plenara.app.agent.VideoPlan
 import com.plenara.app.data.DeckEntity
 import com.plenara.app.data.DeckStatus
+import com.plenara.app.net.TtsClient
+import com.plenara.app.net.TtsModelConfig
+import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -64,6 +78,10 @@ import org.json.JSONArray
  *
  * [busyPage] 为正在重生成的 (deckId, pageIndex)，该页按钮禁用并
  * 显示「生成中…」，避免重复触发。
+ *
+ * v0.19 导出视频：每张卡可把讲义导出为 MP4（agent.VideoExport）。
+ * [ttsModelConfig] 配置了模型语音时逐页合成旁白并混入音轨；未配置时
+ * 导出无声 MP4，确认框与结果都会明示，不会假装有旁白。
  */
 @Composable
 fun DeckLibraryUi(
@@ -86,6 +104,7 @@ fun DeckLibraryUi(
         deckId: Long, sectionIndex: Int, title: String, goal: String,
     ) -> Unit = { _, _, _, _ -> },
     onResumeDeck: (deckId: Long) -> Unit = {},
+    ttsModelConfig: TtsModelConfig? = null,
     modifier: Modifier = Modifier,
 ) {
     var expandedId by remember { mutableStateOf<Long?>(null) }
@@ -155,6 +174,7 @@ fun DeckLibraryUi(
                     onEditOutlineSection(deck.id, sectionIndex, title, goal)
                 },
                 onResume = { onResumeDeck(deck.id) },
+                ttsModelConfig = ttsModelConfig,
             )
         }
     }
@@ -210,6 +230,7 @@ private fun DeckLibraryCard(
         sectionIndex: Int, title: String, goal: String,
     ) -> Unit = { _, _, _ -> },
     onResume: () -> Unit = {},
+    ttsModelConfig: TtsModelConfig? = null,
 ) {
     // 页面优先；尚无页面时展示大纲条目（大纲先行阶段也能重排/逐页生成）。
     val pageEntries = remember(deck.pagesJson) {
@@ -229,6 +250,12 @@ private fun DeckLibraryCard(
     }
     val remainingSections = (outlineTitles.size - pageTitles.size)
         .coerceAtLeast(0)
+    var videoExportState by remember(deck.id) {
+        mutableStateOf<VideoExportUiState>(VideoExportUiState.Idle)
+    }
+    var videoExportJob by remember(deck.id) { mutableStateOf<Job?>(null) }
+    val exportScope = rememberCoroutineScope()
+    val exportContext = LocalContext.current
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -364,6 +391,14 @@ private fun DeckLibraryCard(
                     Text("继续生成剩余 $remainingSections 节")
                 }
             }
+            if (pageTitles.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = { videoExportState = VideoExportUiState.Confirm },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("导出视频（MP4）")
+                }
+            }
 
             if (expanded && entryTitles.isNotEmpty()) {
                 HorizontalDivider(
@@ -437,6 +472,50 @@ private fun DeckLibraryCard(
                 )
             }
         }
+    }
+
+    if (videoExportState != VideoExportUiState.Idle) {
+        VideoExportDialog(
+            state = videoExportState,
+            narrationConfigured = ttsModelConfig?.isModelConfigured == true,
+            onDismiss = {
+                if (videoExportState !is VideoExportUiState.Running) {
+                    videoExportState = VideoExportUiState.Idle
+                }
+            },
+            onConfirm = {
+                videoExportJob = exportScope.launch {
+                    videoExportState = VideoExportUiState.Running(0f, "准备导出")
+                    try {
+                        val result = exportDeckVideo(
+                            context = exportContext,
+                            deckTitle = deck.title,
+                            pages = pageEntries,
+                            ttsModelConfig = ttsModelConfig,
+                        ) { fraction, stage ->
+                            videoExportState =
+                                VideoExportUiState.Running(fraction, stage)
+                        }
+                        videoExportState = VideoExportUiState.Done(result)
+                    } catch (e: CancellationException) {
+                        videoExportState = VideoExportUiState.Idle
+                        throw e
+                    } catch (e: Exception) {
+                        videoExportState = VideoExportUiState.Failed(
+                            e.message ?: "视频导出失败",
+                        )
+                    }
+                }
+            },
+            onCancel = { videoExportJob?.cancel() },
+            onShare = { result ->
+                val chooser = android.content.Intent.createChooser(
+                    VideoExport.shareIntent(exportContext, result.file),
+                    "分享讲义视频",
+                )
+                exportContext.startActivity(chooser)
+            },
+        )
     }
 
     pendingDeletePage?.let { index ->
@@ -712,3 +791,190 @@ private fun deckLibraryDateText(timestamp: Long): String =
     } else {
         SimpleDateFormat("M月d日 HH:mm", Locale.CHINA).format(Date(timestamp))
     }
+
+/** Local UI state for one deck card's MP4 export. */
+private sealed interface VideoExportUiState {
+    data object Idle : VideoExportUiState
+    data object Confirm : VideoExportUiState
+    data class Running(val fraction: Float, val stage: String) :
+        VideoExportUiState
+
+    data class Done(val result: VideoExportResult) : VideoExportUiState
+    data class Failed(val message: String) : VideoExportUiState
+}
+
+@Composable
+private fun VideoExportDialog(
+    state: VideoExportUiState,
+    narrationConfigured: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+    onShare: (VideoExportResult) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("导出视频（MP4）") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                when (state) {
+                    VideoExportUiState.Confirm -> Text(
+                        text = if (narrationConfigured) {
+                            "将逐页合成模型语音旁白，导出 1280×720 MP4。" +
+                                "页数越多耗时越长，导出期间请勿关闭应用。"
+                        } else {
+                            "未配置模型语音，本次导出为无声 MP4（仅画面）。" +
+                                "在设置中启用模型语音后，导出可带旁白。"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+
+                    is VideoExportUiState.Running -> {
+                        Text(
+                            text = state.stage,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        LinearProgressIndicator(
+                            progress = { state.fraction.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = "${(state.fraction * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    is VideoExportUiState.Done -> {
+                        Text(
+                            text = "已导出 ${state.result.slideCount} 页，" +
+                                "时长约 ${state.result.durationMs / 1000} 秒" +
+                                if (state.result.hasAudio) {
+                                    "，含旁白音轨。"
+                                } else {
+                                    "，无声版。"
+                                },
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        state.result.disclosure?.let { disclosure ->
+                            Text(
+                                text = disclosure,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+
+                    is VideoExportUiState.Failed -> Text(
+                        text = state.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+
+                    VideoExportUiState.Idle -> Unit
+                }
+            }
+        },
+        confirmButton = {
+            when (state) {
+                VideoExportUiState.Confirm -> TextButton(onClick = onConfirm) {
+                    Text("开始导出")
+                }
+
+                is VideoExportUiState.Running ->
+                    TextButton(onClick = onCancel) { Text("取消导出") }
+
+                is VideoExportUiState.Done -> TextButton(
+                    onClick = { onShare(state.result) },
+                ) { Text("分享视频") }
+
+                is VideoExportUiState.Failed ->
+                    TextButton(onClick = onConfirm) { Text("重试") }
+
+                VideoExportUiState.Idle -> Unit
+            }
+        },
+        dismissButton = {
+            if (state !is VideoExportUiState.Running) {
+                TextButton(onClick = onDismiss) { Text("关闭") }
+            }
+        },
+    )
+}
+
+/**
+ * Builds the deck, synthesizes per-slide narration when model TTS is
+ * configured (failures degrade that slide to silence and are disclosed
+ * by [VideoExport]), then encodes the MP4 into the shareable cache dir.
+ */
+private suspend fun exportDeckVideo(
+    context: android.content.Context,
+    deckTitle: String,
+    pages: List<DeckPageEntry>,
+    ttsModelConfig: TtsModelConfig?,
+    onProgress: (Float, String) -> Unit,
+): VideoExportResult {
+    val deck = DeckData(
+        title = deckTitle,
+        slides = pages.map { page ->
+            SlideData(title = page.title, body = page.body, note = page.note)
+        },
+    )
+    val config = ttsModelConfig?.takeIf { it.isModelConfigured }
+    val audioFiles: List<File?>
+    var truncatedNarration = 0
+    if (config == null) {
+        audioFiles = List(deck.slides.size) { null }
+    } else {
+        val client = TtsClient()
+        val cacheDir = File(context.cacheDir, "tts-cache")
+        audioFiles = deck.slides.mapIndexed { index, slide ->
+            val narration = VideoPlan.narrationFor(slide)
+            onProgress(
+                0.3f * index / deck.slides.size.coerceAtLeast(1),
+                "合成旁白 ${index + 1} / ${deck.slides.size}",
+            )
+            if (narration.isBlank()) {
+                null
+            } else {
+                if (narration.length > 4096) truncatedNarration++
+                try {
+                    client.synthesizeToFile(
+                        config,
+                        narration.take(4096),
+                        cacheDir,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+            }
+        }
+    }
+    val result = VideoExport.export(
+        deck = deck,
+        outputDir = VideoExport.exportDir(context),
+        audioFiles = audioFiles,
+        silentReason = if (config == null) {
+            "未配置模型语音，本视频为无声版（仅画面）"
+        } else {
+            "模型语音旁白合成失败，本视频为无声版（仅画面）"
+        },
+    ) { fraction, stage ->
+        onProgress(
+            if (config == null) fraction else 0.3f + 0.7f * fraction,
+            stage,
+        )
+    }
+    return if (truncatedNarration > 0) {
+        result.copy(
+            disclosure = listOfNotNull(
+                result.disclosure,
+                "$truncatedNarration 页讲授词过长，旁白仅合成前 4096 字",
+            ).joinToString("；"),
+        )
+    } else {
+        result
+    }
+}
