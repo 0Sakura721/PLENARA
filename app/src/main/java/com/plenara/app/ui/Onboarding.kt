@@ -56,7 +56,7 @@ private data class OnboardingPage(
 
 private val onboardingPages = listOf(
     OnboardingPage(
-        title = "欢迎来到 PLENARA",
+        title = "欢迎来到 COGNARA",
         body = "一个人学，也可以学得很满。没有班级进度催着你走，模型的能力全部用在你的问题、你的节奏和你的目标上。",
         hint = "想到什么，就从什么开始。",
     ),

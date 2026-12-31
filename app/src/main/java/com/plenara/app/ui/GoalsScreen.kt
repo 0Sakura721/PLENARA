@@ -69,6 +69,8 @@ fun GoalsScreen(
     onGeneratePlan: (GoalEntity) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val prefs by viewModel.prefs.collectAsState()
+    val s = Strings.of(prefs.language)
     val goals by viewModel.goals.collectAsState()
     val concepts by viewModel.concepts.collectAsState()
     val decks by viewModel.decks.collectAsState()
@@ -103,6 +105,7 @@ fun GoalsScreen(
     AdaptiveCenter(maxWidth = 980.dp, modifier = modifier) {
         when (page) {
             GoalPage.LIST -> GoalListPage(
+                s = s,
                 active = active,
                 completed = completed,
                 masteryByConcept = masteryByConcept,
@@ -121,6 +124,7 @@ fun GoalsScreen(
                 if (selected == null) {
                     // 目标刚被删除/归档：回列表而不是白屏。
                     GoalListPage(
+                        s = s,
                         active = active,
                         completed = completed,
                         masteryByConcept = masteryByConcept,
@@ -240,6 +244,7 @@ fun GoalsScreen(
 @Composable
 private fun GoalListPage(
     active: List<GoalEntity>,
+    s: AppStrings = Strings.zh,
     completed: List<GoalEntity>,
     masteryByConcept: Map<String, Double>,
     onBack: () -> Unit,
@@ -249,12 +254,13 @@ private fun GoalListPage(
     val now = remember(active, completed) { System.currentTimeMillis() }
     Column(modifier = Modifier.fillMaxSize()) {
         PTopBar(
-            title = "目标",
-            subtitle = "追踪中 ${active.size} · 已完成 ${completed.size}",
+            title = s.goalsTitle,
+            subtitle = "${s.goalsTracking} ${active.size} · " +
+                "${s.goalsCompleted} ${completed.size}",
             onBack = onBack,
             actions = {
                 Button(onClick = { onCreate(Goals.DEFAULT_CATEGORY) }) {
-                    Text("新建目标")
+                    Text(s.goalsNew)
                 }
             },
         )
@@ -265,7 +271,7 @@ private fun GoalListPage(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "tracking-title") {
-                GoalSectionTitle("追踪中")
+                GoalSectionTitle(s.goalsTracking)
             }
             if (active.isEmpty()) {
                 item(key = "tracking-empty") {
@@ -290,7 +296,7 @@ private fun GoalListPage(
                 }
             }
             item(key = "create-title") {
-                GoalSectionTitle("创建目标")
+                GoalSectionTitle(s.goalsCreate)
             }
             item(key = "create-categories") {
                 FlowRow(
@@ -331,7 +337,7 @@ private fun GoalListPage(
             }
             if (completed.isNotEmpty()) {
                 item(key = "completed-title") {
-                    GoalSectionTitle("已完成")
+                    GoalSectionTitle(s.goalsCompleted)
                 }
                 items(completed, key = { "done-" + it.id }) { goal ->
                     GoalCard(
@@ -1010,6 +1016,7 @@ private fun GoalFormPage(
 @Composable
 fun GoalsEntryCard(
     goals: List<GoalEntity>,
+    s: AppStrings = Strings.zh,
     onOpenGoals: () -> Unit,
     onToggleSubtask: (goalId: Long, subtaskId: String) -> Unit,
     modifier: Modifier = Modifier,
@@ -1047,7 +1054,7 @@ fun GoalsEntryCard(
                 )
             }
             Text(
-                if (activeCount > 0) "查看全部 ›" else "创建目标 ›",
+                if (activeCount > 0) "查看全部 ›" else "${s.goalsCreate} ›",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.primary,

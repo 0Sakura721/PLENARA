@@ -24,7 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -282,7 +282,10 @@ fun PblProjectDetail(
 
             if (project.stage != PblStage.REVIEW && project.stage != PblStage.DONE) {
                 item(key = "pbl_add_milestone") {
-                    PblAddMilestoneForm(onAdd = onAddMilestone)
+                    PblAddMilestoneForm(
+                        projectId = project.id,
+                        onAdd = onAddMilestone,
+                    )
                 }
             }
 
@@ -575,7 +578,9 @@ private fun PblTextEditor(
     minLines: Int,
     onSave: (String) -> Unit,
 ) {
-    var text by remember(editorKey) { mutableStateOf(initial) }
+    // v0.19: unsaved edits survive rotation/process death,
+    // keyed per project/milestone so they never bleed across.
+    var text by rememberSaveable(editorKey) { mutableStateOf(initial) }
     Column {
         OutlinedTextField(
             value = text,
@@ -604,7 +609,7 @@ private fun PblCodeEditor(
     onSave: (String) -> Unit,
     onRun: (String) -> Unit,
 ) {
-    var code by remember(editorKey) { mutableStateOf(initial) }
+    var code by rememberSaveable(editorKey) { mutableStateOf(initial) }
     Column {
         OutlinedTextField(
             value = code,
@@ -639,9 +644,12 @@ private fun PblCodeEditor(
 }
 
 @Composable
-private fun PblAddMilestoneForm(onAdd: (title: String, detail: String) -> Unit) {
-    var title by remember { mutableStateOf("") }
-    var detail by remember { mutableStateOf("") }
+private fun PblAddMilestoneForm(
+    projectId: String,
+    onAdd: (title: String, detail: String) -> Unit,
+) {
+    var title by rememberSaveable(projectId) { mutableStateOf("") }
+    var detail by rememberSaveable(projectId) { mutableStateOf("") }
     PCard(modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             PIcon(kind = PIconKind.Plus, color = MaterialTheme.colorScheme.growthColor, size = 18.dp)
@@ -757,8 +765,12 @@ private fun PblTitleGoalEditor(
     project: PblProject,
     onSave: (title: String, goal: String) -> Unit,
 ) {
-    var title by remember(project.id) { mutableStateOf(project.title) }
-    var goal by remember(project.id) { mutableStateOf(project.goal) }
+    var title by rememberSaveable(project.id) {
+        mutableStateOf(project.title)
+    }
+    var goal by rememberSaveable(project.id) {
+        mutableStateOf(project.goal)
+    }
     PCard(modifier = Modifier.fillMaxWidth()) {
         Text(
             "标题与目标",

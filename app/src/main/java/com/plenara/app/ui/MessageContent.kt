@@ -80,10 +80,12 @@ import com.plenara.app.agent.SimParser
 import com.plenara.app.agent.SimSpec
 import com.plenara.app.agent.MemoryParser
 import com.plenara.app.agent.QuizData
+import com.plenara.app.agent.QuizIdentity
 import com.plenara.app.agent.QuizResult
 import com.plenara.app.agent.ShortAnswerGrade
 import com.plenara.app.agent.TasksData
 import com.plenara.app.data.QuizAttemptEntity
+import com.plenara.app.net.TtsModelConfig
 import java.io.ByteArrayInputStream
 import java.io.File
 import org.json.JSONArray
@@ -138,7 +140,7 @@ private sealed interface Segment {
 // BoundedParseCache is defined once in Markdown.kt (same package).
 
 private val segmentCache = BoundedParseCache<List<Segment>>(128)
-private val quizCache = BoundedParseCache<QuizData?>(64)
+private val quizCache = BoundedParseCache<List<QuizData>>(64)
 private val cardsCache = BoundedParseCache<List<CardData>>(64)
 private val planCache = BoundedParseCache<PlanData?>(64)
 private val deckCache = BoundedParseCache<DeckData?>(64)
@@ -228,16 +230,25 @@ fun MessageContent(
     widgetsEnabled: Boolean = true,
     quizAttempt: QuizAttemptEntity? = null,
     planChecked: Set<Int> = emptySet(),
-    onQuizAnswer: (quiz: QuizData, selected: Int, correct: Boolean) -> Unit = { _, _, _ -> },
-    /** v0.12 unified quiz result (all types); fires once per answer. */
-    onQuizResult: ((result: QuizResult) -> Unit)? = null,
+    onQuizAnswer: (
+        identity: QuizIdentity,
+        quiz: QuizData,
+        selected: Int,
+        correct: Boolean,
+    ) -> Unit = { _, _, _, _ -> },
+    /**
+     * v0.12 unified quiz result (all types); fires once per answer.
+     * v0.19: carries the composite [QuizIdentity] so several
+     * questions in one message record independently.
+     */
+    onQuizResult: ((identity: QuizIdentity, result: QuizResult) -> Unit)? = null,
     /** v0.12 short-answer AI grading; null result degrades to self-grade. */
     onShortAnswerGrade: (suspend (
         quiz: QuizData,
         answer: String,
     ) -> ShortAnswerGrade?)? = null,
-    /** v0.12 restored graded result lookup for multiple/fill/short. */
-    restoredQuizResultFor: ((quiz: QuizData) -> QuizResult?)? = null,
+    /** v0.12 restored graded result lookup, per composite identity. */
+    restoredQuizResultFor: ((identity: QuizIdentity, quiz: QuizData) -> QuizResult?)? = null,
     /** v0.12 deck spotlight ask-about-element callback. */
     onAskAboutDeck: ((String) -> Unit)? = null,
     /** v0.13: enables 进入课堂 on deck cards when non-null. */
@@ -256,15 +267,34 @@ fun MessageContent(
      * plenara-image "存资料库". Null = copy into filesDir/plenara-library.
      */
     onSaveImageToLibrary: ((path: String, prompt: String) -> Unit)? = null,
+    /** v0.19 model-TTS config for audio cards; null = system voice. */
+    ttsModelConfig: TtsModelConfig? = null,
 ) {
     val segments = remember(raw) { parseSegmentsCached(raw) }
+    // v0.19: questionIndex runs across ALL quiz blocks in the
+    // message (and across questions inside one block), so every
+    // question gets a distinct composite identity. Parse results
+    // are cached, so this walk is cheap on recomposition.
+    val quizStartIndices = remember(segments) {
+        val starts = HashMap<Int, Int>()
+        var next = 0
+        segments.forEachIndexed { index, segment ->
+            if (segment is Segment.Quiz) {
+                starts[index] = next
+                next += quizCache.getOrPut(segment.body) {
+                    BlockParser.parseQuizzes(segment.body)
+                }.size
+            }
+        }
+        starts
+    }
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         ToolCallChips(toolCallsJson)
         AttachmentIndicator(attachmentPath, attachmentKind)
-        segments.forEach { segment ->
+        segments.forEachIndexed { segmentIndex, segment ->
             when (segment) {
                 is Segment.Plain -> MarkdownText(
                     text = segment.text,
@@ -282,23 +312,49 @@ fun MessageContent(
                 }
 
                 is Segment.Quiz -> {
-                    val quiz = remember(segment.body) {
-                        quizCache.getOrPut(segment.body) { BlockParser.parseQuiz(segment.body) }
+                    val quizzes = remember(segment.body) {
+                        quizCache.getOrPut(segment.body) {
+                            BlockParser.parseQuizzes(segment.body)
+                        }
                     }
-                    if (quiz != null) {
-                        // Key state by message so recycled bubbles don't leak answers.
-                        key(messageId) {
-                            QuizCard(
-                                quiz = quiz,
-                                attempt = quizAttempt,
-                                onAnswer = { selected, correct, _ ->
-                                    onQuizAnswer(quiz, selected, correct)
-                                },
-                                onResult = onQuizResult,
-                                onShortAnswerGrade = onShortAnswerGrade,
-                                restoredResult = restoredQuizResultFor?.invoke(quiz),
-                                modifier = Modifier.padding(vertical = 4.dp),
+                    if (quizzes.isNotEmpty()) {
+                        val startIndex = quizStartIndices[segmentIndex] ?: 0
+                        quizzes.forEachIndexed { offset, quiz ->
+                            val identity = QuizIdentity.of(
+                                messageId,
+                                startIndex + offset,
+                                quiz,
                             )
+                            // Composite key: recycled bubbles and
+                            // sibling questions never share answer
+                            // state (the old key(messageId) collided
+                            // for every question in the message).
+                            key(identity.key) {
+                                QuizCard(
+                                    quiz = quiz,
+                                    // Legacy attempt row is keyed by
+                                    // message only: it can only ever
+                                    // describe the first question.
+                                    attempt = if (identity.questionIndex == 0) {
+                                        quizAttempt
+                                    } else {
+                                        null
+                                    },
+                                    identityKey = identity.key,
+                                    onAnswer = { selected, correct, _ ->
+                                        onQuizAnswer(
+                                            identity, quiz, selected, correct,
+                                        )
+                                    },
+                                    onResult = { result ->
+                                        onQuizResult?.invoke(identity, result)
+                                    },
+                                    onShortAnswerGrade = onShortAnswerGrade,
+                                    restoredResult = restoredQuizResultFor
+                                        ?.invoke(identity, quiz),
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                )
+                            }
                         }
                     } else {
                         CodeBlock(language = "plenara-quiz", code = segment.body)
@@ -357,7 +413,11 @@ fun MessageContent(
                         audioCache.getOrPut(segment.body) { BlockParser.parseAudio(segment.body) }
                     }
                     if (audio != null) {
-                        AudioCard(audio = audio, modifier = Modifier.padding(vertical = 4.dp))
+                        AudioCard(
+                            audio = audio,
+                            modifier = Modifier.padding(vertical = 4.dp),
+                            modelConfig = ttsModelConfig,
+                        )
                     } else {
                         CodeBlock(language = "plenara-audio", code = segment.body)
                     }

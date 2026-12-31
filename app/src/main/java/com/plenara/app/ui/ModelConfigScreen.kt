@@ -54,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -83,7 +84,10 @@ import com.plenara.app.data.ProviderTemplates
 import com.plenara.app.data.ThinkingRule
 import com.plenara.app.data.matchThinkingRule
 import com.plenara.app.data.modelList
+import com.plenara.app.data.ModelParamSettings
 import com.plenara.app.data.normalizeBaseUrl
+import com.plenara.app.data.providerProfileFromStoredJson
+import com.plenara.app.data.toStoredJson
 import com.plenara.app.data.resolvedChatUrl
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -93,6 +97,47 @@ import kotlin.math.roundToInt
 import org.json.JSONObject
 
 private const val NEW_CONFIG_TARGET = "__new_config__"
+
+/**
+ * v0.19 rotation/process-death saver for the config draft: the
+ * stored JSON form (keys stay Keystore-encrypted, never plaintext)
+ * round-trips the whole profile. Plaintext key inputs are NOT
+ * saved anywhere — they must be retyped after rotation, by design.
+ */
+private val ProviderProfileSaver =
+    Saver<androidx.compose.runtime.MutableState<ProviderProfile>, String>(
+        save = { it.value.toStoredJson().toString() },
+        restore = { json ->
+            mutableStateOf(
+                runCatching {
+                    providerProfileFromStoredJson(
+                        JSONObject(json),
+                        ModelParamSettings(),
+                    )
+                }.getOrNull() ?: defaultNewProfile(),
+            )
+        },
+    )
+
+/** Nullable-baseline variant: "" means no baseline (new draft). */
+private val NullableProfileSaver =
+    Saver<androidx.compose.runtime.MutableState<ProviderProfile?>, String>(
+        save = { it.value?.toStoredJson()?.toString().orEmpty() },
+        restore = { json ->
+            mutableStateOf(
+                if (json.isEmpty()) {
+                    null
+                } else {
+                    runCatching {
+                        providerProfileFromStoredJson(
+                            JSONObject(json),
+                            ModelParamSettings(),
+                        )
+                    }.getOrNull()
+                },
+            )
+        },
+    )
 
 /** A fresh config prefilled from the DeepSeek Flash template. */
 private fun defaultNewProfile(): ProviderProfile {
@@ -141,12 +186,22 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
     // also covers the brief moment before preferences load: an untouched
     // auto-created draft is swapped for the real active config below).
     val initialProfile = remember { prefs.activeProfile() }
-    var draft by remember {
+    // v0.19: draft/baseline/flags survive rotation and process
+    // death via rememberSaveable (stored-JSON saver above). The
+    // prefs-sync effect below only merges secret/status fields
+    // into a restored draft, never clobbers edits.
+    var draft by rememberSaveable(stateSaver = ProviderProfileSaver) {
         mutableStateOf(initialProfile ?: defaultNewProfile())
     }
-    var baseline by remember { mutableStateOf(initialProfile) }
-    var isNewDraft by remember { mutableStateOf(initialProfile == null) }
-    var autoNewDraft by remember { mutableStateOf(initialProfile == null) }
+    var baseline by rememberSaveable(stateSaver = NullableProfileSaver) {
+        mutableStateOf(initialProfile)
+    }
+    var isNewDraft by rememberSaveable {
+        mutableStateOf(initialProfile == null)
+    }
+    var autoNewDraft by rememberSaveable {
+        mutableStateOf(initialProfile == null)
+    }
     var apiKeyInput by remember { mutableStateOf("") }
     var poolKeyInputs by remember {
         mutableStateOf<Map<String, String>>(emptyMap())
@@ -154,11 +209,11 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
     var localMessage by remember { mutableStateOf<String?>(null) }
     var importExportMessage by remember { mutableStateOf<String?>(null) }
 
-    var pendingSwitch by remember { mutableStateOf<String?>(null) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
-    var showRename by remember { mutableStateOf(false) }
-    var renameInput by remember { mutableStateOf("") }
-    var showModelPicker by remember { mutableStateOf(false) }
+    var pendingSwitch by rememberSaveable { mutableStateOf<String?>(null) }
+    var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
+    var showRename by rememberSaveable { mutableStateOf(false) }
+    var renameInput by rememberSaveable { mutableStateOf("") }
+    var showModelPicker by rememberSaveable { mutableStateOf(false) }
     var includeKeys by rememberSaveable { mutableStateOf(false) }
     var pendingExportWarning by remember { mutableStateOf<String?>(null) }
     val pendingFileExport = remember {
@@ -364,7 +419,7 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
             "share" -> viewModel.exportConfigs(includeKeys, draft.id) { json ->
                 val shareIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, "PLENARA 模型配置：${draft.name}")
+                    putExtra(Intent.EXTRA_SUBJECT, "COGNARA 模型配置：${draft.name}")
                     putExtra(Intent.EXTRA_TEXT, json)
                 }
                 context.startActivity(
@@ -396,7 +451,7 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
         McCard(title = "选择模型配置",
             icon = PIconKind.Sliders) {
             Text(
-                "PLENARA 使用你自己的密钥，连接任意兼容 OpenAI 接口的服务商。" +
+                "COGNARA 使用你自己的密钥，连接任意兼容 OpenAI 接口的服务商。" +
                     "每套配置独立保存端点、模型、参数与密钥；密钥经系统密钥库" +
                     "加密，只保存在本机，只发送给你填写的接口地址。",
                 style = MaterialTheme.typography.bodyMedium,
@@ -2564,7 +2619,7 @@ private fun McIntField(
     modifier: Modifier = Modifier.fillMaxWidth(),
     onValueChange: (Int) -> Unit,
 ) {
-    var text by remember(label) { mutableStateOf(value.toString()) }
+    var text by rememberSaveable(label) { mutableStateOf(value.toString()) }
     var focused by remember(label) { mutableStateOf(false) }
     LaunchedEffect(value, focused) {
         if (!focused && text.toIntOrNull() != value) {
@@ -2609,7 +2664,9 @@ private fun McDoubleField(
     modifier: Modifier = Modifier,
     onValueChange: (Double) -> Unit,
 ) {
-    var text by remember(label) { mutableStateOf(formatDouble(value)) }
+    var text by rememberSaveable(label) {
+        mutableStateOf(formatDouble(value))
+    }
     var focused by remember(label) { mutableStateOf(false) }
     LaunchedEffect(value, focused) {
         if (!focused && text.toDoubleOrNull() != value) {
@@ -2647,7 +2704,7 @@ private fun McStopField(
         .map { it.trim() }
         .filter { it.isNotEmpty() }
 
-    var text by remember { mutableStateOf(value.joinToString("\n")) }
+    var text by rememberSaveable { mutableStateOf(value.joinToString("\n")) }
     var focused by remember { mutableStateOf(false) }
     LaunchedEffect(value, focused) {
         if (!focused && parse(text) != value) {
