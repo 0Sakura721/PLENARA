@@ -13,8 +13,8 @@ android {
         applicationId = "com.plenara.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 38
-        versionName = "0.18.0"
+        versionCode = 39
+        versionName = "0.19.0"
     }
 
     // Fixed signing (v0.13.1): credentials come from the environment only
@@ -122,6 +122,8 @@ dependencies {
     ksp(libs.androidx.room.compiler)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.okhttp)
+    // Feed periodic background generation (v0.19.0).
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation(libs.kotlinx.coroutines.android)
     testImplementation("junit:junit:4.13.2")
     // Robolectric 4.14.1: compatible with AGP 8.7 / Kotlin 2.0 / SDK 35.
