@@ -190,10 +190,10 @@ fun ModelConfigSection(viewModel: PlenaraViewModel, prefs: AppPreferences) {
     // death via rememberSaveable (stored-JSON saver above). The
     // prefs-sync effect below only merges secret/status fields
     // into a restored draft, never clobbers edits.
-    var draft by rememberSaveable(stateSaver = ProviderProfileSaver) {
+    var draft by rememberSaveable(saver = ProviderProfileSaver) {
         mutableStateOf(initialProfile ?: defaultNewProfile())
     }
-    var baseline by rememberSaveable(stateSaver = NullableProfileSaver) {
+    var baseline by rememberSaveable(saver = NullableProfileSaver) {
         mutableStateOf(initialProfile)
     }
     var isNewDraft by rememberSaveable {

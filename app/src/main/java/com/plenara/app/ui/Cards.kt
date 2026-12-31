@@ -196,7 +196,7 @@ fun QuizCard(
     var shortPhase by rememberSaveable(
         identityKey,
         restoredResult?.score,
-        stateSaver = ShortPhaseSaver,
+        saver = ShortPhaseSaver,
     ) {
         mutableStateOf(
             if (restoredResult != null) ShortPhase.DONE else ShortPhase.EDITING,
