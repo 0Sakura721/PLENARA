@@ -51,13 +51,13 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
             <!-- Shared text from other apps. -->
-            <intent-filter android:label="用 PLENARA 学习">
+            <intent-filter android:label="用 COGNARA 学习">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
             <!-- Shared images from other apps. -->
-            <intent-filter android:label="用 PLENARA 学习">
+            <intent-filter android:label="用 COGNARA 学习">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="image/*" />
@@ -72,8 +72,8 @@
                     android:scheme="plenara"
                     android:host="mcp-oauth" />
             </intent-filter>
-            <!-- "用 PLENARA 学习" in the text-selection toolbar. -->
-            <intent-filter android:label="用 PLENARA 学习">
+            <!-- "用 COGNARA 学习" in the text-selection toolbar. -->
+            <intent-filter android:label="用 COGNARA 学习">
                 <action android:name="android.intent.action.PROCESS_TEXT" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
@@ -109,7 +109,7 @@
         <receiver
             android:name=".widget.PlenaraWidgetProvider"
             android:exported="true"
-            android:label="PLENARA 学习">
+            android:label="COGNARA 学习"
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
