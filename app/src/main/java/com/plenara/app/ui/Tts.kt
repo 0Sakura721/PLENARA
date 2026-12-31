@@ -143,8 +143,7 @@ class TtsSpeaker(context: Context) {
         speechRate = rate.coerceIn(0.5f, 2f)
         if (ready) tts?.setSpeechRate(speechRate)
         runCatching {
-            player?.playbackParams =
-                player?.playbackParams?.setSpeed(speechRate)
+            player?.let { it.playbackParams = it.playbackParams.setSpeed(speechRate) }
         }
     }
 

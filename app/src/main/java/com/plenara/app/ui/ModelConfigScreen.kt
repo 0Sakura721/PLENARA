@@ -84,7 +84,6 @@ import com.plenara.app.data.ProviderTemplates
 import com.plenara.app.data.ThinkingRule
 import com.plenara.app.data.matchThinkingRule
 import com.plenara.app.data.modelList
-import com.plenara.app.data.ModelParamSettings
 import com.plenara.app.data.normalizeBaseUrl
 import com.plenara.app.data.providerProfileFromStoredJson
 import com.plenara.app.data.toStoredJson

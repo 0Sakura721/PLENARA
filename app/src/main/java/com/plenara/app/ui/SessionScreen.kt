@@ -277,7 +277,7 @@ LaunchedEffect(currentSessionId, sessions) {
     if (draftOwnerKey == -1L && currentSessionId != null && isStreaming) {
         // 发送时新建的会话：发送后新打的内容归这个会话，
         // 由 ViewModel 把未建会话草稿认领过去，输入框不动。
-        input = viewModel.claimNewSessionDraft(currentSessionId)
+        input = viewModel.claimNewSessionDraft(ownerKey)
         draftOwnerKey = ownerKey
         return@LaunchedEffect
     }
