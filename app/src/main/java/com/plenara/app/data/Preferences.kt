@@ -320,6 +320,44 @@ data class AppPreferences(
     val feedAutoGenerate: Boolean = true,
     /** Last successful model generation time; 0 = never. */
     val feedLastGeneratedAt: Long = 0L,
+    // ---- v0.19: feed periodic / classroom resume / language / TTS ----
+    /**
+     * Background periodic feed generation (WorkManager, see
+     * agent.FeedWorker). Default on; the worker still no-ops until a
+     * model is configured, and never notifies.
+     */
+    val feedPeriodicEnabled: Boolean = true,
+    /** Periodic feed interval in hours, clamped to 1..168 on storage. */
+    val feedPeriodicHours: Int = 12,
+    /**
+     * In-progress classroom snapshot (shape owned by
+     * agent.ClassroomResumeCodec) so a lesson survives process death.
+     * Device-local progress incl. the learner's answers: stripped
+     * from every export/backup (see [forExport]).
+     */
+    val classroomResumeJson: String = "",
+    /** UI language tag, e.g. "zh" / "en"; blank stores as "zh". */
+    val language: String = "zh",
+    /**
+     * TTS engine mode: "system" (on-device) or a cloud/custom mode id
+     * owned by the TTS layer. No key is stored here: cloud TTS reuses
+     * the active provider profile's key.
+     */
+    val ttsMode: String = "system",
+    /**
+     * Cloud TTS endpoint base URL (blank = follow the provider
+     * profile). Stored with any userinfo / query / fragment removed
+     * so a pasted token can never persist or leave in an export.
+     */
+    val ttsBaseUrl: String = "",
+    /** Cloud TTS model id; blank = provider default. */
+    val ttsModel: String = "",
+    /** Cloud TTS voice name/id; blank = provider default. */
+    val ttsVoice: String = "",
+    /** User-cloned / custom voice id; blank = none. Not a credential. */
+    val ttsCustomVoiceId: String = "",
+    /** AI classmates are read aloud in the classroom (default on). */
+    val classmateVoiceEnabled: Boolean = true,
 ) {
     /** The active profile, falling back to the first one if the id is stale. */
     fun activeProfile(): ProviderProfile? =
@@ -388,6 +426,39 @@ data class AppPreferences(
             .filterValues { it != folderId },
     )
 
+    /**
+     * Copy safe to leave the device (export / backup payload): every
+     * key, password, PIN hash and device-local bookkeeping field is
+     * blanked, profile header values (which can carry credentials)
+     * are emptied, and the classroom resume snapshot (the learner's
+     * in-progress answers) is dropped. Callers that additionally
+     * strip custom-tool / MCP header values keep doing so on top.
+     * The v0.19 language / TTS fields carry no secret (cloud TTS
+     * reuses the profile key) and are exported as-is; [ttsBaseUrl]
+     * is already stored userinfo/query-free.
+     */
+    fun forExport(): AppPreferences = copy(
+        profiles = profiles.map { profile ->
+            profile.copy(
+                encryptedKey = "",
+                keyPool = profile.keyPool.map {
+                    it.copy(encryptedKey = "")
+                },
+                customHeaders = profile.customHeaders.map {
+                    it.copy(value = "")
+                },
+            )
+        },
+        searchEncryptedKey = "",
+        backupEncryptedPassword = "",
+        backupHistoryJson = "[]",
+        backupTreeUri = "",
+        webdavEncryptedPassword = "",
+        appLockPinHash = "",
+        classroomResumeJson = "",
+        ttsBaseUrl = cleanTtsBaseUrl(ttsBaseUrl),
+    )
+
     companion object {
         val DEFAULT_QUICK_PROMPTS: List<String> = listOf(
             "举个例子",
@@ -406,6 +477,51 @@ private const val MAX_SOURCE_FOLDER_ASSIGNMENTS = 2_000
 /** Trims / caps a stored model-slot profile id; non-strings become blank. */
 private fun cleanSlotProfileId(value: Any?): String =
     (value as? String)?.trim()?.take(128) ?: ""
+
+/** Periodic feed interval bounds (hours); WorkManager minimum is 15 min. */
+const val FEED_PERIODIC_MIN_HOURS = 1
+const val FEED_PERIODIC_MAX_HOURS = 168
+
+/** Caps a stored classroom resume snapshot; larger payloads are dropped. */
+private const val MAX_CLASSROOM_RESUME_CHARS = 32_768
+
+/** Language tag: trimmed, capped, blank falls back to Chinese. */
+private fun cleanLanguage(raw: String): String =
+    raw.trim().take(16).ifBlank { "zh" }
+
+/** TTS mode id: trimmed/lowercased, blank falls back to on-device. */
+private fun cleanTtsMode(raw: String): String =
+    raw.trim().lowercase().take(32).ifBlank { "system" }
+
+/**
+ * TTS endpoint for storage: trims, caps, and removes any userinfo,
+ * query string and fragment, so a pasted URL carrying a token can
+ * never persist in preferences or leave the device in an export.
+ * Scheme/host/path (incl. a trailing /v1) are kept verbatim.
+ */
+internal fun cleanTtsBaseUrl(raw: String): String {
+    var url = raw.trim().take(500)
+    url = url.substringBefore('#').substringBefore('?')
+    val schemeEnd = url.indexOf("://")
+    if (schemeEnd >= 0) {
+        val rest = url.substring(schemeEnd + 3)
+        val authority = rest.substringBefore('/')
+        if ('@' in authority) {
+            url = url.substring(0, schemeEnd + 3) +
+                authority.substringAfterLast('@') +
+                rest.substring(authority.length)
+        }
+    }
+    while (url.endsWith("/")) url = url.dropLast(1)
+    return url
+}
+
+/** Resume snapshot: kept only when it is a bounded JSON object. */
+private fun cleanClassroomResumeJson(raw: String): String {
+    val text = raw.trim()
+    if (text.isEmpty() || text.length > MAX_CLASSROOM_RESUME_CHARS) return ""
+    return if (runCatching { JSONObject(text) }.isSuccess) text else ""
+}
 
 /**
  * Normalizes a folder list for storage: trims, caps name/id length,
@@ -631,6 +747,26 @@ fun AppPreferences.toJson(): String {
     root.put("feedBrief", feedBrief.take(500))
     root.put("feedAutoGenerate", feedAutoGenerate)
     root.put("feedLastGeneratedAt", feedLastGeneratedAt.coerceAtLeast(0L))
+    // v0.19 feed periodic / classroom resume / language / TTS.
+    // None of these is a credential; ttsBaseUrl is stored token-free.
+    root.put("feedPeriodicEnabled", feedPeriodicEnabled)
+    root.put(
+        "feedPeriodicHours",
+        feedPeriodicHours.coerceIn(
+            FEED_PERIODIC_MIN_HOURS, FEED_PERIODIC_MAX_HOURS,
+        ),
+    )
+    root.put(
+        "classroomResumeJson",
+        cleanClassroomResumeJson(classroomResumeJson),
+    )
+    root.put("language", cleanLanguage(language))
+    root.put("ttsMode", cleanTtsMode(ttsMode))
+    root.put("ttsBaseUrl", cleanTtsBaseUrl(ttsBaseUrl))
+    root.put("ttsModel", ttsModel.trim().take(128))
+    root.put("ttsVoice", ttsVoice.trim().take(128))
+    root.put("ttsCustomVoiceId", ttsCustomVoiceId.trim().take(128))
+    root.put("classmateVoiceEnabled", classmateVoiceEnabled)
     root.put(
         "quizResultsJson",
         quizResultsJson.takeIf {
@@ -974,5 +1110,32 @@ fun appPreferencesFromJson(json: String): AppPreferences {
             "feedLastGeneratedAt",
             defaults.feedLastGeneratedAt,
         ).coerceAtLeast(0L),
+        // v0.19 feed periodic / classroom resume / language / TTS.
+        feedPeriodicEnabled = bool(
+            "feedPeriodicEnabled",
+            defaults.feedPeriodicEnabled,
+        ),
+        feedPeriodicHours = int(
+            "feedPeriodicHours",
+            defaults.feedPeriodicHours,
+        ).coerceIn(FEED_PERIODIC_MIN_HOURS, FEED_PERIODIC_MAX_HOURS),
+        classroomResumeJson = cleanClassroomResumeJson(
+            str("classroomResumeJson", defaults.classroomResumeJson),
+        ),
+        language = cleanLanguage(str("language", defaults.language)),
+        ttsMode = cleanTtsMode(str("ttsMode", defaults.ttsMode)),
+        ttsBaseUrl = cleanTtsBaseUrl(
+            str("ttsBaseUrl", defaults.ttsBaseUrl),
+        ),
+        ttsModel = str("ttsModel", defaults.ttsModel).trim().take(128),
+        ttsVoice = str("ttsVoice", defaults.ttsVoice).trim().take(128),
+        ttsCustomVoiceId = str(
+            "ttsCustomVoiceId",
+            defaults.ttsCustomVoiceId,
+        ).trim().take(128),
+        classmateVoiceEnabled = bool(
+            "classmateVoiceEnabled",
+            defaults.classmateVoiceEnabled,
+        ),
     )
 }

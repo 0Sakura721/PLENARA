@@ -134,10 +134,13 @@ data class PlanStateEntity(
     val checkedJson: String = "[]",
 )
 
-/** The learner's answer to a plenara-quiz block, keyed by its message. */
-@Entity(tableName = "quiz_attempts")
+/** The learner's answer to one question of a plenara-quiz block. */
+@Entity(
+    tableName = "quiz_attempts",
+    primaryKeys = ["messageId", "questionIndex", "contentHash"],
+)
 data class QuizAttemptEntity(
-    @PrimaryKey val messageId: Long,
+    val messageId: Long,
     val selectedIndex: Int,
     val correct: Boolean,
     val createdAt: Long,
@@ -145,6 +148,16 @@ data class QuizAttemptEntity(
     val concept: String? = null,
     /** DB v7: "quiz" / "diagnosis" / "variant". */
     @ColumnInfo(defaultValue = "'quiz'") val source: String = "quiz",
+    /**
+     * DB v11 composite identity (messageId + questionIndex +
+     * contentHash, mirroring agent.QuizIdentity) so every question
+     * in a multi-question message records its own attempt row.
+     * Legacy rows migrated from v10 keep questionIndex 0 and an
+     * empty contentHash. Declared last so existing positional
+     * constructions keep their meaning.
+     */
+    @ColumnInfo(defaultValue = "0") val questionIndex: Int = 0,
+    @ColumnInfo(defaultValue = "''") val contentHash: String = "",
 )
 
 /** v3: a user-supplied source document for grounded answers （资料库）. */

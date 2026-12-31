@@ -32,7 +32,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     ],
     // v10: v0.18 GOALS columns on goals + FEED feed_cards table,
     // both inside the single 9 -> 10 step (MIGRATION_9_10).
-    version = 10,
+    // v11: quiz_attempts composite PK (MIGRATION_10_11).
+    version = 11,
     exportSchema = false,
 )
 abstract class PlenaraDatabase : RoomDatabase() {
@@ -445,6 +446,47 @@ abstract class PlenaraDatabase : RoomDatabase() {
         }
         // ---- end v0.18 GOALS + FEED ----
 
+        /**
+         * v10 -> v11: quiz_attempts primary key widens from
+         * messageId alone to the composite identity (messageId,
+         * questionIndex, contentHash) so every question in a
+         * multi-question message keeps its own attempt row.
+         * Table rebuild (SQLite cannot alter a PK in place):
+         * create the v11 shape, copy every row with
+         * questionIndex 0 / contentHash '' (legacy rows only ever
+         * described the first question), drop, rename. No other
+         * table references quiz_attempts, so no FK handling.
+         */
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS quiz_attempts_new (" +
+                        "messageId INTEGER NOT NULL, " +
+                        "selectedIndex INTEGER NOT NULL, " +
+                        "correct INTEGER NOT NULL, " +
+                        "createdAt INTEGER NOT NULL, " +
+                        "concept TEXT, " +
+                        "source TEXT NOT NULL DEFAULT 'quiz', " +
+                        "questionIndex INTEGER NOT NULL DEFAULT 0, " +
+                        "contentHash TEXT NOT NULL DEFAULT '', " +
+                        "PRIMARY KEY(messageId, questionIndex, contentHash))",
+                )
+                db.execSQL(
+                    "INSERT INTO quiz_attempts_new (messageId, " +
+                        "selectedIndex, correct, createdAt, concept, " +
+                        "source, questionIndex, contentHash) " +
+                        "SELECT messageId, selectedIndex, correct, " +
+                        "createdAt, concept, source, 0, '' " +
+                        "FROM quiz_attempts",
+                )
+                db.execSQL("DROP TABLE quiz_attempts")
+                db.execSQL(
+                    "ALTER TABLE quiz_attempts_new " +
+                        "RENAME TO quiz_attempts",
+                )
+            }
+        }
+
         @Volatile
         private var instance: PlenaraDatabase? = null
 
@@ -457,10 +499,10 @@ abstract class PlenaraDatabase : RoomDatabase() {
                 ).addMigrations(
                     MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
                     MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
-                    MIGRATION_8_9, MIGRATION_9_10,
+                    MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
                 )
                     // Last resort only (e.g. downgrade / unknown version):
-                    // the 2->3 .. 9->10 paths above preserve all data.
+                    // the 2->3 .. 10->11 paths above preserve all data.
                     .fallbackToDestructiveMigration()
                     .build().also { instance = it }
             }

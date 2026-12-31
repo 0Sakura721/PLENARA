@@ -61,3 +61,62 @@ object PinLock {
         }
     }
 }
+
+/**
+ * Pure app-lock gating decisions (v0.19.0 legacy-bug fix), extracted so
+ * the shell rules are unit-testable without Compose. PlenaraApp is the
+ * only consumer today; the ViewModel's relock check mirrors
+ * [shouldRelock] (coordinator: switch it over so there is one truth).
+ *
+ * Security invariant: while [showLock] or [showSplash] is true the
+ * content subtree must not be composed at all. Dialogs, modal sheets,
+ * popups and the classroom stage live in separate windows, so merely
+ * covering them with an opaque overlay (or clearing semantics) leaves
+ * them visible and interactable above the lock screen.
+ */
+object AppLockGate {
+
+    /**
+     * Lock screen shows when the ViewModel says locked, or during the
+     * cold-start window before the first prefs frame decides
+     * ([coldStartGatePending]) when a lock is configured.
+     */
+    fun showLock(
+        appLocked: Boolean,
+        coldStartGatePending: Boolean,
+        lockEnabled: Boolean,
+    ): Boolean = appLocked || (coldStartGatePending && lockEnabled)
+
+    /** Launch splash covers only the pre-decision frame, never the lock. */
+    fun showSplash(showLock: Boolean, lockStateReady: Boolean): Boolean =
+        !showLock && !lockStateReady
+
+    /**
+     * Content (pager keep-alive pages, sources, floating bar, deck /
+     * PBL / goals / feed layers, diagnosis / weekly / update dialogs,
+     * onboarding) may compose only when neither lock nor splash shows.
+     */
+    fun contentVisible(showLock: Boolean, showSplash: Boolean): Boolean =
+        !showLock && !showSplash
+
+    /**
+     * Relock on return to foreground: only with a configured PIN, only
+     * after a real backgrounding ([backgroundedAtMs] > 0), once the
+     * stay reaches the timeout (0 minutes = every return). A clock that
+     * moved backwards yields a negative stay and does not relock early.
+     */
+    fun shouldRelock(
+        lockEnabled: Boolean,
+        pinHashBlank: Boolean,
+        backgroundedAtMs: Long,
+        nowMs: Long,
+        timeoutMinutes: Int,
+    ): Boolean {
+        if (!lockEnabled || pinHashBlank || backgroundedAtMs <= 0L) {
+            return false
+        }
+        val stayMs = nowMs - backgroundedAtMs
+        if (stayMs < 0L) return false
+        return stayMs >= timeoutMinutes.coerceAtLeast(0) * 60_000L
+    }
+}

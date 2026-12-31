@@ -140,6 +140,18 @@ interface PlenaraDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertQuizAttempt(attempt: QuizAttemptEntity)
 
+    /** One attempt by composite identity (DB v11); null when absent. */
+    @Query(
+        "SELECT * FROM quiz_attempts WHERE messageId = :messageId " +
+            "AND questionIndex = :questionIndex " +
+            "AND contentHash = :contentHash LIMIT 1",
+    )
+    suspend fun quizAttemptByIdentity(
+        messageId: Long,
+        questionIndex: Int,
+        contentHash: String,
+    ): QuizAttemptEntity?
+
     // ---- Export / import ----
     // NOTE (DB v8): allXOnce below intentionally returns EVERY row,
     // trash included; the ViewModel filters deletedAt > 0 out when
