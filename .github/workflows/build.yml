@@ -61,9 +61,31 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: plenara-debug-apk
+          name: ${{ github.ref == 'refs/heads/cognara' && 'cognara-debug-apk' || 'plenara-debug-apk' }}
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      # COGNARA branch: publish to its own rolling "cognara-branch"
+      # release as COGNARA.apk. It must never overwrite PLENARA's
+      # "latest" release below, which stays main-only.
+      - name: Publish COGNARA APK to cognara-branch release
+        if: github.ref == 'refs/heads/cognara'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          cp app/build/outputs/apk/debug/app-debug.apk COGNARA.apk
+          if gh release view cognara-branch >/dev/null 2>&1; then
+            gh release upload cognara-branch COGNARA.apk --clobber
+            gh release edit cognara-branch --title "COGNARA v$version" \
+              --notes "COGNARA 分支最新构建 v$version（commit $GITHUB_SHA）。直接下载 COGNARA.apk 安装，无需解压。"
+          else
+            gh release create cognara-branch COGNARA.apk \
+              --target "$GITHUB_SHA" \
+              --title "COGNARA v$version" \
+              --notes "COGNARA 分支最新构建 v$version（commit $GITHUB_SHA）。直接下载 COGNARA.apk 安装，无需解压。" \
+              --prerelease
+          fi
 
       # Direct .apk download (no zip): rolling "latest" release asset.
       - name: Publish APK to latest release
