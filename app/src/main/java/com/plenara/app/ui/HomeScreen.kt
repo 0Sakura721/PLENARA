@@ -114,6 +114,7 @@ fun HomeScreen(
     val wrongAnswers by viewModel.wrongAnswers.collectAsState()
     val usageRows by viewModel.usageRows.collectAsState()
     val prefs by viewModel.prefs.collectAsState()
+    val s = Strings.of(prefs.language)
     val growth by viewModel.growth.collectAsState()
     val decks by viewModel.decks.collectAsState()
     val pblProjects by viewModel.pblProjects.collectAsState()
@@ -200,13 +201,13 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "PLENARA",
+                            s.appName,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f),
                         )
                         OutlinedButton(onClick = onOpenSessionTab) {
-                            Text("问老师")
+                            Text(s.tabAsk)
                         }
                         Spacer(Modifier.width(8.dp))
                         ChatAvatar(name = "我", size = 38.dp)
@@ -247,7 +248,7 @@ fun HomeScreen(
                                         Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        "动态",
+                                        s.homeFeed,
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                     if (feedNewCount > 0) {
@@ -386,7 +387,7 @@ fun HomeScreen(
                             modifier = Modifier.weight(1f),
                         )
                     }
-                    HomeSectionTitle("今日任务")
+                    HomeSectionTitle(s.homeTodayTasks)
                     HomeFlatCard(
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
@@ -498,6 +499,7 @@ fun HomeScreen(
                     // 勾完发 XP；点行进目标页）。旧「学习目标」区在
                     // 下方保留（AI 排计划/归档），数据同为 goals 表。
                     GoalsEntryCard(
+                        s = s,
                         goals = goals,
                         onOpenGoals = onOpenGoals,
                         onToggleSubtask = { goalId, subtaskId ->
@@ -762,7 +764,7 @@ fun HomeScreen(
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    HomeSectionTitle("今日任务", modifier = Modifier.weight(1f))
+                    HomeSectionTitle(s.homeTodayTasks, modifier = Modifier.weight(1f))
                     if (activeGoals.isNotEmpty()) {
                         TextButton(onClick = { showAddTask = true }) { Text("添加任务") }
                     }
@@ -842,8 +844,8 @@ fun HomeScreen(
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    HomeSectionTitle("学习目标", modifier = Modifier.weight(1f))
-                    TextButton(onClick = { showNewGoal = true }) { Text("新建目标") }
+                    HomeSectionTitle(s.homeGoals, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { showNewGoal = true }) { Text(s.goalsNew) }
                 }
             }
             if (activeGoals.isEmpty()) {
@@ -851,7 +853,7 @@ fun HomeScreen(
                     HomeFlatCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                "定一个目标，PLENARA 会帮你拆成每天的任务。",
+                                "定一个目标，COGNARA 会帮你拆成每天的任务。",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1066,7 +1068,7 @@ fun HomeScreen(
             }
 
             if (recent.isNotEmpty()) {
-                item { HomeSectionTitle("最近会话", modifier = Modifier.padding(top = 8.dp)) }
+                item { HomeSectionTitle(s.homeRecentSessions, modifier = Modifier.padding(top = 8.dp)) }
                 item {
                     HomeFlatCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(vertical = 4.dp)) {
@@ -1094,10 +1096,10 @@ fun HomeScreen(
             item {
                 HomeFlatCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        HomeSectionTitle("掌握度概览")
+                        HomeSectionTitle(s.homeMasteryOverview)
                         if (concepts.isEmpty()) {
                             Text(
-                                "还没有追踪中的概念。开始一次学习后，PLENARA 会根据你的表现记录掌握度。",
+                                "还没有追踪中的概念。开始一次学习后，COGNARA 会根据你的表现记录掌握度。",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 8.dp),

@@ -115,6 +115,7 @@ import com.plenara.app.PlenaraViewModel
 import com.plenara.app.R
 import com.plenara.app.agent.CustomTools
 import com.plenara.app.agent.Growth
+import com.plenara.app.data.AppLockGate
 import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -138,6 +139,15 @@ private enum class Tab(
 }
 
 private val visibleTabs: List<Tab> = Tab.entries.filter { it.inBar }
+
+/** Bottom-bar / rail / side-panel label in the selected UI language. */
+private fun Tab.localizedLabel(strings: AppStrings): String = when (this) {
+    Tab.HOME -> strings.tabCabin
+    Tab.COURSES -> strings.tabCourses
+    Tab.SESSION -> strings.tabAsk
+    Tab.REVIEW -> strings.tabReview
+    Tab.SETTINGS -> strings.tabMine
+}
 
 /**
  * One external entry into the app (share sheet, process-text toolbar,
@@ -190,6 +200,8 @@ private fun PlenaraAppContent(
     var deckOpenId by rememberSaveable { mutableStateOf<Long?>(null) }
     val notice by viewModel.notice.collectAsState()
     val prefs by viewModel.prefs.collectAsState()
+    val strings = Strings.of(prefs.language)
+    val ttsModelConfig by viewModel.ttsModelConfig.collectAsState()
     val flashcards by viewModel.flashcards.collectAsState()
     val concepts by viewModel.concepts.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -219,26 +231,65 @@ private fun PlenaraAppContent(
         viewModel.maybeAutoCheckUpdate()
     }
     val focusManager = LocalFocusManager.current
-    androidx.activity.compose.BackHandler(showSources) {
+    // prefs 初始值 onboardingDone=false，稍等 DataStore 首帧加载，避免老用户闪现引导。
+    // Onboarding waits for the real prefs first frame (appLockReady),
+    // not a fixed delay guess that flashes on slow devices.
+    var onboardingReady by remember { mutableStateOf(false) }
+
+    // v0.11.1 应用锁外壳：prefs 首帧是默认值，锁是否启用要等
+    // DataStore 加载。ViewModel 用 appLockReady 标记首帧判定完成，
+    // 完成前只显示启动占位，绝不闪现内容；冷启动已启用锁时即使
+    // appLocked 还没翻转，也先盖锁屏，PIN/系统凭据解锁成功或
+    // appLocked 正常翻转后才放行。会话中新启用锁不会触发这道
+    // 冷启动门（lockGatePending 届时已清）。
+    // v0.19.0: computed before every overlay BackHandler so back can
+    // never close a layer beneath the lock; pure rules in AppLockGate.
+    val appLocked by viewModel.appLocked.collectAsState()
+    val appLockReady by viewModel.appLockReady.collectAsState()
+    var lockGatePending by remember { mutableStateOf(true) }
+    LaunchedEffect(onboardingReady, prefs.appLockEnabled, appLocked) {
+        if (appLocked) lockGatePending = false
+        if (onboardingReady && !prefs.appLockEnabled) {
+            lockGatePending = false
+        }
+    }
+    val showAppLock = AppLockGate.showLock(
+        appLocked = appLocked,
+        coldStartGatePending = lockGatePending,
+        lockEnabled = prefs.appLockEnabled,
+    )
+    val showLaunchSplash = AppLockGate.showSplash(showAppLock, appLockReady)
+    LaunchedEffect(appLockReady) {
+        if (appLockReady) onboardingReady = true
+    }
+    LaunchedEffect(showAppLock) {
+        // 锁屏盖上时收掉内容区的焦点，键盘不留在锁屏后面。
+        if (showAppLock) focusManager.clearFocus()
+    }
+    androidx.activity.compose.BackHandler(showAppLock) {
+        // 锁屏时返回键不穿透到内容区，也不关掉锁下的任何一层。
+    }
+
+    androidx.activity.compose.BackHandler(showSources && !showAppLock) {
         focusManager.clearFocus()
         showSources = false
     }
-    androidx.activity.compose.BackHandler(showDeckLibrary) {
+    androidx.activity.compose.BackHandler(showDeckLibrary && !showAppLock) {
         focusManager.clearFocus()
         if (deckOpenId != null) deckOpenId = null else showDeckLibrary = false
     }
-    androidx.activity.compose.BackHandler(showPbl) {
+    androidx.activity.compose.BackHandler(showPbl && !showAppLock) {
         focusManager.clearFocus()
         if (pblOpenId != null) pblOpenId = null else showPbl = false
     }
     // v0.18 GOALS: detail/form back is handled inside GoalsScreen
     // first (its BackHandler only enables off-list), this closes it.
-    androidx.activity.compose.BackHandler(showGoals) {
+    androidx.activity.compose.BackHandler(showGoals && !showAppLock) {
         focusManager.clearFocus()
         showGoals = false
     }
     // v0.18 FEED: back returns to 学习舱 (the pager never moved).
-    androidx.activity.compose.BackHandler(showFeed) {
+    androidx.activity.compose.BackHandler(showFeed && !showAppLock) {
         focusManager.clearFocus()
         showFeed = false
     }
@@ -298,39 +349,6 @@ private fun PlenaraAppContent(
     }
     val mountedSources = sourcesVisited || showSources
 
-    // prefs 初始值 onboardingDone=false，稍等 DataStore 首帧加载，避免老用户闪现引导。
-    // Onboarding waits for the real prefs first frame (appLockReady),
-    // not a fixed delay guess that flashes on slow devices.
-    var onboardingReady by remember { mutableStateOf(false) }
-
-    // v0.11.1 应用锁外壳：prefs 首帧是默认值，锁是否启用要等
-    // DataStore 加载。ViewModel 用 appLockReady 标记首帧判定完成，
-    // 完成前只显示启动占位，绝不闪现内容；冷启动已启用锁时即使
-    // appLocked 还没翻转，也先盖锁屏，PIN/系统凭据解锁成功或
-    // appLocked 正常翻转后才放行。会话中新启用锁不会触发这道
-    // 冷启动门（lockGatePending 届时已清）。
-    val appLocked by viewModel.appLocked.collectAsState()
-    val appLockReady by viewModel.appLockReady.collectAsState()
-    var lockGatePending by remember { mutableStateOf(true) }
-    LaunchedEffect(onboardingReady, prefs.appLockEnabled, appLocked) {
-        if (appLocked) lockGatePending = false
-        if (onboardingReady && !prefs.appLockEnabled) {
-            lockGatePending = false
-        }
-    }
-    val showAppLock = appLocked ||
-        (lockGatePending && prefs.appLockEnabled)
-    val showLaunchSplash = !showAppLock && !appLockReady
-    LaunchedEffect(appLockReady) {
-        if (appLockReady) onboardingReady = true
-    }
-    LaunchedEffect(showAppLock) {
-        // 锁屏盖上时收掉内容区的焦点，键盘不留在锁屏后面。
-        if (showAppLock) focusManager.clearFocus()
-    }
-    androidx.activity.compose.BackHandler(showAppLock) {
-        // 锁屏时返回键不穿透到内容区。
-    }
 
     // FLAG_SECURE 随设置动态开关（防截屏 / 最近任务预览）。
     val activity = LocalContext.current as? Activity
@@ -359,7 +377,10 @@ private fun PlenaraAppContent(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(notice) {
+    LaunchedEffect(notice, showAppLock) {
+        // Notices wait behind the lock instead of queueing a snackbar
+        // that would surface (or stall dismissal) while locked.
+        if (showAppLock) return@LaunchedEffect
         val message = notice ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(message)
         viewModel.dismissNotice()
@@ -448,7 +469,10 @@ private fun PlenaraAppContent(
     val appContext = LocalContext.current.applicationContext
     var sessionPrefill by remember { mutableStateOf<SessionPrefill?>(null) }
     var focusInputRequestId by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(launchRequest?.id) {
+    LaunchedEffect(launchRequest?.id, showAppLock) {
+        // Locked: do not navigate/prefill/handle OAuth beneath the
+        // lock; the request stays unconsumed and replays on unlock.
+        if (showAppLock) return@LaunchedEffect
         val request = launchRequest ?: return@LaunchedEffect
         val sharedText = request.initialSharedText
         val sharedImageUri = request.initialSharedImageUri
@@ -552,6 +576,17 @@ private fun PlenaraAppContent(
 
     CompositionLocalProvider(LocalMotionLevel provides prefs.motionLevel) {
     Box(modifier = Modifier.fillMaxSize()) {
+    // v0.19.0 app-lock global gating: while locked (or on the launch
+    // splash) the content subtree is NOT composed at all. Covering it
+    // was not enough: dialogs / modal sheets / popups / the classroom
+    // stage inside keep-alive pager pages, the sources page and the
+    // deck/PBL/goals/feed layers live in separate windows and rendered
+    // above the in-window lock overlay, visible and interactable, with
+    // their semantics and BackHandlers still live. Not composing them
+    // removes every such window; rememberSaveable state (tab, open
+    // layer ids) restores on unlock, plain remember state (scroll,
+    // an open dialog/sheet, classroom progress) does not.
+    if (AppLockGate.contentVisible(showAppLock, showLaunchSplash)) {
     Scaffold(
         modifier = if (showAppLock || showLaunchSplash) {
             Modifier.clearAndSetSemantics { }
@@ -626,6 +661,7 @@ private fun PlenaraAppContent(
                                 icon = {
                                     TabIcon(
                                         entry = entry,
+                                        label = entry.localizedLabel(strings),
                                         selected = selected,
                                         badgeCount = if (entry == Tab.REVIEW) {
                                             dueReviewCount
@@ -634,7 +670,9 @@ private fun PlenaraAppContent(
                                         },
                                     )
                                 },
-                                label = { Text(entry.label) },
+                                label = {
+                                    Text(entry.localizedLabel(strings))
+                                },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = MaterialTheme.colorScheme.primary,
                                     selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -666,7 +704,7 @@ private fun PlenaraAppContent(
                                 active = true,
                                 modifier = Modifier.padding(vertical = 10.dp),
                             ) {
-                                ChatAvatar(name = "PLENARA", size = 38.dp)
+                                ChatAvatar(name = "COGNARA", size = 38.dp)
                             }
                         },
                     ) {
@@ -678,6 +716,7 @@ private fun PlenaraAppContent(
                                 icon = {
                                     TabIcon(
                                         entry = entry,
+                                        label = entry.localizedLabel(strings),
                                         selected = selected,
                                         badgeCount = if (entry == Tab.REVIEW) {
                                             dueReviewCount
@@ -686,7 +725,9 @@ private fun PlenaraAppContent(
                                         },
                                     )
                                 },
-                                label = { Text(entry.label) },
+                                label = {
+                                    Text(entry.localizedLabel(strings))
+                                },
                                 colors = NavigationRailItemDefaults.colors(
                                     selectedIconColor = MaterialTheme.colorScheme.primary,
                                     selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -704,6 +745,7 @@ private fun PlenaraAppContent(
                     // Tablet / desktop width: permanent side panel.
                     SidePanel(
                         viewModel = viewModel,
+                        strings = strings,
                         tab = nearestTab,
                         showSources = showSources,
                         onSelect = { selectFromBar(it) },
@@ -924,6 +966,7 @@ private fun PlenaraAppContent(
     // edge like Telegram's newer bar; content scrolls underneath.
     if (floatingBar) {
         FloatingBottomBar(
+            strings = strings,
             pageFloat = pageFloat,
             showSources = showSources,
             dueReviewCount = dueReviewCount,
@@ -982,6 +1025,7 @@ private fun PlenaraAppContent(
                     ) {
                         DeckCard(
                             deck = viewModel.deckDataOf(openDeck),
+                            deckId = openDeck.id,
                             viewModel = viewModel,
                             classroomEnabled = prefs.classroomModeEnabled,
                             onAskAbout = { text ->
@@ -1022,6 +1066,7 @@ private fun PlenaraAppContent(
                             viewModel.editDeckOutlineSection(id, i, t, g)
                         },
                         onResumeDeck = viewModel::resumeLessonGeneration,
+                        ttsModelConfig = ttsModelConfig,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
                 }
@@ -1323,12 +1368,20 @@ private fun PlenaraAppContent(
         )
     }
 
+    // Onboarding as an in-window overlay (not a Dialog) so its buttons
+    // can never clip behind the gesture bar.
+    if (!showAppLock && onboardingReady && !prefs.onboardingDone) {
+        OnboardingOverlay(onFinish = { viewModel.completeOnboarding() })
+    }
+    } // contentVisible: nothing beneath the lock/splash is composed
+
     // 冷启动 prefs 未加载完时的占位，避免锁启用时内容闪现。
     if (showLaunchSplash) {
         LaunchSplashOverlay()
     }
 
-    // 应用锁全屏覆盖（内容保活在下面，解锁后原样恢复）。
+    // 应用锁全屏覆盖：内容子树此时未组合（见上），锁屏是窗口内
+    // 唯一内容，天然最上层、无下层语义可泄漏。
     if (showAppLock) {
         AppLockOverlay(
             viewModel = viewModel,
@@ -1336,12 +1389,6 @@ private fun PlenaraAppContent(
             biometricEnabled = prefs.appLockBiometric,
             onLocalUnlock = { lockGatePending = false },
         )
-    }
-
-    // Onboarding as an in-window overlay (not a Dialog) so its buttons
-    // can never clip behind the gesture bar.
-    if (!showAppLock && onboardingReady && !prefs.onboardingDone) {
-        OnboardingOverlay(onFinish = { viewModel.completeOnboarding() })
     }
     }
     }
@@ -1399,7 +1446,12 @@ private fun VerticalHairline() {
 
 /** Tab icon with a spring scale pop when selected, plus due badge. */
 @Composable
-private fun TabIcon(entry: Tab, selected: Boolean, badgeCount: Int) {
+private fun TabIcon(
+    entry: Tab,
+    label: String,
+    selected: Boolean,
+    badgeCount: Int,
+) {
     val level = LocalMotionLevel.current
     val scaleState = animateFloatAsState(
         targetValue = if (selected && level != "off") 1.14f else 1f,
@@ -1418,7 +1470,7 @@ private fun TabIcon(entry: Tab, selected: Boolean, badgeCount: Int) {
     ) {
         Icon(
             painterResource(entry.iconRes),
-            contentDescription = entry.label,
+            contentDescription = label,
         )
         if (badgeCount > 0) {
             TabBadge(badgeCount, Modifier.align(Alignment.TopEnd))
@@ -1430,6 +1482,7 @@ private fun TabIcon(entry: Tab, selected: Boolean, badgeCount: Int) {
 @Composable
 private fun SidePanel(
     viewModel: PlenaraViewModel,
+    strings: AppStrings,
     tab: Tab,
     showSources: Boolean,
     onSelect: (Tab) -> Unit,
@@ -1469,12 +1522,12 @@ private fun SidePanel(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 PAvatarRing(active = true) {
-                    ChatAvatar(name = "PLENARA", size = 50.dp)
+                    ChatAvatar(name = "COGNARA", size = 50.dp)
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        "PLENARA",
+                        "COGNARA",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
@@ -1499,7 +1552,7 @@ private fun SidePanel(
         Spacer(Modifier.height(18.dp))
         visibleTabs.forEach { entry ->
             SidePanelItem(
-                label = entry.label,
+                label = entry.localizedLabel(strings),
                 iconRes = entry.iconRes,
                 selected = tab == entry && !showSources,
                 onClick = { onSelect(entry) },
@@ -1698,6 +1751,7 @@ internal fun bottomBarScrubIndex(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FloatingBottomBar(
+    strings: AppStrings,
     pageFloat: Float,
     showSources: Boolean,
     dueReviewCount: Int,
@@ -1905,7 +1959,8 @@ private fun FloatingBottomBar(
                             } else {
                                 Icon(
                                     painterResource(entry.iconRes),
-                                    contentDescription = entry.label,
+                                    contentDescription =
+                                        entry.localizedLabel(strings),
                                     tint = tint,
                                     modifier = Modifier.size(24.dp),
                                 )
@@ -1919,7 +1974,7 @@ private fun FloatingBottomBar(
                         }
                     }
                     Text(
-                        text = entry.label,
+                        text = entry.localizedLabel(strings),
                         fontSize = 10.5.sp,
                         lineHeight = 13.sp,
                         fontWeight = if (selected) {
@@ -1980,10 +2035,10 @@ private fun LaunchSplashOverlay() {
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            ChatAvatar(name = "PLENARA", size = 72.dp)
+            ChatAvatar(name = "COGNARA", size = 72.dp)
             Spacer(Modifier.height(16.dp))
             Text(
-                "PLENARA",
+                "COGNARA",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
             )
@@ -2069,7 +2124,7 @@ private fun AppLockOverlay(
             return
         }
         val intent = keyguard.createConfirmDeviceCredentialIntent(
-            "解锁 PLENARA",
+            "解锁 COGNARA",
             "使用系统锁屏凭据解锁",
         )
         if (intent == null) {

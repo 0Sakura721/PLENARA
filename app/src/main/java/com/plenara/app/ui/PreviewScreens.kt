@@ -71,7 +71,9 @@ private fun PreviewBottomBar(selected: String) {
         horizontalArrangement = Arrangement.SpaceAround,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        listOf("学习舱", "课程", "问老师", "复习", "我的").forEach { label ->
+        val s = Strings.zh
+        listOf(s.tabCabin, s.tabCourses, s.tabAsk, s.tabReview, s.tabMine)
+            .forEach { label ->
             val active = label == selected
             Box(
                 modifier = Modifier
@@ -99,7 +101,7 @@ private fun PreviewBottomBar(selected: String) {
 @Composable
 private fun ColumnScope.SessionPreviewBody() {
     val scheme = MaterialTheme.colorScheme
-    PTopBar(title = "PLENARA", subtitle = "明衡 · DeepSeek Flash")
+    PTopBar(title = "COGNARA", subtitle = "明衡 · DeepSeek Flash")
     Column(
         modifier = Modifier
             .weight(1f)
@@ -390,7 +392,7 @@ private fun ColumnScope.SettingsPreviewBody() {
                     icon = PIconKind.About,
                     iconColor = scheme.onSurfaceVariant,
                     title = "关于",
-                    subtitle = "PLENARA",
+                    subtitle = "COGNARA 0.19.0",
                     onClick = {},
                 )
             }

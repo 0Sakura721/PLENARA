@@ -1,6 +1,8 @@
 package com.plenara.app.ui
 
 import com.plenara.app.agent.BlockParser
+import com.plenara.app.agent.QuizData
+import com.plenara.app.agent.QuizType
 import org.json.JSONObject
 
 /**
@@ -75,27 +77,29 @@ private fun renderPlenaraBlock(language: String, body: String): String =
             }.trimEnd()
         } ?: unreadableBlock("讲义")
 
-        "plenara-quiz" -> BlockParser.parseQuiz(body)?.let { quiz ->
-            buildString {
-                appendLine("### 测验")
-                quiz.concept?.let { appendLine("概念：$it") }
-                appendLine()
-                appendLine(quiz.question)
-                appendLine()
-                quiz.options.forEachIndexed { optionIndex, option ->
-                    appendLine("${'A' + optionIndex}. $option")
-                }
-                appendLine()
-                appendLine(
-                    "答案：${'A' + quiz.answerIndex}. " +
-                        quiz.options.getOrElse(quiz.answerIndex) { "" },
-                )
-                if (quiz.explanation.isNotBlank()) {
-                    appendLine()
-                    appendLine("解析：${quiz.explanation}")
-                }
-            }.trimEnd()
-        } ?: unreadableBlock("测验")
+        // v0.19 multi-question: export EVERY question in the block
+        // (single object / {"questions":[...]} / bare array), not
+        // just the first parseQuiz would return.
+        "plenara-quiz" -> BlockParser.parseQuizzes(body)
+            .takeIf { it.isNotEmpty() }?.let { quizzes ->
+                buildString {
+                    appendLine(
+                        if (quizzes.size > 1) {
+                            "### 测验（共 ${quizzes.size} 题）"
+                        } else {
+                            "### 测验"
+                        },
+                    )
+                    quizzes.forEachIndexed { index, quiz ->
+                        appendLine()
+                        if (quizzes.size > 1) {
+                            appendLine("#### 第 ${index + 1} 题")
+                            appendLine()
+                        }
+                        appendLine(renderQuizForExport(quiz))
+                    }
+                }.trimEnd()
+            } ?: unreadableBlock("测验")
 
         "plenara-cards" -> BlockParser.parseCards(body)
             .takeIf { it.isNotEmpty() }?.let { cards ->
@@ -188,6 +192,51 @@ private fun renderPlenaraBlock(language: String, body: String): String =
 
         else -> unreadableBlock("结构化内容")
     }
+
+/** One quiz question as readable Markdown, all four types. */
+private fun renderQuizForExport(quiz: QuizData): String = buildString {
+    quiz.concept?.let { appendLine("概念：$it") }
+    if (quiz.type != QuizType.SINGLE) {
+        appendLine("题型：${quiz.type.label}")
+    }
+    appendLine()
+    appendLine(quiz.question)
+    if (quiz.options.isNotEmpty()) {
+        appendLine()
+        quiz.options.forEachIndexed { optionIndex, option ->
+            appendLine("${'A' + optionIndex}. $option")
+        }
+    }
+    appendLine()
+    when (quiz.type) {
+        QuizType.SINGLE, QuizType.MULTIPLE -> {
+            val letters = quiz.effectiveAnswerIndices
+                .joinToString("") { ('A' + it).toString() }
+            val texts = quiz.effectiveAnswerIndices
+                .mapNotNull { quiz.options.getOrNull(it) }
+                .joinToString("；")
+            appendLine(
+                "答案：" + listOf(letters, texts)
+                    .filter { it.isNotBlank() }.joinToString(". "),
+            )
+        }
+        QuizType.FILL -> appendLine(
+            "答案：" + quiz.acceptedAnswers.joinToString(" / "),
+        )
+        QuizType.SHORT -> {
+            if (quiz.referenceAnswer.isNotBlank()) {
+                appendLine("参考答案：${quiz.referenceAnswer}")
+            }
+            if (quiz.rubric.isNotBlank()) {
+                appendLine("评分要点：${quiz.rubric}")
+            }
+        }
+    }
+    if (quiz.explanation.isNotBlank()) {
+        appendLine()
+        appendLine("解析：${quiz.explanation}")
+    }
+}.trimEnd()
 
 private fun unreadableBlock(label: String): String =
     "> [$label 内容无法解析，导出时已省略原始数据]"

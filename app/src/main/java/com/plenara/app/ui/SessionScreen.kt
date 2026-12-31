@@ -89,6 +89,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -135,6 +136,7 @@ import com.plenara.app.data.MessageEntity
 import com.plenara.app.data.QuizAttemptEntity
 import com.plenara.app.data.SessionEntity
 import com.plenara.app.data.modelList
+import com.plenara.app.net.TtsModelConfig
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -237,73 +239,80 @@ val adaptive = LocalAdaptive.current
 val context = LocalContext.current
 val clipboard = LocalClipboardManager.current
 val haptic = LocalHapticFeedback.current
-val tts = rememberTtsSpeaker()
+val ttsModelConfig by viewModel.ttsModelConfig.collectAsState()
+val tts = rememberTtsSpeaker(
+    modelConfig = ttsModelConfig,
+    onModelFallback = { reason -> viewModel.notify(reason) },
+)
 
-var input by remember { mutableStateOf("")}
-// v0.11.1 草稿：input 本地状态为源（键盘稳定性红线），按会话恢复与
-// 保存。draftOwnerKey 记录 input 当前属于哪个会话（-1 = 未建会话，
-// Long.MIN_VALUE = 尚未恢复）；未建会话的草稿只本地暂存，不串到已有
-// 会话。草稿落库触发 sessions 回流时 owner 未变直接跳过，绝不覆盖
-// 编辑中的状态。
-var draftOwnerKey by remember { mutableLongStateOf(Long.MIN_VALUE) }
-var unsavedNewDraft by remember { mutableStateOf("") }
+// v0.19 草稿归 ViewModel（按会话 key，含未建会话 -1）：旋转不丢、
+// 进程回收后未建会话草稿从 SharedPreferences 恢复、已有会话从
+// SessionEntity.draft 恢复。input 仍是本地文本状态、是打字唯一
+// 来源（键盘稳定性红线）：每次按键只同步镜像到 ViewModel 并
+// 防抖落盘，ViewModel 的值绝不回流覆盖输入框。
+// draftOwnerKey 记录 input 当前属于哪个会话；会话切换 effect
+// 完成前打的字仍归旧会话，绝不串到新会话。
+var draftOwnerKey by remember {
+    mutableLongStateOf(currentSessionId ?: -1L)
+}
+var input by remember {
+    mutableStateOf(viewModel.composerDraft(currentSessionId).orEmpty())
+}
+fun draftOwnerSessionId(): Long? =
+    draftOwnerKey.takeIf { it != -1L }
 fun updateInput(text: String) {
     input = text
-    if (currentSessionId == null) unsavedNewDraft = text
-    // 会话刚切换、目标草稿还没恢复完时先只改本地状态，避免把旧
-    // 会话的文本写进新会话草稿；恢复/认领时整段再落盘。
-    if (draftOwnerKey == (currentSessionId ?: -1L)) {
-        viewModel.onDraftChanged(currentSessionId, text)
-    }
+    viewModel.onDraftChanged(draftOwnerSessionId(), text)
 }
 fun flushCurrentDraft() {
-    if (currentSessionId == null) unsavedNewDraft = input
-    viewModel.flushDraft(currentSessionId, input)
+    viewModel.flushDraft(draftOwnerSessionId(), input)
 }
 // 会话切换（含从今日页/小部件等外部入口切换）时恢复目标会话草稿；
-// 切走前先把旧会话草稿立即落盘，防抖还没到点也不能丢。
+// 切走前先把旧会话草稿立即落盘，防抖还没到点也不能丢。恢复值读
+// ViewModel 草稿表（同步、最新），不读可能滞后的 sessions 行——
+// 旧实现切走切回防抖窗口内会用旧 DB 草稿覆盖最后几个字。
 LaunchedEffect(currentSessionId, sessions) {
     val ownerKey = currentSessionId ?: -1L
     if (ownerKey == draftOwnerKey) return@LaunchedEffect
-    val target = currentSessionId?.let { id ->
-        sessions.firstOrNull { it.id == id }
-    }
-    if (currentSessionId != null && target == null) {
-        // 会话行还没从数据库回流，等 sessions 更新再恢复，
-        // 不能先把输入框清空。
-        return@LaunchedEffect
-    }
     if (draftOwnerKey == -1L && currentSessionId != null && isStreaming) {
-        // 发送时新建的会话：输入框里发送后新打的内容归这个会话，
-        // 不当作未建会话草稿暂存。
+        // 发送时新建的会话：发送后新打的内容归这个会话，
+        // 由 ViewModel 把未建会话草稿认领过去，输入框不动。
+        input = viewModel.claimNewSessionDraft(currentSessionId)
         draftOwnerKey = ownerKey
-        viewModel.onDraftChanged(currentSessionId, input)
         return@LaunchedEffect
     }
-    if (draftOwnerKey != Long.MIN_VALUE) {
-        if (draftOwnerKey == -1L) {
-            unsavedNewDraft = input
-        } else {
-            viewModel.flushDraft(draftOwnerKey, input)
-        }
+    val targetDraft = viewModel.composerDraft(currentSessionId)
+    if (currentSessionId != null && targetDraft == null) {
+        // 会话行还没从数据库回流、草稿表也还没种子化，
+        // 等 sessions 更新再恢复，不能先把输入框清空。
+        return@LaunchedEffect
     }
-    input = if (target != null) target.draft else unsavedNewDraft
+    viewModel.flushDraft(draftOwnerSessionId(), input)
+    input = targetDraft.orEmpty()
     draftOwnerKey = ownerKey
 }
-// 切后台 / 组合销毁（旋转、进程回收前）时把草稿立即落盘。
-val latestDraftSessionId by rememberUpdatedState(currentSessionId)
+// 切后台 / 组合销毁（旋转、进程回收前）时把当前归属的草稿立即
+// 落盘。只写归属会话：销毁时 currentSessionId 可能已经指向
+// 别的会话，写错 key 会把文本串过去。
+val latestDraftOwnerKey by rememberUpdatedState(draftOwnerKey)
 val latestDraftInput by rememberUpdatedState(input)
 val draftLifecycleOwner = LocalLifecycleOwner.current
 DisposableEffect(draftLifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
         if (event == Lifecycle.Event.ON_STOP) {
-            viewModel.flushDraft(latestDraftSessionId, latestDraftInput)
+            viewModel.flushDraft(
+                latestDraftOwnerKey.takeIf { it != -1L },
+                latestDraftInput,
+            )
         }
     }
     draftLifecycleOwner.lifecycle.addObserver(observer)
     onDispose {
         draftLifecycleOwner.lifecycle.removeObserver(observer)
-        viewModel.flushDraft(latestDraftSessionId, latestDraftInput)
+        viewModel.flushDraft(
+            latestDraftOwnerKey.takeIf { it != -1L },
+            latestDraftInput,
+        )
     }
 }
 // v0.11.0 包二：小部件快捷提问 / 分享预填后聚焦输入框并弹键盘。
@@ -321,14 +330,14 @@ var showHistory by remember { mutableStateOf(false)}
 var showControlSheet by remember { mutableStateOf(false)}
 var showModelSheet by remember { mutableStateOf(false)}
 var showAttachSheet by remember { mutableStateOf(false)}
-var showWholeLessonForm by remember { mutableStateOf(false)}
-var wholeLessonTopic by remember { mutableStateOf("")}
-var wholeLessonMinutes by remember { mutableIntStateOf(30)}
-var wholeLessonDepth by remember { mutableIntStateOf(1)}
+var showWholeLessonForm by rememberSaveable { mutableStateOf(false)}
+var wholeLessonTopic by rememberSaveable { mutableStateOf("")}
+var wholeLessonMinutes by rememberSaveable { mutableIntStateOf(30)}
+var wholeLessonDepth by rememberSaveable { mutableIntStateOf(1)}
     var showVoiceChat by remember { mutableStateOf(false) }
 var showSetupWizard by remember { mutableStateOf(false)}
 EnsureDefaultConfig(viewModel)
-var searchQuery by remember { mutableStateOf("")}
+var searchQuery by rememberSaveable { mutableStateOf("")}
 var headerMenuExpanded by remember { mutableStateOf(false)}
 var pendingImagePath by remember { mutableStateOf<String?>(null)}
 var pendingAttachmentName by remember { mutableStateOf<String?>(null)}
@@ -659,8 +668,7 @@ haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
 }
 viewModel.send(finalText, pendingImagePath, pendingMediaPath, pendingMediaKind)
 input = ""
-if (currentSessionId == null) unsavedNewDraft = ""
-viewModel.flushDraft(currentSessionId, "")
+viewModel.flushDraft(draftOwnerSessionId(), "")
 pendingImagePath = null
 pendingAttachmentName = null
 pendingAttachmentText = null
@@ -871,7 +879,7 @@ text = { Text("导出 Markdown（分享）")},
 enabled = currentSession!= null,
 onClick = {
 headerMenuExpanded = false
-val shareTitle = currentSession?.title?: "PLENARA 学习记录"
+val shareTitle = currentSession?.title?: "COGNARA 学习记录"
 // 块渲染（JSON 解析）放后台线程，点击不卡；分享面板回主线程打开。
 ioScope.launch {
 val markdown = withContext(Dispatchers.Default) {
@@ -897,7 +905,7 @@ enabled = currentSession!= null,
 onClick = {
 headerMenuExpanded = false
 val name = (currentSession?.title
-?: "PLENARA 学习记录") + ".md"
+?: "COGNARA 学习记录") + ".md"
 saveMarkdownLauncher.launch(name)
 },
 )
@@ -1157,7 +1165,7 @@ color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.padding(top = 16.dp),
                                 )
                                 Text(
-                                    "说出一个目标、贴一道题，或报一个主题。PLENARA 会先判断你的起点，" +
+                                    "说出一个目标、贴一道题，或报一个主题。COGNARA 会先判断你的起点，" +
                                         "再讲解、提问、模拟、检查，随你的表现调整节奏。",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1336,6 +1344,7 @@ color = MaterialTheme.colorScheme.primary,
                                 isDeepSeek = isDeepSeek,
                                 reasoningDisplay = prefs.reasoningDisplay,
                                 classroomEnabled = prefs.classroomModeEnabled,
+                                ttsModelConfig = ttsModelConfig,
                                 quizAttempt = quizAttempts[message.id],
                                 quizResultsJson = prefs.quizResultsJson,
                                 onAskAboutDeck = { text ->
@@ -3681,7 +3690,7 @@ private fun StreamingBubble(
     ) {
         if (showAvatar) {
             GradientRingAvatar(
-                name = speakerName ?: "PLENARA",
+                name = speakerName ?: "COGNARA",
                 size = 32.dp,
                 colorArgb = if (speakerColor != 0L) speakerColor else null,
             )
@@ -3762,6 +3771,7 @@ private fun MessageRow(
     isDeepSeek: Boolean,
     reasoningDisplay: String,
     classroomEnabled: Boolean = true,
+    ttsModelConfig: TtsModelConfig? = null,
     quizAttempt: QuizAttemptEntity?,
     quizResultsJson: String = "{}",
     onAskAboutDeck: ((String) -> Unit)? = null,
@@ -3797,7 +3807,7 @@ private fun MessageRow(
                 Spacer(Modifier.width(43.dp))
             } else {
                 GradientRingAvatar(
-                    name = message.speakerName ?: "PLENARA",
+                    name = message.speakerName ?: "COGNARA",
                     size = 32.dp,
                     colorArgb = if (message.speakerColor != 0L) {
                         message.speakerColor
@@ -3963,20 +3973,21 @@ private fun MessageRow(
                             widgetsEnabled = widgetsEnabled,
                             quizAttempt = quizAttempt,
                             planChecked = planChecked,
-                            onQuizResult = { result ->
-                                viewModel.recordQuizResult(message.id, result)
+                            onQuizResult = { identity, result ->
+                                viewModel.recordQuizResult(identity, result)
                             },
                             onShortAnswerGrade = { quiz, answer ->
                                 viewModel.gradeShortAnswer(quiz, answer)
                             },
-                            restoredQuizResultFor = { quiz ->
+                            restoredQuizResultFor = { identity, quiz ->
                                 viewModel.restoredQuizResult(
-                                    message.id, quiz, quizResultsJson,
+                                    identity, quiz, quizResultsJson,
                                 )
                             },
                             onAskAboutDeck = onAskAboutDeck,
                             viewModel = viewModel,
                             classroomEnabled = classroomEnabled,
+                            ttsModelConfig = ttsModelConfig,
                             onPlanToggle = { index, checked ->
                                 viewModel.togglePlanStep(message.id, index, checked)
                             },

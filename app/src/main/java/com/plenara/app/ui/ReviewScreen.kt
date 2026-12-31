@@ -338,7 +338,7 @@ fun ReviewScreen(
                                         }
                                     } else if (flashcards.isEmpty()) {
                                         Text(
-                                            "还没有闪卡。学习过程中 PLENARA 会自动生成，也可以手动添加。",
+                                            "还没有闪卡。学习过程中 COGNARA 会自动生成，也可以手动添加。",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme
                                                 .onSurfaceVariant,
