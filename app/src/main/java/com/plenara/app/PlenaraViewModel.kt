@@ -28,6 +28,7 @@ import com.plenara.app.agent.PblMilestoneStatus
 import com.plenara.app.agent.PblProject
 import com.plenara.app.agent.PblProjects
 import com.plenara.app.agent.PblTransition
+import com.plenara.app.agent.QuizIdentity
 import com.plenara.app.agent.QuizResult
 import com.plenara.app.agent.QuizType
 import com.plenara.app.agent.ShortAnswerGrade
@@ -53,6 +54,7 @@ import com.plenara.app.agent.FeedCardDraft
 import com.plenara.app.agent.FeedCards
 import com.plenara.app.agent.FeedContext
 import com.plenara.app.agent.FeedFallbackInput
+import com.plenara.app.agent.FeedPeriodic
 import com.plenara.app.agent.FeedTasteSignal
 import com.plenara.app.agent.ReminderScheduler
 import com.plenara.app.agent.SystemPrompt
@@ -67,6 +69,7 @@ import com.plenara.app.data.FlashcardEntity
 import com.plenara.app.data.GoalEntity
 import com.plenara.app.data.GoalTaskEntity
 import com.plenara.app.data.GrowthEntity
+import com.plenara.app.data.AppLockGate
 import com.plenara.app.data.KeystoreCrypto
 import com.plenara.app.data.LongMemoryEntity
 import com.plenara.app.data.ReminderEntity
@@ -108,6 +111,7 @@ import com.plenara.app.net.UsageInfo
 import com.plenara.app.net.WebDavClient
 import com.plenara.app.net.WebFetcher
 import com.plenara.app.net.SearchClient
+import com.plenara.app.net.TtsModelConfig
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -128,6 +132,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
@@ -247,6 +252,128 @@ data class LessonSteeringUiState(
     val remainingSections: Int = 0,
 )
 
+
+/**
+ * Composer drafts keyed by session (v0.19 draft-to-ViewModel).
+ * Key [NEW_SESSION_KEY] is the uncreated/new session, so its draft
+ * survives rotation and (via SharedPreferences in the ViewModel)
+ * process death exactly like a real session's DB-backed draft.
+ *
+ * Pure logic, no Android deps, so the race rules are unit-testable:
+ * - [seed] (DB/prefs restore) only fills ABSENT keys and never
+ *   overwrites a key edited this process — a stale sessions
+ *   emission landing after typing cannot clobber the newer text
+ *   (the old restore race: switch A->B->A inside the debounce
+ *   window restored A's stale DB draft over the last keystrokes).
+ * - [update] is synchronous and per-key: typing in one session
+ *   can never bleed into another, whatever the UI switch timing.
+ * - [claimNewSession] moves the new-session draft into a just
+ *   created session only when that session has no draft of its
+ *   own; otherwise both drafts stay separate.
+ * All methods are synchronized; callers may hit it from the main
+ * thread (typing) and IO/Default (import/clear) alike.
+ */
+internal class ComposerDraftStore {
+    private val drafts = mutableMapOf<Long, String>()
+    private val edited = mutableSetOf<Long>()
+
+    fun key(sessionId: Long?): Long = sessionId ?: NEW_SESSION_KEY
+
+    /** Draft for [sessionId], or null when not known/loaded yet. */
+    @Synchronized
+    fun get(sessionId: Long?): String? = drafts[key(sessionId)]
+
+    /** Restore path: fills only absent, unedited keys. */
+    @Synchronized
+    fun seed(sessionId: Long?, text: String): Boolean {
+        val k = key(sessionId)
+        if (k in drafts || k in edited) return false
+        drafts[k] = text
+        return true
+    }
+
+    @Synchronized
+    fun seedAll(bySessionId: Map<Long, String>) {
+        bySessionId.forEach { (id, text) -> seed(id, text) }
+    }
+
+    /** Typing path. Returns true when the text actually changed. */
+    @Synchronized
+    fun update(sessionId: Long?, text: String): Boolean {
+        val k = key(sessionId)
+        edited += k
+        if (drafts[k] == text) return false
+        drafts[k] = text
+        return true
+    }
+
+    @Synchronized
+    fun clear(sessionId: Long?) {
+        val k = key(sessionId)
+        drafts[k] = ""
+        edited += k
+    }
+
+    /**
+     * Clears only when the stored draft is still [expected]
+     * (trim-insensitive): a programmatic send (follow-up chip,
+     * goal card) must not erase an unrelated composer draft, and
+     * text typed after tapping send must not be wiped by the
+     * send coroutine landing later.
+     */
+    @Synchronized
+    fun clearIfMatches(sessionId: Long?, expected: String): Boolean {
+        val k = key(sessionId)
+        val current = drafts[k] ?: return false
+        if (current.trim() != expected.trim()) return false
+        drafts[k] = ""
+        edited += k
+        return true
+    }
+
+    /**
+     * The new session just became real session [sessionId] (send
+     * created it): text typed after tapping send belongs to it.
+     * Moves the new-session draft over only when the created
+     * session has no non-blank draft; returns the draft the
+     * composer should now show for [sessionId].
+     */
+    @Synchronized
+    fun claimNewSession(sessionId: Long): String {
+        val newDraft = drafts[NEW_SESSION_KEY].orEmpty()
+        val sessionDraft = drafts[sessionId]
+        return when {
+            newDraft.isBlank() -> {
+                drafts[NEW_SESSION_KEY] = ""
+                sessionDraft.orEmpty()
+            }
+            sessionDraft.isNullOrBlank() -> {
+                drafts[sessionId] = newDraft
+                edited += sessionId
+                drafts[NEW_SESSION_KEY] = ""
+                edited += NEW_SESSION_KEY
+                newDraft
+            }
+            else -> sessionDraft
+        }
+    }
+
+    /** Drops every draft (import / clear-all replace all data). */
+    @Synchronized
+    fun reset() {
+        drafts.clear()
+        edited.clear()
+    }
+
+    @Synchronized
+    fun snapshot(): Map<Long, String> = drafts.toMap()
+
+    companion object {
+        /** Draft key of the uncreated/new session. */
+        const val NEW_SESSION_KEY = -1L
+    }
+}
+
 class PlenaraViewModel(application: Application) : AndroidViewModel(application) {
 
     private val dao = PlenaraDatabase.get(application).dao()
@@ -335,6 +462,38 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
     }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, ProviderSettings(apiKey = ""))
 
+    /**
+     * Model-TTS config assembled from the tts* preferences plus the
+     * TTS-slot profile's key (the slot falls back to the active
+     * profile when unset, so this is the active key by default).
+     * The key is decrypted in memory only, exactly like [settings];
+     * it is never logged or persisted. A blank ttsBaseUrl follows
+     * the profile's base URL. Null while prefs have not loaded.
+     */
+    val ttsModelConfig: StateFlow<TtsModelConfig?> =
+        prefs.map<AppPreferences, TtsModelConfig?> { p ->
+            val profile = p.profileForSlot(ModelSlot.TTS)
+            TtsModelConfig(
+                ttsMode = p.ttsMode,
+                ttsBaseUrl = p.ttsBaseUrl.ifBlank { profile?.baseUrl.orEmpty() },
+                ttsModel = p.ttsModel,
+                ttsVoice = p.ttsVoice,
+                ttsCustomVoiceId = p.ttsCustomVoiceId,
+                apiKey = profile?.let { prof ->
+                    decryptKey(prof.encryptedKey).ifBlank {
+                        if (prof.advanced.keyPoolEnabled) {
+                            prof.keyPool.firstOrNull()
+                                ?.let { decryptKey(it.encryptedKey) } ?: ""
+                        } else {
+                            ""
+                        }
+                    }
+                } ?: "",
+            )
+        }.flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
     val sessions: StateFlow<List<SessionEntity>> = dao.observeSessions().stateIn(
         viewModelScope, SharingStarted.Eagerly, emptyList(),
     )
@@ -389,8 +548,16 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
+    // Keyed by message for the legacy bubble restore, which can only
+    // describe the first question: with composite-PK rows (DB v11)
+    // the lowest questionIndex wins, never an arbitrary sibling.
     val quizAttempts: StateFlow<Map<Long, QuizAttemptEntity>> = dao.observeQuizAttempts()
-        .map { list -> list.associateBy { it.messageId } }
+        .map { list ->
+            list.groupBy { it.messageId }
+                .mapValues { (_, rows) ->
+                    rows.minByOrNull { it.questionIndex } ?: rows.first()
+                }
+        }
         .stateIn(
             viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap(),
         )
@@ -615,9 +782,28 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
 
     /** Serializes backup / restore / clear-all against each other. */
     private val dataMutex = Mutex()
-    private var draftJob: Job? = null
-    private var draftSessionId: Long? = null
-    private var draftText: String = ""
+
+    // v0.19 composer drafts live in the ViewModel (rotation-proof),
+    // keyed by session incl. the uncreated/new session. Existing
+    // sessions persist debounced to SessionEntity.draft; the new
+    // session has no row yet, so its draft persists debounced to
+    // SharedPreferences (process-kill safe). The UI keeps a local
+    // text state as the typing source (keyboard red line) and only
+    // mirrors keystrokes here; nothing feeds back into the field.
+    private val composerDrafts = ComposerDraftStore().apply {
+        // Synchronous read: the composer must show the restored
+        // new-session draft on its very first frame after process
+        // death, not pop it in a frame later.
+        runCatching {
+            getApplication<Application>()
+                .getSharedPreferences(
+                    COMPOSER_DRAFT_PREFS, Context.MODE_PRIVATE,
+                )
+                .getString(NEW_SESSION_DRAFT_KEY, null)
+        }.getOrNull()?.let { seed(null, it) }
+    }
+    /** One debounce job per draft key; keys never share a job. */
+    private val draftPersistJobs = mutableMapOf<Long, Job>()
     private var backgroundedAt: Long = 0L
     private var pendingWebdavRestoreName: String? = null
 
@@ -626,6 +812,16 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         // prefs (see recomputeOptimisticPrefs).
         viewModelScope.launch {
             storedPrefs.collect { recomputeOptimisticPrefs() }
+        }
+        // Seed composer drafts from stored session rows. seed()
+        // never overwrites an edited key, so late/stale emissions
+        // cannot clobber typing (restore race).
+        viewModelScope.launch {
+            sessions.collect { list ->
+                composerDrafts.seedAll(
+                    list.associate { it.id to it.draft },
+                )
+            }
         }
         // Re-arm one-time reminders (boot / process death recovery).
         viewModelScope.launch {
@@ -675,6 +871,11 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
             }
             _appLockReady.value = true
             if (first == null) return@launch
+            // v0.19: (re)arm periodic feed generation from the real
+            // stored prefs (no-op/cancel inside when disabled).
+            runCatching {
+                FeedPeriodic.schedule(getApplication<Application>(), first)
+            }
             val summary = runCatching {
                 DataPolicy.runStartupMaintenance(
                     getApplication(), dao, settingsStore.currentPrefs(),
@@ -1031,9 +1232,16 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 ),
             )
             dao.touchSession(sessionId, now)
-            // Sent successfully (new or existing session): the stored
-            // composer draft for this session is now obsolete.
-            clearDraft(sessionId)
+            // Sent successfully: the composer draft holding this
+            // exact text is obsolete. clearIfMatches (not a blind
+            // clear) so a programmatic send keeps an unrelated
+            // draft and text typed after tapping send survives;
+            // the new-session key is checked too, since the sent
+            // text may have been drafted before the session existed.
+            clearDraftIfMatches(sessionId, trimmed)
+            if (existingSession == null) {
+                clearDraftIfMatches(null, trimmed)
+            }
             awardXp(2)
 
             runGeneration(sessionId, config, currentPrefs, trimmed, imagePath)
@@ -1050,7 +1258,12 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         _askRequest.value?.deferred?.complete("（学习者停止了生成）")
         _askRequest.value = null
         streamBatcher.flushNow()
-        chatClient.cancelCurrent()
+        // Per-request cancel: only this session's foreground
+        // generation dies; background tasks (summary / diagnosis /
+        // feed / slot one-shots) keep their own requestIds.
+        _currentSessionId.value?.let { sessionId ->
+            chatClient.cancel("session:$sessionId")
+        }
         generationJob?.cancel()
     }
 
@@ -2243,7 +2456,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 try {
                     val result = attemptCompletion(
                         config, currentPrefs, turns, model, key,
-                        forcePro, toolMode, state,
+                        forcePro, toolMode, state, sessionId,
                     )
                     recordKeyStats(config.id, key.entryId, "成功")
                     return result
@@ -2273,7 +2486,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                         try {
                             val result = attemptCompletion(
                                 config, currentPrefs, turns, model, key,
-                                forcePro, false, retryState,
+                                forcePro, false, retryState, sessionId,
                             )
                             recordKeyStats(config.id, key.entryId, "成功")
                             return result
@@ -2331,6 +2544,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
         forcePro: Boolean,
         toolsEnabled: Boolean,
         state: AttemptState,
+        sessionId: Long,
     ): CompletionResult {
         val settings = ProviderSettings(
             baseUrl = normalizeBaseUrl(config.baseUrl),
@@ -2404,6 +2618,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                     turns = currentTurns,
                     params = params,
                     options = options,
+                    requestId = "session:$sessionId",
                     onReasoning = { delta ->
                         if (delta.isNotEmpty()) {
                             state.anyReceived = true
@@ -3436,7 +3651,7 @@ class PlenaraViewModel(application: Application) : AndroidViewModel(application)
                 append(csvCell(card.concept ?: "")).append('\n')
             }
         }
-        val name = "plenara-闪卡-${Growth.todayKey()}.csv"
+        val name = "cognara-闪卡-${Growth.todayKey()}.csv"
         val file = File(generatedDir(), "${System.currentTimeMillis()}_$name")
         withContext(Dispatchers.IO) { file.writeText(csv) }
         blockOut(
@@ -3596,7 +3811,7 @@ body.toRequestBody("application/json".toMediaType()),
                         var turns = listOf(
                             ChatTurn(
                                 "system",
-                                "你是 PLENARA 的子代理，只完成分配的子任务。" +
+                                "你是 COGNARA 的子代理，只完成分配的子任务。" +
                                     "可用只读工具查证。输出简洁、结构化、" +
                                     "标注依据，不要寒暄，不要提及你是子代理。",
                             ),
@@ -3620,6 +3835,7 @@ body.toRequestBody("application/json".toMediaType()),
                                 turns = turns,
                                 params = params,
                                 options = requestOptions(config),
+                                requestId = "task:delegate",
                             ) { }
                             finalText = result.text
                             if (result.toolCalls.isEmpty()) break
@@ -3927,6 +4143,7 @@ body.toRequestBody("application/json".toMediaType()),
                 toolsJson = null, thinkingOff = true, streaming = false,
             ),
             options = requestOptions(config),
+            requestId = "task:ocr",
         ) { }
         return result.text.trim()
     }
@@ -4104,6 +4321,7 @@ body.toRequestBody("application/json".toMediaType()),
                 turns = turns,
                 params = params,
                 options = requestOptions(config),
+                requestId = "task:review",
                 onReasoning = {},
             ) {}
             val verdict = parseReviewVerdict(result.text) ?: return
@@ -4246,6 +4464,7 @@ body.toRequestBody("application/json".toMediaType()),
                 turns = turns,
                 params = params,
                 options = requestOptions(config),
+                requestId = "task:format-repair",
                 onReasoning = {},
             ) {}
             if (result.text.isBlank() ||
@@ -4268,7 +4487,7 @@ body.toRequestBody("application/json".toMediaType()),
     private fun malformedBlocks(text: String): List<Pair<String, String>> {
         val bad = mutableListOf<Pair<String, String>>()
         val checks: List<Pair<String, (String) -> Boolean>> = listOf(
-            "plenara-quiz" to { BlockParser.parseQuiz(it) != null },
+            "plenara-quiz" to { BlockParser.parseQuizzes(it).isNotEmpty() },
             "plenara-cards" to { BlockParser.parseCards(it).isNotEmpty() },
             "plenara-plan" to { BlockParser.parsePlan(it) != null },
             "plenara-deck" to { BlockParser.parseDeck(it) != null },
@@ -4642,6 +4861,7 @@ body.toRequestBody("application/json".toMediaType()),
                     turns = listOf(ChatTurn("user", prompt)),
                     params = params,
                     options = requestOptions(summaryConfig),
+                    requestId = "task:summary:${session.id}",
                     onReasoning = {},
                 ) { }
                 recordKeyStats(summaryConfig.id, key.entryId, "成功")
@@ -4867,44 +5087,33 @@ body.toRequestBody("application/json".toMediaType()),
 
     // ---------- Quiz / wrong book / plan / cards / concepts ----------
 
+    /**
+     * Legacy attempt-only recording (no quiz content, so no
+     * composite identity can be formed). Prefer
+     * [recordQuizResult]; this stays for callers that only know
+     * the pick. Guarded by the existing attempt row so wiring it
+     * alongside onResult cannot double-count question 0.
+     */
     fun recordQuiz(messageId: Long, selected: Int, correct: Boolean, concept: String?) {
         viewModelScope.launch {
+            if (quizAttempts.value[messageId]?.questionIndex == 0) {
+                return@launch
+            }
             applyQuizResult(messageId, selected, correct, concept)
         }
     }
 
-    /** Full quiz answer: attempt + wrong-book collection + XP + mastery. */
+    /**
+     * Full single-choice answer. Delegates to the unified
+     * per-question recording (question 0) so dedupe, snapshot,
+     * XP, evidence and wrong-book behave identically whichever
+     * callback a caller wires — and wiring both records once.
+     */
     fun recordQuizAnswer(messageId: Long, quiz: QuizData, selected: Int) {
-        viewModelScope.launch {
-            val correct = selected == quiz.answerIndex
-            applyQuizResult(messageId, selected, correct, quiz.concept)
-            if (!correct) {
-                val now = System.currentTimeMillis()
-                val existing = dao.openWrongByQuestion(quiz.question)
-                if (existing != null) {
-                    dao.updateWrongAnswer(
-                        existing.copy(
-                            selectedIndex = selected,
-                            redoCount = existing.redoCount + 1,
-                            createdAt = now,
-                        ),
-                    )
-                } else {
-                    dao.insertWrongAnswer(
-                        WrongAnswerEntity(
-                            question = quiz.question,
-                            optionsJson = JSONArray(quiz.options).toString(),
-                            selectedIndex = selected,
-                            answerIndex = quiz.answerIndex,
-                            explanation = quiz.explanation,
-                            concept = quiz.concept,
-                            createdAt = now,
-                        ),
-                    )
-                }
-                _notice.value = "已收入错题本"
-            }
-        }
+        recordQuizResult(
+            QuizIdentity.of(messageId, 0, quiz),
+            com.plenara.app.agent.QuizGrader.gradeSingle(quiz, selected),
+        )
     }
 
     private suspend fun applyQuizResult(
@@ -5443,6 +5652,18 @@ body.toRequestBody("application/json".toMediaType()),
     // ---------- Preferences, tutors, profiles ----------
 
     fun updatePrefs(transform: (AppPreferences) -> AppPreferences) {
+        // v0.19: feed-periodic toggle/interval changes re-arm (or
+        // cancel) the WorkManager job immediately, not next launch.
+        val before = prefs.value
+        val after = runCatching { transform(before) }.getOrNull()
+        if (after != null &&
+            (after.feedPeriodicEnabled != before.feedPeriodicEnabled ||
+                after.feedPeriodicHours != before.feedPeriodicHours)
+        ) {
+            runCatching {
+                FeedPeriodic.schedule(getApplication<Application>(), after)
+            }
+        }
         synchronized(pendingPrefTransforms) {
             pendingPrefTransforms += transform
         }
@@ -5590,6 +5811,9 @@ body.toRequestBody("application/json".toMediaType()),
             // (Compose state / share intent) still runs on main.
             val exported = withContext(Dispatchers.Default) {
                 JSONObject().apply {
+                    put("app", "COGNARA")
+                    put("cognaraConfigsVersion", 1)
+                    // Legacy key kept so older builds still import.
                     put("plenaraConfigsVersion", 1)
                     put(
                         "configs",
@@ -5855,12 +6079,12 @@ body.toRequestBody("application/json".toMediaType()),
         val msgs = messages.value
         if (msgs.isEmpty()) return null
         return buildString {
-            append("# ").append(session?.title ?: "PLENARA 学习会话").append("\n\n")
+            append("# ").append(session?.title ?: "COGNARA 学习会话").append("\n\n")
             for (msg in msgs) {
                 val who = when {
                     msg.role == "user" -> "我"
                     msg.speakerName != null -> msg.speakerName
-                    else -> "PLENARA"
+                    else -> "COGNARA"
                 }
                 append("## ").append(who).append("\n\n")
                 append(MemoryParser.stripForDisplay(msg.content)).append("\n\n")
@@ -5901,7 +6125,7 @@ body.toRequestBody("application/json".toMediaType()),
                 .filter { it.deletedAt == 0L }
             val liveWrong = dao.allWrongOnce().filter { it.deletedAt == 0L }
             JSONObject().apply {
-                put("app", "PLENARA")
+                put("app", "COGNARA")
                 // Export v10: + goals v0.18 fields + feedCards;
                 // brief rides along inside prefs (not sensitive).
                 put("version", 10)
@@ -6117,6 +6341,8 @@ body.toRequestBody("application/json".toMediaType()),
                             put("createdAt", e.createdAt)
                             put("concept", e.concept ?: JSONObject.NULL)
                             put("source", e.source)
+                            put("questionIndex", e.questionIndex)
+                            put("contentHash", e.contentHash)
                         })
                     }
                 })
@@ -6171,21 +6397,11 @@ body.toRequestBody("application/json".toMediaType()),
                             })
                         }
                 })
-                // Preferences without any API keys.
-                val safePrefs = prefs.value.copy(
-                    profiles = prefs.value.profiles.map { profile ->
-                        profile.copy(
-                            encryptedKey = "",
-                            keyPool = profile.keyPool.map { entry ->
-                                entry.copy(encryptedKey = "")
-                            },
-                            // Header values can carry credentials.
-                            customHeaders = profile.customHeaders.map { header ->
-                                header.copy(value = "")
-                            },
-                        )
-                    },
-                    searchEncryptedKey = "",
+                // Preferences without any API keys: forExport()
+                // blanks every key/password/PIN hash and drops the
+                // classroom resume snapshot; custom-tool / MCP
+                // header values are stripped on top of it.
+                val safePrefs = prefs.value.forExport().copy(
                     customToolsJson = CustomTools.toJson(
                         CustomTools.parse(prefs.value.customToolsJson),
                         includeHeaderValues = false,
@@ -6195,13 +6411,6 @@ body.toRequestBody("application/json".toMediaType()),
                             .parse(prefs.value.mcpServersJson),
                         includeHeaderValues = false,
                     ),
-                    // v0.11.1 secrets / device-local bookkeeping never
-                    // leave the device in an export or backup.
-                    backupEncryptedPassword = "",
-                    backupHistoryJson = "[]",
-                    backupTreeUri = "",
-                    webdavEncryptedPassword = "",
-                    appLockPinHash = "",
                 )
                 put("prefs", JSONObject(safePrefs.toJson()))
             }.toString(2)
@@ -6244,7 +6453,7 @@ body.toRequestBody("application/json".toMediaType()),
             try {
                 val root = JSONObject(json)
                 // v0.15.0: never wipe data for a foreign / malformed
-                // JSON. A real PLENARA export always carries the app
+                // JSON. A real COGNARA/PLENARA export always carries the app
                 // marker plus sessions/messages arrays.
                 validatePlenaraExport(root)
                 // v0.11.0 bugfix: validate FK closure BEFORE deleting
@@ -6263,6 +6472,11 @@ body.toRequestBody("application/json".toMediaType()),
                         }
                     }
                 }
+                // Imported session ids may collide with local ones:
+                // in-memory drafts must not seed-block (or bleed
+                // into) the imported rows' drafts.
+                resetComposerDrafts()
+                recordedQuizIdentities.clear()
                 dao.deleteAllQuizAttempts()
                 dao.deleteAllPlanStates()
                 dao.deleteAllMessages()
@@ -6603,6 +6817,11 @@ body.toRequestBody("application/json".toMediaType()),
                                 concept = o.optString("concept")
                                     .takeIf { it.isNotBlank() && it != "null" },
                                 source = o.optString("source", "quiz"),
+                                // Absent in pre-v11 exports: legacy
+                                // question-0 row with empty hash.
+                                questionIndex = o.optInt("questionIndex")
+                                    .coerceAtLeast(0),
+                                contentHash = o.optString("contentHash"),
                             ),
                         )
                     }
@@ -6712,6 +6931,9 @@ body.toRequestBody("application/json".toMediaType()),
                             webdavEncryptedPassword = "",
                             appLockPinHash = "",
                             appLockEnabled = false,
+                            // A crafted backup must not inject an
+                            // in-progress classroom (answers included).
+                            classroomResumeJson = "",
                         )
                     }
                 }
@@ -6802,9 +7024,8 @@ body.toRequestBody("application/json".toMediaType()),
                         releaseBackupTreePermission(p.backupTreeUri)
                     }
                     settingsStore.resetAll()
-                    draftJob?.cancel()
-                    draftSessionId = null
-                    draftText = ""
+                    resetComposerDrafts()
+                    recordedQuizIdentities.clear()
                     _currentSessionId.value = null
                     _selectedSourceIds.value = emptySet()
                     _selectedConfigId.value = null
@@ -6835,53 +7056,135 @@ body.toRequestBody("application/json".toMediaType()),
     // ---- 草稿 ----
 
     /**
-     * Composer draft autosave: debounced 600ms per session. A null
-     * [sessionId] (brand-new session, no row yet) writes nothing; the
-     * UI holds that text locally and send() clears the stored draft.
+     * Draft the composer should show for [sessionId] (null = new
+     * session), or null when it is not loaded yet — the caller
+     * must wait instead of blanking the field. Falls back to the
+     * stored session row and seeds the store with it.
+     */
+    fun composerDraft(sessionId: Long?): String? =
+        composerDrafts.get(sessionId) ?: sessionId?.let { id ->
+            sessions.value.firstOrNull { it.id == id }?.draft
+                ?.also { composerDrafts.seed(id, it) }
+        }
+
+    /**
+     * Composer draft autosave: the store updates synchronously
+     * (switching away and back inside the debounce window reads
+     * the newest text, never a stale DB row); persistence is
+     * debounced per key — DB for real sessions, SharedPreferences
+     * for the uncreated/new session.
      */
     fun onDraftChanged(sessionId: Long?, text: String) {
-        if (sessionId == null) return
-        val previousId = draftSessionId
-        if (previousId != null && previousId != sessionId) {
-            // Switching sessions inside the debounce window: flush the
-            // old draft at once instead of dropping its last keystrokes.
-            val previousText = draftText
-            viewModelScope.launch {
-                dao.updateSessionDraft(previousId, previousText)
-            }
-        }
-        draftSessionId = sessionId
-        draftText = text
-        draftJob?.cancel()
-        draftJob = viewModelScope.launch {
-            delay(600)
-            dao.updateSessionDraft(sessionId, text)
-            if (draftSessionId == sessionId && draftText == text) {
-                draftSessionId = null
-                draftText = ""
-            }
-        }
+        if (!composerDrafts.update(sessionId, text)) return
+        scheduleDraftPersist(composerDrafts.key(sessionId))
     }
 
     /** Writes the draft immediately (leaving the session / background). */
     fun flushDraft(sessionId: Long?, text: String) {
-        if (sessionId == null) return
-        if (draftSessionId == sessionId) {
-            draftJob?.cancel()
-            draftSessionId = null
-            draftText = ""
+        composerDrafts.update(sessionId, text)
+        val key = composerDrafts.key(sessionId)
+        synchronized(draftPersistJobs) { draftPersistJobs.remove(key) }
+            ?.cancel()
+        persistDraft(key, commit = true)
+    }
+
+    /**
+     * The new session just became real session [sessionId]: claim
+     * text typed after tapping send for it (see
+     * [ComposerDraftStore.claimNewSession]) and persist both keys.
+     * Returns the draft the composer should now show.
+     */
+    fun claimNewSessionDraft(sessionId: Long): String {
+        val shown = composerDrafts.claimNewSession(sessionId)
+        persistDraft(ComposerDraftStore.NEW_SESSION_KEY, commit = true)
+        scheduleDraftPersist(sessionId)
+        return shown
+    }
+
+    private fun scheduleDraftPersist(key: Long) {
+        synchronized(draftPersistJobs) {
+            draftPersistJobs.remove(key)?.cancel()
+            draftPersistJobs[key] = viewModelScope.launch {
+                delay(DRAFT_PERSIST_DEBOUNCE_MS)
+                // Persist the store's latest value, not the text
+                // captured at schedule time: a flush/clear landing
+                // inside the window must never be overwritten by
+                // this older job.
+                persistDraft(key, commit = false)
+                synchronized(draftPersistJobs) {
+                    draftPersistJobs.remove(key)
+                }
+            }
         }
-        viewModelScope.launch { dao.updateSessionDraft(sessionId, text) }
+    }
+
+    private fun persistDraft(key: Long, commit: Boolean) {
+        val text = composerDrafts.get(
+            if (key == ComposerDraftStore.NEW_SESSION_KEY) null else key,
+        ) ?: return
+        if (key == ComposerDraftStore.NEW_SESSION_KEY) {
+            runCatching {
+                val editor = getApplication<Application>()
+                    .getSharedPreferences(
+                        COMPOSER_DRAFT_PREFS, Context.MODE_PRIVATE,
+                    )
+                    .edit()
+                if (text.isEmpty()) {
+                    editor.remove(NEW_SESSION_DRAFT_KEY)
+                } else {
+                    editor.putString(NEW_SESSION_DRAFT_KEY, text)
+                }
+                // commit on flush (background/switch): a tiny string,
+                // and process death right after must not lose it.
+                if (commit) editor.commit() else editor.apply()
+            }
+        } else {
+            viewModelScope.launch {
+                // Read latest at write time: an older queued write
+                // must never land after a newer draft; absent key
+                // (import/clear reset) writes nothing.
+                val latest = composerDrafts.get(key) ?: return@launch
+                dao.updateSessionDraft(key, latest)
+            }
+        }
     }
 
     /** Cancels any pending autosave and clears the stored draft. */
-    private fun clearDraft(sessionId: Long) {
-        if (draftSessionId == sessionId) {
-            draftJob?.cancel()
-            draftSessionId = null
-            draftText = ""
+    private fun clearDraft(sessionId: Long?) {
+        composerDrafts.clear(sessionId)
+        val key = composerDrafts.key(sessionId)
+        synchronized(draftPersistJobs) { draftPersistJobs.remove(key) }
+            ?.cancel()
+        persistDraft(key, commit = true)
+    }
+
+    /**
+     * Clears the draft only if it still holds [expected] — used by
+     * send(), so a programmatic send never erases an unrelated
+     * composer draft and post-send typing survives.
+     */
+    private fun clearDraftIfMatches(sessionId: Long?, expected: String) {
+        if (!composerDrafts.clearIfMatches(sessionId, expected)) return
+        val key = composerDrafts.key(sessionId)
+        synchronized(draftPersistJobs) { draftPersistJobs.remove(key) }
+            ?.cancel()
+        persistDraft(key, commit = true)
+    }
+
+    /** Drops all composer drafts (import / clear-all). */
+    private fun resetComposerDrafts() {
+        synchronized(draftPersistJobs) {
+            draftPersistJobs.values.forEach { it.cancel() }
+            draftPersistJobs.clear()
         }
-        viewModelScope.launch { dao.updateSessionDraft(sessionId, "") }
+        composerDrafts.reset()
+        runCatching {
+            getApplication<Application>()
+                .getSharedPreferences(
+                    COMPOSER_DRAFT_PREFS, Context.MODE_PRIVATE,
+                )
+                .edit().remove(NEW_SESSION_DRAFT_KEY).apply()
+        }
     }
 
     fun setSessionAutoDeleteDays(id: Long, days: Int) {
@@ -6925,6 +7228,7 @@ body.toRequestBody("application/json".toMediaType()),
             // Messages / plan states / quiz attempts cascade or are
             // keyed by message id and filtered out of every export.
             dao.deleteSession(id)
+            clearDraft(id)
             if (_currentSessionId.value == id) _currentSessionId.value = null
             _notice.value = "已彻底删除"
         }
@@ -7144,7 +7448,7 @@ body.toRequestBody("application/json".toMediaType()),
             val now = System.currentTimeMillis()
             val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
                 .format(Date(now))
-            val fileName = "plenara-backup-$stamp" +
+            val fileName = "cognara-backup-$stamp" +
                 if (encrypted) ".enc.json" else ".json"
             val bytes = content.toByteArray(Charsets.UTF_8)
             val documentUri = withContext(Dispatchers.IO) {
@@ -7431,9 +7735,9 @@ body.toRequestBody("application/json".toMediaType()),
                         return@launch
                     }
                 val fileName = if (encrypted) {
-                    "plenara-latest.enc.json"
+                    "cognara-latest.enc.json"
                 } else {
-                    "plenara-latest.json"
+                    "cognara-latest.json"
                 }
                 val result = webDavClient(p).upload(
                     fileName, content.toByteArray(Charsets.UTF_8),
@@ -7481,7 +7785,8 @@ body.toRequestBody("application/json".toMediaType()),
                 val p = settingsStore.currentPrefs()
                 val client = webDavClient(p)
                 val backups = client.listBackups().filter { (name, _) ->
-                    name.startsWith("plenara-") && name.endsWith(".json")
+                    (name.startsWith("cognara-") || name.startsWith("plenara-")) &&
+                        name.endsWith(".json")
                 }
                 if (backups.isEmpty()) {
                     _webdavStatus.value = "远端没有找到备份，请先上传一次"
@@ -7746,11 +8051,15 @@ body.toRequestBody("application/json".toMediaType()),
     fun onAppForegrounded() {
         val since = backgroundedAt
         backgroundedAt = 0L
-        if (since == 0L) return
         val p = prefs.value
-        if (!p.appLockEnabled || p.appLockPinHash.isBlank()) return
-        val timeoutMs = p.appLockTimeoutMinutes * 60_000L
-        if (System.currentTimeMillis() - since >= timeoutMs) {
+        if (AppLockGate.shouldRelock(
+                lockEnabled = p.appLockEnabled,
+                pinHashBlank = p.appLockPinHash.isBlank(),
+                backgroundedAtMs = since,
+                nowMs = System.currentTimeMillis(),
+                timeoutMinutes = p.appLockTimeoutMinutes,
+            )
+        ) {
             _appLocked.value = true
         }
     }
@@ -7805,7 +8114,10 @@ body.toRequestBody("application/json".toMediaType()),
     }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     /** One-shot non-streaming completion with the active config. */
-    private suspend fun oneShotCompletion(prompt: String): String {
+    private suspend fun oneShotCompletion(
+        prompt: String,
+        requestId: String = "task:oneshot",
+    ): String {
         val currentPrefs = settingsStore.currentPrefs()
         val config = currentPrefs.activeProfile()
             ?: throw ChatException("还没有配置模型")
@@ -7826,6 +8138,7 @@ body.toRequestBody("application/json".toMediaType()),
                 toolsJson = null, thinkingOff = true, streaming = false,
             ),
             options = requestOptions(config),
+            requestId = requestId,
         ) { }
         return result.text.trim()
     }
@@ -7889,6 +8202,7 @@ body.toRequestBody("application/json".toMediaType()),
                 val known = concepts.value.map { it.name }
                 val raw = oneShotCompletion(
                     com.plenara.app.agent.DiagnosisEngine.buildPrompt(trimmed, known),
+                    requestId = "task:diagnosis",
                 )
                 val plan = com.plenara.app.agent.DiagnosisEngine
                     .parsePlan(raw, trimmed)
@@ -7967,6 +8281,7 @@ body.toRequestBody("application/json".toMediaType()),
             try {
                 val raw = oneShotCompletion(
                     com.plenara.app.agent.DiagnosisEngine.buildVariantPrompt(item),
+                    requestId = "task:variant",
                 )
                 val quiz = com.plenara.app.agent.DiagnosisEngine
                     .parseVariant(raw, item.concept)
@@ -8051,6 +8366,7 @@ body.toRequestBody("application/json".toMediaType()),
                         oneShotCompletion(
                             com.plenara.app.agent.WeeklyReports
                                 .modelCommentPrompt(stats),
+                            requestId = "task:weekly-report",
                         )
                     }.getOrNull()?.takeIf { it.isNotBlank() }
                 }
@@ -8275,7 +8591,7 @@ body.toRequestBody("application/json".toMediaType()),
                 val prompt = FeedCards.buildGenerationPrompt(
                     buildFeedContext(currentPrefs, now, taste, pastTitles),
                 )
-                val raw = oneShotCompletion(prompt)
+                val raw = oneShotCompletion(prompt, requestId = "task:feed")
                 val deduped = FeedCards.dedupe(
                     FeedCards.parseCards(raw), pastTitles, pastTopicTypes,
                 )
@@ -8994,6 +9310,7 @@ body.toRequestBody("application/json".toMediaType()),
                         streaming = false, useRoutingSignal = false,
                     ),
                     options = requestOptions(config),
+                    requestId = "task:slot:${slot.name.lowercase()}",
                 ) { }.text.trim().takeIf { it.isNotBlank() }
             }
         } catch (e: CancellationException) {
@@ -9030,76 +9347,164 @@ body.toRequestBody("application/json".toMediaType()),
         return BlockParser.parseShortGrade(raw)
     }
 
-    private val recordedQuizMessageIds = mutableSetOf<Long>()
+    /**
+     * Composite identities already recorded this process (v0.19).
+     * Dedupe is per QUESTION, not per message: several questions
+     * in one message each record XP/evidence/wrong-book once.
+     */
+    private val recordedQuizIdentities =
+        java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     /**
-     * Unified quiz-result recording (v0.12, all four types): attempt,
-     * XP, concept evidence with outcome = scoreRatio, wrong-book
-     * collection when not correct, and a persisted result snapshot so
-     * multiple/fill/short cards restore after process death.
-     * Single-choice keeps the legacy path (same numbers as before).
+     * Legacy single-question entry (classroom synthetic ids):
+     * questionIndex 0 of [messageId].
      */
     fun recordQuizResult(messageId: Long, result: QuizResult) {
-        synchronized(recordedQuizMessageIds) {
-            if (!recordedQuizMessageIds.add(messageId)) return
-        }
+        recordQuizResult(
+            QuizIdentity.of(messageId, 0, result.quiz),
+            result,
+        )
+    }
+
+    /**
+     * Unified quiz-result recording (v0.12 all four types; v0.19
+     * per-question identity): XP, concept evidence with outcome =
+     * scoreRatio, wrong-book collection when not correct, and a
+     * persisted result snapshot keyed by the composite identity
+     * so every question in a multi-question message restores
+     * independently after process death.
+     *
+     * Attempt row: DB v11 widened quiz_attempts to the composite
+     * PK (messageId, questionIndex, contentHash), so EVERY
+     * question writes its own attempt row and weekly stats count
+     * them all. Legacy v10 rows carry questionIndex 0 /
+     * contentHash "" and still match question 0 below.
+     */
+    fun recordQuizResult(identity: QuizIdentity, result: QuizResult) {
+        if (!recordedQuizIdentities.add(identity.key)) return
         viewModelScope.launch {
-            if (quizAttempts.value.containsKey(messageId)) return@launch
-            val quiz = result.quiz
-            if (quiz.type == QuizType.SINGLE) {
-                val selected = result.selectedIndices.firstOrNull() ?: 0
-                applyQuizResult(messageId, selected, result.correct, quiz.concept)
+            // Already answered in a previous process: the snapshot
+            // (or, for question 0, the legacy attempt row) is the
+            // record; never double-count XP/evidence. The card is
+            // locked by the restored result, so this is a guard
+            // against stale compositions, not a normal path.
+            val alreadyRestored = restoredQuizResult(
+                identity, result.quiz, prefs.value.quizResultsJson,
+            )
+            // Exact composite row, or the legacy v10 row (index 0,
+            // empty hash) for question 0.
+            val existingAttempt = dao.quizAttemptByIdentity(
+                identity.messageId,
+                identity.questionIndex,
+                identity.contentHash,
+            ) ?: if (identity.questionIndex == 0) {
+                dao.quizAttemptByIdentity(identity.messageId, 0, "")
             } else {
-                val now = System.currentTimeMillis()
-                dao.upsertQuizAttempt(
-                    QuizAttemptEntity(
-                        messageId = messageId,
-                        selectedIndex = result.selectedIndices.firstOrNull() ?: -1,
-                        correct = result.correct,
-                        createdAt = now,
-                        concept = quiz.concept,
-                        source = "quiz-" + quiz.type.id,
-                    ),
-                )
-                val xp = when {
-                    result.correct -> 10
-                    result.scoreRatio > 0.0 -> 5
-                    else -> 2
-                }
-                if (result.correct) {
-                    awardXp(xp) { it.copy(totalQuizCorrect = it.totalQuizCorrect + 1) }
-                } else {
-                    awardXp(xp)
-                }
-                quiz.concept?.takeIf { it.isNotBlank() }?.let { concept ->
-                    applyEvidence(
-                        concept = concept,
-                        kind = com.plenara.app.agent.MasteryEvidenceKind.QUIZ,
-                        outcome = result.scoreRatio,
-                        evidenceText = "${quiz.type.label}得分率 " +
-                            "${(result.scoreRatio * 100).toInt()}%",
-                        weightScale = when (result.source) {
-                            com.plenara.app.agent.QuizGradeSource.AI -> 0.9
-                            com.plenara.app.agent.QuizGradeSource.SELF -> 0.5
-                            com.plenara.app.agent.QuizGradeSource.LOCAL -> 1.0
-                        },
+                null
+            }
+            if (alreadyRestored != null) {
+                // Heal a snapshot whose attempt row never landed
+                // (process death between the two writes).
+                if (existingAttempt == null) {
+                    dao.upsertQuizAttempt(
+                        QuizAttemptEntity(
+                            messageId = identity.messageId,
+                            selectedIndex = alreadyRestored
+                                .selectedIndices.firstOrNull() ?: -1,
+                            correct = alreadyRestored.correct,
+                            createdAt = System.currentTimeMillis(),
+                            concept = result.quiz.concept,
+                            source = if (
+                                result.quiz.type == QuizType.SINGLE
+                            ) {
+                                "quiz"
+                            } else {
+                                "quiz-" + result.quiz.type.id
+                            },
+                            questionIndex = identity.questionIndex,
+                            contentHash = identity.contentHash,
+                        ),
                     )
                 }
-                persistQuizResultSnapshot(messageId, result)
+                return@launch
             }
+            if (existingAttempt != null) {
+                // Attempt landed but the snapshot flush did not:
+                // backfill the snapshot so the card restores, but
+                // do not count XP/evidence a second time.
+                persistQuizResultSnapshot(identity, result)
+                return@launch
+            }
+            val quiz = result.quiz
+            dao.upsertQuizAttempt(
+                QuizAttemptEntity(
+                    messageId = identity.messageId,
+                    selectedIndex = result.selectedIndices
+                        .firstOrNull() ?: -1,
+                    correct = result.correct,
+                    createdAt = System.currentTimeMillis(),
+                    concept = quiz.concept,
+                    source = if (quiz.type == QuizType.SINGLE) {
+                        "quiz"
+                    } else {
+                        "quiz-" + quiz.type.id
+                    },
+                    questionIndex = identity.questionIndex,
+                    contentHash = identity.contentHash,
+                ),
+            )
+            // Same numbers as the legacy paths: single correct 10 /
+            // wrong 2; other types correct 10 / partial 5 / wrong 2.
+            val xp = when {
+                result.correct -> 10
+                quiz.type != QuizType.SINGLE && result.scoreRatio > 0.0 -> 5
+                else -> 2
+            }
+            if (result.correct) {
+                awardXp(xp) {
+                    it.copy(totalQuizCorrect = it.totalQuizCorrect + 1)
+                }
+            } else {
+                awardXp(xp)
+            }
+            quiz.concept?.takeIf { it.isNotBlank() }?.let { concept ->
+                applyEvidence(
+                    concept = concept,
+                    kind = com.plenara.app.agent.MasteryEvidenceKind.QUIZ,
+                    outcome = result.scoreRatio,
+                    evidenceText = if (quiz.type == QuizType.SINGLE) {
+                        if (result.correct) "答题答对" else "答题答错"
+                    } else {
+                        "${quiz.type.label}得分率 " +
+                            "${(result.scoreRatio * 100).toInt()}%"
+                    },
+                    weightScale = when (result.source) {
+                        com.plenara.app.agent.QuizGradeSource.AI -> 0.9
+                        com.plenara.app.agent.QuizGradeSource.SELF -> 0.5
+                        com.plenara.app.agent.QuizGradeSource.LOCAL -> 1.0
+                    },
+                )
+            }
+            persistQuizResultSnapshot(identity, result)
             if (!result.correct) {
-                collectWrongAnswer(result)
+                collectWrongAnswer(identity, result)
             }
         }
     }
 
-    private fun persistQuizResultSnapshot(messageId: Long, result: QuizResult) {
+    private fun persistQuizResultSnapshot(
+        identity: QuizIdentity,
+        result: QuizResult,
+    ) {
         updatePrefs { current ->
             val root = runCatching { JSONObject(current.quizResultsJson) }
                 .getOrDefault(JSONObject())
             root.put(
-                messageId.toString(),
+                identity.key,
                 JSONObject().apply {
+                    put("messageId", identity.messageId)
+                    put("questionIndex", identity.questionIndex)
+                    put("hash", identity.contentHash)
                     put("type", result.quiz.type.id)
                     put("correct", result.correct)
                     put("score", result.score)
@@ -9112,8 +9517,9 @@ body.toRequestBody("application/json".toMediaType()),
                     put("at", System.currentTimeMillis())
                 },
             )
-            // Keep the snapshot map bounded (newest 200 by time).
-            if (root.length() > 200) {
+            // Keep the snapshot map bounded (newest 400 by time;
+            // multi-question messages produce several entries).
+            if (root.length() > 400) {
                 val entries = mutableListOf<Pair<String, Long>>()
                 val keys = root.keys()
                 while (keys.hasNext()) {
@@ -9121,25 +9527,40 @@ body.toRequestBody("application/json".toMediaType()),
                     entries += key to (root.optJSONObject(key)?.optLong("at") ?: 0L)
                 }
                 entries.sortedByDescending { it.second }
-                    .drop(200)
+                    .drop(400)
                     .forEach { root.remove(it.first) }
             }
             current.copy(quizResultsJson = root.toString())
         }
     }
 
-    /** Restored result for a multiple/fill/short card, or null. */
+    /**
+     * Restored result for one question, or null. Looks up the
+     * composite key first; a legacy snapshot keyed by bare
+     * messageId (pre-v0.19, non-single only) still restores
+     * question 0. An entry whose stored hash differs from the
+     * question's current content hash never restores — the
+     * message was edited/regenerated and this is a new question.
+     */
     fun restoredQuizResult(
-        messageId: Long,
+        identity: QuizIdentity,
         quiz: QuizData,
         quizResultsJson: String,
     ): QuizResult? {
-        if (quiz.type == QuizType.SINGLE) return null
-        val entry = runCatching { JSONObject(quizResultsJson) }
-            .getOrNull()
-            ?.optJSONObject(messageId.toString())
+        val root = runCatching { JSONObject(quizResultsJson) }
+            .getOrNull() ?: return null
+        val entry = root.optJSONObject(identity.key)
+            ?: if (identity.questionIndex == 0) {
+                root.optJSONObject(identity.messageId.toString())
+            } else {
+                null
+            }
             ?: return null
         if (entry.optString("type") != quiz.type.id) return null
+        val storedHash = entry.optString("hash")
+        if (storedHash.isNotEmpty() && storedHash != identity.contentHash) {
+            return null
+        }
         val selected = entry.optJSONArray("selectedIndices")?.let { array ->
             (0 until array.length()).map { array.optInt(it) }
         } ?: emptyList()
@@ -9165,13 +9586,34 @@ body.toRequestBody("application/json".toMediaType()),
         )
     }
 
-    private suspend fun collectWrongAnswer(result: QuizResult) {
+    /** Legacy lookup: question 0 of [messageId]. */
+    fun restoredQuizResult(
+        messageId: Long,
+        quiz: QuizData,
+        quizResultsJson: String,
+    ): QuizResult? = restoredQuizResult(
+        QuizIdentity.of(messageId, 0, quiz), quiz, quizResultsJson,
+    )
+
+    private suspend fun collectWrongAnswer(
+        identity: QuizIdentity,
+        result: QuizResult,
+    ) {
         val quiz = result.quiz
         val now = System.currentTimeMillis()
-        val question = if (quiz.type == QuizType.SINGLE) {
+        // Wrong-book dedupe is by question text; suffix later
+        // questions of a multi-question message so two identical
+        // questions collect as separate entries instead of one
+        // silently absorbing the other's redo count.
+        val baseQuestion = if (quiz.type == QuizType.SINGLE) {
             quiz.question
         } else {
             "[${quiz.type.label}] ${quiz.question}"
+        }
+        val question = if (identity.questionIndex > 0) {
+            "$baseQuestion（第 ${identity.questionIndex + 1} 题）"
+        } else {
+            baseQuestion
         }
         val explanation = buildString {
             when (quiz.type) {
@@ -10658,7 +11100,7 @@ body.toRequestBody("application/json".toMediaType()),
                 val quizBlocks = quizRaw
                     ?.let { extractBlocks(it, "plenara-quiz") }
                     .orEmpty()
-                    .filter { BlockParser.parseQuiz(it) != null }
+                    .filter { BlockParser.parseQuizzes(it).isNotEmpty() }
                 BackgroundTasks.updateProgress(app, taskId, 90, "生成闪卡与音频讲解")
                 val extraRaw = slotOneShot(
                     ModelSlot.CONTENT,
@@ -10924,7 +11366,7 @@ body.toRequestBody("application/json".toMediaType()),
             timeoutMs = 90_000,
         ) ?: return emptyList()
         return extractBlocks(raw, "plenara-quiz")
-            .mapNotNull { BlockParser.parseQuiz(it) }
+            .flatMap { BlockParser.parseQuizzes(it) }
             .take(4)
     }
 
@@ -11221,6 +11663,17 @@ body.toRequestBody("application/json".toMediaType()),
     companion object {
         private const val DAY_MS = 24L * 60 * 60 * 1000
 
+        /**
+         * New-session composer draft storage. The plenara_ prefix is
+         * kept across the COGNARA rename so drafts written by older
+         * builds still restore.
+         */
+        private const val COMPOSER_DRAFT_PREFS = "plenara_composer_drafts"
+        private const val NEW_SESSION_DRAFT_KEY = "new_session_draft"
+
+        /** Composer draft persist debounce (typing never blocks). */
+        private const val DRAFT_PERSIST_DEBOUNCE_MS = 600L
+
         /** v0.8.0: cap on one tool result fed back to the model. */
         private const val TOOL_RESULT_MAX_CHARS = 12000
 
@@ -11263,10 +11716,15 @@ body.toRequestBody("application/json".toMediaType()),
 }
 
 
-/** Throws unless [root] looks like a real PLENARA export payload. */
+/**
+ * Throws unless [root] looks like a real export payload.
+ * v0.19: exports carry app=COGNARA; imports accept BOTH
+ * COGNARA and legacy PLENARA so old backups still restore.
+ * (Function name kept: existing callers/tests reference it.)
+ */
 internal fun validatePlenaraExport(root: JSONObject) {
-    require(root.optString("app") == "PLENARA") {
-        "这不是 PLENARA 的导出文件，已取消导入"
+    require(root.optString("app") in setOf("COGNARA", "PLENARA")) {
+        "这不是 COGNARA/PLENARA 的导出文件，已取消导入"
     }
     require(root.has("sessions") && root.has("messages")) {
         "导出文件不完整，已取消导入"
