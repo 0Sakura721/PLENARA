@@ -109,7 +109,7 @@
         <receiver
             android:name=".widget.PlenaraWidgetProvider"
             android:exported="true"
-            android:label="COGNARA 学习"
+            android:label="COGNARA 学习">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
