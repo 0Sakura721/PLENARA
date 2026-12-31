@@ -1,5 +1,9 @@
 package com.plenara.app.agent
 
+import java.security.MessageDigest
+import org.json.JSONArray
+import org.json.JSONObject
+
 /**
  * Classroom mode (v0.13.0): turns a generated deck into one immersive
  * lesson — 导入 → 讲授 → 互动 → 测验 → 总结 — with a teacher narrating
@@ -560,6 +564,258 @@ object Classroom {
             appendLine("**老师总结**")
             appendLine()
             append(summary)
+        }
+    }
+}
+
+// ---- Classroom progress persistence (v0.19) ----
+
+/**
+ * Snapshot of an in-progress lesson, persisted in
+ * `AppPreferences.classroomResumeJson` on every segment / answer
+ * change and on exit, so the lesson survives process death. Cleared
+ * when the summary is reached (lesson complete).
+ *
+ * [deckKey] identifies the deck: `deck:<id>` when the caller knows
+ * the stored deck id, otherwise a content hash (see
+ * [ClassroomResumeCodec.deckKey]) because [DeckData] itself carries
+ * no id (decks also arrive inline from chat messages).
+ */
+data class ClassroomResume(
+    val deckKey: String,
+    val deckTitle: String = "",
+    /** Index into [Classroom.plan] for this deck. */
+    val segmentIndex: Int = 0,
+    /** Slide (page) the segment points at; -1 outside lecture beats. */
+    val slideIndex: Int = -1,
+    /** [ClassroomPhase] name at save time, for plan-drift checks. */
+    val phase: String = ClassroomPhase.INTRO.name,
+    /** Narration step inside the lecture segment. */
+    val lectureStep: Int = 0,
+    /** Quiz item index inside the quiz segment. */
+    val quizIndex: Int = 0,
+    val answers: List<ClassroomAnswer> = emptyList(),
+    val outcomes: List<ClassroomQuizOutcome> = emptyList(),
+    val classmateLines: List<Pair<String, String>> = emptyList(),
+    /** Accumulated in-lesson time; paused time is not counted. */
+    val elapsedMs: Long = 0L,
+    val updatedAt: Long = 0L,
+) {
+    /** True once the learner has actually moved into the lesson. */
+    val hasProgress: Boolean
+        get() = segmentIndex > 0 || answers.isNotEmpty() ||
+            outcomes.isNotEmpty()
+}
+
+object ClassroomResumeCodec {
+
+    private const val VERSION = 1
+    private const val MAX_ANSWERS = 20
+    private const val MAX_OUTCOMES = 20
+    private const val MAX_ELAPSED_MS = 24L * 60 * 60 * 1000
+
+    /**
+     * Stable identity for [deck]: the stored deck id when known
+     * ([deckId] > 0), else a SHA-256 over title + slide titles and
+     * bodies, so the same inline deck re-opened from chat matches
+     * and an edited deck (different content) does not falsely resume.
+     */
+    fun deckKey(deck: DeckData, deckId: Long = 0L): String {
+        if (deckId > 0L) return "deck:$deckId"
+        val digest = MessageDigest.getInstance("SHA-256")
+        fun feed(text: String) {
+            digest.update(text.toByteArray(Charsets.UTF_8))
+            digest.update(0)
+        }
+        feed(deck.title)
+        feed(deck.slides.size.toString())
+        deck.slides.forEach { slide ->
+            feed(slide.title)
+            feed(slide.body)
+        }
+        val hex = digest.digest()
+            .joinToString("") { byte -> "%02x".format(byte) }
+        return "hash:${hex.take(24)}"
+    }
+
+    /** Bounded JSON form; oversized fields are capped, never thrown. */
+    fun encode(resume: ClassroomResume): String {
+        val root = JSONObject()
+        root.put("v", VERSION)
+        root.put("deckKey", resume.deckKey.take(64))
+        root.put("deckTitle", resume.deckTitle.take(120))
+        root.put("segmentIndex", resume.segmentIndex.coerceAtLeast(0))
+        root.put("slideIndex", resume.slideIndex)
+        root.put("phase", resume.phase.take(24))
+        root.put("lectureStep", resume.lectureStep.coerceAtLeast(0))
+        root.put("quizIndex", resume.quizIndex.coerceAtLeast(0))
+        root.put(
+            "answers",
+            JSONArray().apply {
+                resume.answers.take(MAX_ANSWERS).forEach { answer ->
+                    put(
+                        JSONObject().apply {
+                            put("q", answer.question.take(500))
+                            put("a", answer.answer.take(1_000))
+                            put("f", answer.feedback.take(500))
+                        },
+                    )
+                }
+            },
+        )
+        root.put(
+            "outcomes",
+            JSONArray().apply {
+                resume.outcomes.take(MAX_OUTCOMES).forEach { outcome ->
+                    put(
+                        JSONObject().apply {
+                            put("q", outcome.question.take(500))
+                            put("correct", outcome.correct)
+                            put(
+                                "ratio",
+                                outcome.scoreRatio.coerceIn(0.0, 1.0),
+                            )
+                            outcome.concept?.takeIf { it.isNotBlank() }
+                                ?.let { put("concept", it.take(80)) }
+                        },
+                    )
+                }
+            },
+        )
+        root.put(
+            "classmateLines",
+            JSONArray().apply {
+                resume.classmateLines
+                    .take(Classroom.MAX_CLASSMATE_LINES)
+                    .forEach { (name, line) ->
+                        put(
+                            JSONObject().apply {
+                                put("name", name.take(24))
+                                put("line", line.take(240))
+                            },
+                        )
+                    }
+            },
+        )
+        root.put(
+            "elapsedMs",
+            resume.elapsedMs.coerceIn(0L, MAX_ELAPSED_MS),
+        )
+        root.put("updatedAt", resume.updatedAt.coerceAtLeast(0L))
+        return root.toString()
+    }
+
+    /**
+     * Tolerant decode: blank / malformed / keyless payloads return
+     * null (no resume offered), individual bad entries are skipped,
+     * counts and lengths are re-capped. Never throws.
+     */
+    fun decode(json: String): ClassroomResume? {
+        val text = json.trim()
+        if (text.isEmpty()) return null
+        val root = runCatching { JSONObject(text) }.getOrNull()
+            ?: return null
+        val deckKey = root.optString("deckKey").trim().take(64)
+        if (deckKey.isEmpty()) return null
+        val answers = buildList {
+            val array = root.optJSONArray("answers") ?: return@buildList
+            for (i in 0 until minOf(array.length(), MAX_ANSWERS)) {
+                val obj = array.optJSONObject(i) ?: continue
+                val question = obj.optString("q").take(500)
+                val answer = obj.optString("a").take(1_000)
+                if (question.isBlank() && answer.isBlank()) continue
+                add(
+                    ClassroomAnswer(
+                        question = question,
+                        answer = answer,
+                        feedback = obj.optString("f").take(500),
+                    ),
+                )
+            }
+        }
+        val outcomes = buildList {
+            val array = root.optJSONArray("outcomes") ?: return@buildList
+            for (i in 0 until minOf(array.length(), MAX_OUTCOMES)) {
+                val obj = array.optJSONObject(i) ?: continue
+                val question = obj.optString("q").take(500)
+                if (question.isBlank()) continue
+                add(
+                    ClassroomQuizOutcome(
+                        question = question,
+                        correct = obj.optBoolean("correct", false),
+                        scoreRatio = obj.optDouble("ratio", 0.0)
+                            .takeIf { it.isFinite() }
+                            ?.coerceIn(0.0, 1.0) ?: 0.0,
+                        concept = obj.optString("concept")
+                            .trim().take(80).ifBlank { null },
+                    ),
+                )
+            }
+        }
+        val classmateLines = buildList {
+            val array = root.optJSONArray("classmateLines")
+                ?: return@buildList
+            val cap = minOf(array.length(), Classroom.MAX_CLASSMATE_LINES)
+            for (i in 0 until cap) {
+                val obj = array.optJSONObject(i) ?: continue
+                val name = obj.optString("name").trim().take(24)
+                val line = obj.optString("line").trim().take(240)
+                if (name.isNotEmpty() && line.isNotEmpty()) {
+                    add(name to line)
+                }
+            }
+        }
+        return ClassroomResume(
+            deckKey = deckKey,
+            deckTitle = root.optString("deckTitle").take(120),
+            segmentIndex = root.optInt("segmentIndex", 0)
+                .coerceAtLeast(0),
+            slideIndex = root.optInt("slideIndex", -1),
+            phase = root.optString("phase")
+                .takeIf { name ->
+                    ClassroomPhase.entries.any { it.name == name }
+                } ?: ClassroomPhase.INTRO.name,
+            lectureStep = root.optInt("lectureStep", 0)
+                .coerceAtLeast(0),
+            quizIndex = root.optInt("quizIndex", 0).coerceAtLeast(0),
+            answers = answers,
+            outcomes = outcomes,
+            classmateLines = classmateLines,
+            elapsedMs = root.optLong("elapsedMs", 0L)
+                .coerceIn(0L, MAX_ELAPSED_MS),
+            updatedAt = root.optLong("updatedAt", 0L)
+                .coerceAtLeast(0L),
+        )
+    }
+
+    /**
+     * Segment to restore into [plan], or null when the snapshot does
+     * not belong to this plan shape. Exact index wins when its phase
+     * still matches; otherwise the first segment with the saved
+     * phase + slide is used (plan rebuilt after a deck edit); a
+     * snapshot past the end clamps to the summary segment.
+     */
+    fun resumeSegmentIndex(
+        resume: ClassroomResume,
+        plan: List<ClassroomSegment>,
+    ): Int? {
+        if (plan.isEmpty()) return null
+        val phase = ClassroomPhase.entries
+            .firstOrNull { it.name == resume.phase } ?: return null
+        val exact = plan.getOrNull(resume.segmentIndex)
+        if (exact != null && exact.phase == phase) {
+            return resume.segmentIndex
+        }
+        val byPhaseSlide = plan.indexOfFirst {
+            it.phase == phase && it.slideIndex == resume.slideIndex
+        }
+        if (byPhaseSlide >= 0) return byPhaseSlide
+        val byPhase = plan.indexOfFirst { it.phase == phase }
+        if (byPhase >= 0) return byPhase
+        return if (resume.segmentIndex >= plan.size) {
+            plan.lastIndex
+        } else {
+            null
         }
     }
 }

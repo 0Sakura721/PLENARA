@@ -171,7 +171,7 @@ object FeedCards {
             "${FeedCardTypes.label(it)}($it)"
         }
         return buildString {
-            append("你是 PLENARA 的学习动态编辑。为这位学习者现写 $target 张学习卡片，")
+            append("你是 COGNARA 的学习动态编辑。为这位学习者现写 $target 张学习卡片，")
             append("像一份为他一个人编的短刊：每张都能立刻点开动手，而不是资讯标题。\n")
             append("\n## 学习者的编辑方针 (brief)\n")
             append(brief.take(500))

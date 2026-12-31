@@ -300,7 +300,7 @@ class ReminderReceiver : BroadcastReceiver() {
             context, ReminderScheduler.CHANNEL_ID,
         )
             .setSmallIcon(R.drawable.ic_review)
-            .setContentTitle("PLENARA")
+            .setContentTitle("COGNARA")
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(contentIntent)

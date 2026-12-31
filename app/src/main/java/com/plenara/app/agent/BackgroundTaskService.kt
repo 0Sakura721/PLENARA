@@ -477,11 +477,11 @@ class BackgroundTaskService : Service() {
             .setContentIntent(openAppIntent(requestCode = FOREGROUND_NOTIFICATION_ID, taskId = null))
         when {
             running.isEmpty() -> builder
-                .setContentTitle("PLENARA 后台任务")
+                .setContentTitle("COGNARA 后台任务")
                 .setContentText("正在整理任务状态…")
             running.size == 1 -> {
                 val task = running.single()
-                builder.setContentTitle(task.title.ifBlank { "PLENARA 后台任务" })
+                builder.setContentTitle(task.title.ifBlank { "COGNARA 后台任务" })
                     .setContentText(task.detail.ifBlank { "正在后台进行，可切走继续用手机。" })
                 if (task.progressPercent in 0..100) {
                     builder.setProgress(100, task.progressPercent, false)
@@ -528,7 +528,7 @@ class BackgroundTaskService : Service() {
             .setSmallIcon(R.drawable.ic_session)
             .setContentTitle(
                 (if (failed) "后台任务失败：" else "后台任务完成：") +
-                    state.title.ifBlank { "PLENARA" },
+                    state.title.ifBlank { "COGNARA" },
             )
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -547,10 +547,10 @@ class BackgroundTaskService : Service() {
     @SuppressLint("MissingPermission") // hasNotificationPermission checked at entry
     private fun notifyInterrupted(state: BackgroundTaskState) {
         if (!ReminderScheduler.hasNotificationPermission(this)) return
-        val text = "上次进程被系统结束，任务已中断。点开 PLENARA 可从断点继续。"
+        val text = "上次进程被系统结束，任务已中断。点开 COGNARA 可从断点继续。"
         val notification = NotificationCompat.Builder(this, CHANNEL_DONE)
             .setSmallIcon(R.drawable.ic_session)
-            .setContentTitle("后台任务中断：" + state.title.ifBlank { "PLENARA" })
+            .setContentTitle("后台任务中断：" + state.title.ifBlank { "COGNARA" })
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setAutoCancel(true)

@@ -33,6 +33,7 @@ object DeckExport {
     const val PPTX_MIME =
         "application/vnd.openxmlformats-officedocument.presentationml.presentation"
     const val HTML_MIME = "text/html"
+    const val MP4_MIME = "video/mp4"
 
     /** Hard caps so a pathological deck cannot produce an unbounded file. */
     const val MAX_SLIDES = 300
@@ -349,14 +350,14 @@ object DeckExport {
         "xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" " +
         "xmlns:dc=\"http://purl.org/dc/elements/1.1/\">" +
         "<dc:title>${escapeXml(title)}</dc:title>" +
-        "<dc:creator>PLENARA</dc:creator>" +
-        "<cp:lastModifiedBy>PLENARA</cp:lastModifiedBy>" +
+        "<dc:creator>COGNARA</dc:creator>" +
+        "<cp:lastModifiedBy>COGNARA</cp:lastModifiedBy>" +
         "</cp:coreProperties>"
 
     private fun appPropsXml(slideCount: Int): String = XML_DECL +
         "<Properties " +
         "xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\">" +
-        "<Application>PLENARA</Application><Slides>$slideCount</Slides>" +
+        "<Application>COGNARA</Application><Slides>$slideCount</Slides>" +
         "</Properties>"
 
     private fun presentationXml(slideCount: Int): String {
@@ -400,9 +401,9 @@ object DeckExport {
     }
 
     private fun themeXml(): String = XML_DECL +
-        "<a:theme xmlns:a=\"$NS_A\" name=\"PLENARA\">" +
+        "<a:theme xmlns:a=\"$NS_A\" name=\"COGNARA\">" +
         "<a:themeElements>" +
-        "<a:clrScheme name=\"PLENARA\">" +
+        "<a:clrScheme name=\"COGNARA\">" +
         "<a:dk1><a:sysClr val=\"windowText\" lastClr=\"000000\"/></a:dk1>" +
         "<a:lt1><a:sysClr val=\"window\" lastClr=\"FFFFFF\"/></a:lt1>" +
         "<a:dk2><a:srgbClr val=\"1F3864\"/></a:dk2>" +
@@ -416,13 +417,13 @@ object DeckExport {
         "<a:hlink><a:srgbClr val=\"0563C1\"/></a:hlink>" +
         "<a:folHlink><a:srgbClr val=\"954F72\"/></a:folHlink>" +
         "</a:clrScheme>" +
-        "<a:fontScheme name=\"PLENARA\">" +
+        "<a:fontScheme name=\"COGNARA\">" +
         "<a:majorFont><a:latin typeface=\"$FONT\"/>" +
         "<a:ea typeface=\"$FONT\"/><a:cs typeface=\"\"/></a:majorFont>" +
         "<a:minorFont><a:latin typeface=\"$FONT\"/>" +
         "<a:ea typeface=\"$FONT\"/><a:cs typeface=\"\"/></a:minorFont>" +
         "</a:fontScheme>" +
-        "<a:fmtScheme name=\"PLENARA\">" +
+        "<a:fmtScheme name=\"COGNARA\">" +
         "<a:fillStyleLst>" +
         "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>" +
         "<a:gradFill rotWithShape=\"1\"><a:gsLst>" +
@@ -635,9 +636,9 @@ object DeckExport {
 
     private fun coverSlideXml(title: String, slideCount: Int): String {
         val subtitle = if (slideCount > 0) {
-            "共 $slideCount 页 · PLENARA 讲义"
+            "共 $slideCount 页 · COGNARA 讲义"
         } else {
-            "暂无页面 · PLENARA 讲义"
+            "暂无页面 · COGNARA 讲义"
         }
         return slideShellXml(
             listOf(
@@ -842,9 +843,9 @@ object DeckExport {
             appendLine("<section class=\"slide cover\">")
             appendLine("<h1>${escapeHtml(title)}</h1>")
             val metaText = if (slides.isEmpty()) {
-                "暂无页面 · PLENARA 讲义"
+                "暂无页面 · COGNARA 讲义"
             } else {
-                "共 ${slides.size} 页 · PLENARA 讲义"
+                "共 ${slides.size} 页 · COGNARA 讲义"
             }
             appendLine("<p class=\"meta\">$metaText</p>")
             appendLine("</section>")

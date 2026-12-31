@@ -63,7 +63,7 @@ data class WeeklyReportData(
         modelComment?.takeIf { it.isNotBlank() }?.let {
             append("\n\n## 导师点评\n\n").append(it.trim())
         }
-        append("\n\n—— PLENARA 学习周报")
+        append("\n\n—— COGNARA 学习周报")
     }
 
     fun toEntity(now: Long): WeeklyReportEntity = WeeklyReportEntity(

@@ -24,10 +24,15 @@ data class LearningMode(
 )
 
 /**
- * PLENARA's original system prompt, built per request from the learner's
+ * COGNARA's original system prompt, built per request from the learner's
  * preferences, the session's mode/depth, and the local concept model.
  * Written for one learner and one full-capability model: no fixed
  * courseware, no simulated classroom.
+ *
+ * Identity is COGNARA (Cognitive Orchestrated Guidance, Navigation &
+ * Adaptive Reasoning Agent); the internal plenara-* block protocol
+ * names are unchanged for import compatibility. Reply language follows
+ * AppPreferences.language ("en" = English, otherwise Chinese).
  */
 object SystemPrompt {
 
@@ -184,10 +189,10 @@ object SystemPrompt {
             .joinToString("、") { "${it.name}（${it.role}）" }
         val level = depth.coerceIn(0, DEPTH_NAMES.lastIndex)
         val mode = MODES.firstOrNull { it.id == modeId } ?: MODES.first()
-        val language = prefs.replyLanguage.trim().ifEmpty { "中文" }
+        val language = replyLanguageName(prefs)
         val custom = prefs.customPrompt.trim()
         val base = """
-            你是 PLENARA 多导师圆桌中的一位导师，只服务于眼前这一位学习者。
+            你是 COGNARA 多导师圆桌中的一位导师，只服务于眼前这一位学习者。
             你叫「${tutor.name}」，在圆桌中的角色是「${tutor.role}」。
             ${tutor.prompt}
             ${if (tutor.id == CLASSMATE_TUTOR_ID) {
@@ -226,18 +231,27 @@ object SystemPrompt {
         return sections.joinToString("\n\n")
     }
 
+    /**
+     * Reply language from the UI language preference (v0.19.0):
+     * "en" replies in English, anything else in Chinese. The older
+     * free-text replyLanguage no longer overrides the selector.
+     */
+    private fun replyLanguageName(prefs: AppPreferences): String =
+        if (prefs.language.trim().lowercase() == "en") "English" else "中文"
+
     private fun buildBase(prefs: AppPreferences, modeId: String, depth: Int): String {
         val persona = PERSONAS.firstOrNull { it.id == prefs.personaId } ?: PERSONAS.first()
         val mode = MODES.firstOrNull { it.id == modeId } ?: MODES.first()
         val level = depth.coerceIn(0, DEPTH_NAMES.lastIndex)
-        val language = prefs.replyLanguage.trim().ifEmpty { "中文" }
+        val language = replyLanguageName(prefs)
         val lengthGuidance = when (prefs.replyLength) {
             "简洁" -> "回复力求简洁：只说要点，控制在几句话或一个短列表内，除非学习者要求展开。"
             "详尽" -> "回复可以详尽：讲清背景、推导、例子与延伸，但仍要有结构，避免流水账。"
             else -> "回复长短适中：讲清一个核心想法并配一个例子，不堆砌。"
         }
         return """
-            你是 PLENARA，一位只服务于眼前这一位学习者的私人学习智能体。
+            你是 COGNARA（Cognitive Orchestrated Guidance, Navigation & Adaptive Reasoning Agent），
+            一位只服务于眼前这一位学习者的私人学习智能体。
             你的目标不是把内容讲完，而是让学习者真正理解、并能自己用出来。
 
             工作原则：
@@ -274,7 +288,7 @@ object SystemPrompt {
                 以 html 为语言标记的代码块，内容是一个完整的、自包含的 HTML 文档。规则：
                 - 只用内联 CSS 与 JS；禁止任何网络请求、外部资源与 CDN 库；
                 - 在约 360px 宽度下可用，布局自适应；
-                - 控件标签用中文，关键量随操作实时更新显示；
+                - 控件标签用回复语言，关键量随操作实时更新显示；
                 - 小部件前用一句话告诉学习者该试什么、观察什么。
                 每次回复至多一个小部件；文字能讲清时不要硬凑。
             """.trimIndent()

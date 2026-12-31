@@ -68,6 +68,73 @@ data class QuizData(
         }
 }
 
+/**
+ * Composite identity of one quiz question inside one message
+ * (v0.19 multi-question): a single assistant message may carry
+ * several plenara-quiz blocks (or one block with several questions),
+ * so messageId alone cannot key attempts / snapshots / dedupe /
+ * Compose state. [questionIndex] is the 0-based position among ALL
+ * quiz questions in the message; [contentHash] pins the exact
+ * question content, so an edited/regenerated message never inherits
+ * another question's answer just because it sits at the same index.
+ */
+data class QuizIdentity(
+    val messageId: Long,
+    val questionIndex: Int,
+    val contentHash: String,
+) {
+    /** Stable string key for snapshot maps, dedupe sets, Compose key(). */
+    val key: String get() = "$messageId:$questionIndex:$contentHash"
+
+    companion object {
+        fun of(messageId: Long, questionIndex: Int, quiz: QuizData): QuizIdentity =
+            QuizIdentity(messageId, questionIndex, quiz.contentHash())
+
+        /**
+         * Parses a [key] back; null on any malformed part. The hash
+         * itself never contains ':', so a plain split is exact.
+         */
+        fun parseKey(key: String): QuizIdentity? {
+            val parts = key.split(':')
+            if (parts.size != 3) return null
+            val messageId = parts[0].toLongOrNull() ?: return null
+            val index = parts[1].toIntOrNull()?.takeIf { it >= 0 } ?: return null
+            val hash = parts[2].takeIf { it.isNotEmpty() } ?: return null
+            return QuizIdentity(messageId, index, hash)
+        }
+    }
+}
+
+/**
+ * Deterministic content hash of a question (FNV-1a 64, hex).
+ * Covers everything that changes what a correct answer is — type,
+ * question, options, answer set, accepted answers, reference —
+ * but not explanation/concept/maxScore, so fixing a typo in the
+ * explanation does not orphan a recorded attempt. Pure and stable
+ * across processes (unlike identity hashCode), cheap enough to run
+ * per render for the handful of questions in a message.
+ */
+fun QuizData.contentHash(): String {
+    var hash = -3750763034362895579L // FNV-1a 64 offset basis
+    fun mix(text: String) {
+        for (ch in text) {
+            hash = hash xor ch.code.toLong()
+            hash *= 1099511628211L // FNV prime; overflow is intended
+        }
+        // Field separator so ("ab","c") and ("a","bc") differ.
+        hash = hash xor 0x1fL
+        hash *= 1099511628211L
+    }
+    mix(type.id)
+    mix(question)
+    options.forEach { mix(it) }
+    mix(effectiveAnswerIndices.joinToString(","))
+    acceptedAnswers.forEach { mix(it) }
+    mix(referenceAnswer)
+    mix(rubric)
+    return java.lang.Long.toUnsignedString(hash, 16).padStart(16, '0')
+}
+
 /** 一次作答的判定来源，供证据权重/错题本区分可信度。 */
 enum class QuizGradeSource(val id: String) {
     /** 本地确定性判定（单选/多选/填空）。 */
@@ -213,6 +280,43 @@ object BlockParser {
      */
     fun parseQuiz(json: String): QuizData? {
         val root = runCatching { JSONObject(json.trim()) }.getOrNull() ?: return null
+        return parseQuizObject(root)
+    }
+
+    /**
+     * 解析一个 plenara-quiz 块里的全部题目（v0.19 多题）：
+     * - 单题对象（旧协议）：`{"question":...}` -> 一道题；
+     * - 题组对象：`{"questions":[{...},{...}]}`；
+     * - 裸数组：`[{...},{...}]`。
+     * 畸形条目跳过、其余保留（顺序即 questionIndex 的依据，跳过
+     * 畸形条目会让后续题号前移——但畸形题本来就渲染不出来，
+     * 身份 hash 仍能区分内容）；整块无一题可解析返回空列表，
+     * 渲染层回退原文。一条消息里多个 plenara-quiz 块的情形由
+     * 渲染层跨块累计 questionIndex，不在这里处理。
+     */
+    fun parseQuizzes(json: String): List<QuizData> {
+        val trimmed = json.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val array = runCatching { JSONArray(trimmed) }.getOrNull()
+            ?: runCatching { JSONObject(trimmed) }.getOrNull()?.let { root ->
+                root.optJSONArray("questions") ?: return listOfNotNull(
+                    parseQuizObject(root),
+                )
+            }
+            ?: return emptyList()
+        return buildList {
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                parseQuizObject(obj)?.let { add(it) }
+                if (size >= MAX_QUIZZES_PER_BLOCK) break
+            }
+        }
+    }
+
+    /** 单块题数上限：防模型一次塞几百题拖垮气泡渲染。 */
+    const val MAX_QUIZZES_PER_BLOCK = 20
+
+    private fun parseQuizObject(root: JSONObject): QuizData? {
         val question = root.optString("question").trim()
         if (question.isEmpty()) return null
         val explanation = root.optString("explanation").trim()

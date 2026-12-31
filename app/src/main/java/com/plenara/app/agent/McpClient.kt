@@ -498,7 +498,7 @@ return text.substring(0, end).trimEnd() + "…"
  */
 class McpClient(
     private val config: McpServerConfig,
-    private val clientVersion: String = "0.18.0",
+    private val clientVersion: String = "0.19.0",
 ) {
 
     @Volatile
@@ -691,7 +691,7 @@ class McpClient(
             put(
                 "clientInfo",
                 JSONObject().apply {
-                    put("name", "PLENARA")
+                    put("name", "COGNARA")
                     put("version", clientVersion)
                 },
             )

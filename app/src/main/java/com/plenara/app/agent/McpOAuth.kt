@@ -108,8 +108,8 @@ object McpOAuth {
 
     internal const val PENDING_TTL_MS = 10L * 60L * 1000L
 
-    private const val CLIENT_NAME = "PLENARA"
-    private const val USER_AGENT = "PLENARA/0.11.4"
+    private const val CLIENT_NAME = "COGNARA"
+    private const val USER_AGENT = "COGNARA/0.19.0"
     private const val MAX_REDIRECTS = 3
     private const val MAX_BODY_BYTES = 256 * 1024
     private const val CONNECT_TIMEOUT_SECONDS = 10L
