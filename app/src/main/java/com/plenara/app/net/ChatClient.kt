@@ -7,8 +7,12 @@ import com.plenara.app.data.normalizeBaseUrl
 import com.plenara.app.data.resolvedChatUrl
 import java.io.BufferedReader
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
@@ -167,6 +171,120 @@ class ChatException(message: String, val httpCode: Int = 0) : Exception(message)
  * tool calls out, tool results echoed back), audio/video content parts,
  * and DeepSeek Responses-API web search.
  */
+
+/**
+ * Per-request cancellation registry (v0.19.0 legacy-bug fix).
+ *
+ * The old client kept one global current-call + cancel-requested
+ * flag: starting any request reset the flag, and cancelling hit
+ * whichever call happened to be latest, so stopping the foreground
+ * generation could kill (or fail to kill) a background summary /
+ * diagnosis / feed request sharing the client, and a cancel aimed at
+ * one request poisoned the next one's retry logic.
+ *
+ * Here every request registers a [Handle] under a caller-chosen id
+ * (request id, or a session-scoped id such as "session:42"; several
+ * in-flight requests may share one id and cancel together). Cancelling
+ * an id touches only its handles. A handle cancelled before its HTTP
+ * call exists (still queued) fires the cancel action the moment one
+ * attaches, and [Handle.isCancelled] lets retry/queue code bail out.
+ * Pure and thread-safe; unit-tested without OkHttp.
+ */
+class RequestCancellationRegistry {
+
+    class Handle internal constructor(val id: String) {
+        @Volatile
+        var isCancelled: Boolean = false
+            private set
+
+        @Volatile
+        private var cancelAction: (() -> Unit)? = null
+
+        /** Idempotent; runs the attached action at most once. */
+        fun cancel() {
+            val action: (() -> Unit)?
+            synchronized(this) {
+                if (isCancelled) return
+                isCancelled = true
+                action = cancelAction
+                cancelAction = null
+            }
+            action?.invoke()
+        }
+
+        /**
+         * Attaches the live call's cancel action (retries attach a
+         * fresh one per attempt). If already cancelled, runs it now.
+         */
+        fun attach(action: () -> Unit) {
+            val runNow: Boolean
+            synchronized(this) {
+                runNow = isCancelled
+                if (!runNow) cancelAction = action
+            }
+            if (runNow) action()
+        }
+
+        /** Detaches [action] only if it is still the attached one. */
+        fun detach(action: () -> Unit) {
+            synchronized(this) {
+                if (cancelAction === action) cancelAction = null
+            }
+        }
+    }
+
+    private val lock = Any()
+    private val byId = mutableMapOf<String, MutableSet<Handle>>()
+    private val registrationOrder = ArrayDeque<Handle>()
+
+    fun register(id: String): Handle {
+        val handle = Handle(id)
+        synchronized(lock) {
+            byId.getOrPut(id) { mutableSetOf() }.add(handle)
+            registrationOrder.addLast(handle)
+        }
+        return handle
+    }
+
+    fun unregister(handle: Handle) {
+        synchronized(lock) {
+            byId[handle.id]?.let { handles ->
+                handles.remove(handle)
+                if (handles.isEmpty()) byId.remove(handle.id)
+            }
+            registrationOrder.remove(handle)
+        }
+    }
+
+    /** Cancels every in-flight request registered under [id]. */
+    fun cancel(id: String): Boolean {
+        val targets = synchronized(lock) { byId[id]?.toList().orEmpty() }
+        targets.forEach { it.cancel() }
+        return targets.isNotEmpty()
+    }
+
+    /** Cancels only the most recently registered in-flight request. */
+    fun cancelLatest(): Boolean {
+        val target = synchronized(lock) { registrationOrder.lastOrNull() }
+        target?.cancel()
+        return target != null
+    }
+
+    fun cancelAll(): Int {
+        val targets = synchronized(lock) { registrationOrder.toList() }
+        targets.forEach { it.cancel() }
+        return targets.size
+    }
+
+    fun activeCount(id: String? = null): Int = synchronized(lock) {
+        if (id == null) registrationOrder.size else byId[id]?.size ?: 0
+    }
+
+    fun isCancelled(id: String): Boolean = synchronized(lock) {
+        byId[id]?.any { it.isCancelled } ?: false
+    }
+}
+
 class ChatClient(
     private val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -175,22 +293,61 @@ class ChatClient(
         .build(),
 ) {
 
-    @Volatile
-    private var currentCall: Call? = null
-
-    @Volatile
-    private var cancelRequested: Boolean = false
+    /** Every in-flight request, keyed by caller id (see registry doc). */
+    private val cancellations = RequestCancellationRegistry()
 
     /** Requests currently waiting in the global queue. */
     val queueWaiting: StateFlow<Int> = RequestGate.waiting
 
     /**
-     * Cancels the in-flight request, if any. The pending call then throws
-     * IOException, and no retry is attempted afterwards.
+     * Legacy entry point, kept for existing callers: cancels only the
+     * most recently started in-flight request. Prefer [cancel] with the
+     * id passed as `requestId`, so stopping one generation can never
+     * kill an unrelated background request (or miss its own).
      */
     fun cancelCurrent() {
-        cancelRequested = true
-        currentCall?.cancel()
+        cancellations.cancelLatest()
+    }
+
+    /**
+     * Cancels the in-flight request(s) registered under [requestId]
+     * (the same id passed to streamCompletion / responsesSearch / the
+     * light calls; a session-scoped id cancels that session's work).
+     * Other requests are untouched. True when something was cancelled.
+     * A cancelled call throws IOException and is never retried.
+     */
+    fun cancel(requestId: String): Boolean = cancellations.cancel(requestId)
+
+    /** Cancels every in-flight request on this client. */
+    fun cancelAll(): Int = cancellations.cancelAll()
+
+    /** In-flight request count, overall or for one [requestId]. */
+    fun activeRequests(requestId: String? = null): Int =
+        cancellations.activeCount(requestId)
+
+    private fun register(requestId: String?): RequestCancellationRegistry.Handle =
+        cancellations.register(requestId?.takeIf { it.isNotBlank() }
+            ?: "req:" + UUID.randomUUID().toString())
+
+    /**
+     * Runs [block] with [handle] registered; coroutine cancellation of
+     * the caller also cancels the handle, so a cancelled generation
+     * aborts its socket instead of blocking an IO thread to timeout.
+     */
+    private suspend fun <T> withRegistered(
+        handle: RequestCancellationRegistry.Handle,
+        block: suspend () -> T,
+    ): T {
+        val job = currentCoroutineContext()[Job]
+        val hook = job?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) handle.cancel()
+        }
+        try {
+            return block()
+        } finally {
+            hook?.dispose()
+            cancellations.unregister(handle)
+        }
     }
 
     /**
@@ -199,23 +356,25 @@ class ChatClient(
      * both on a background thread. Returns the assembled
      * [CompletionResult] (which may carry tool calls instead of text).
      * Throws [ChatException] with a user-readable Chinese message on
-     * failure, or [IOException] if cancelled via [cancelCurrent].
+     * failure, or [IOException] if cancelled via [cancel] / [cancelCurrent].
      */
     suspend fun streamCompletion(
         settings: ProviderSettings,
         turns: List<ChatTurn>,
         params: ModelParams = ModelParams(),
         options: RequestOptions = RequestOptions(),
+        requestId: String? = null,
         onReasoning: (String) -> Unit = {},
         onDelta: (String) -> Unit,
     ): CompletionResult {
-        cancelRequested = false
+        val handle = register(requestId)
         var emitted = false
         val work: suspend () -> CompletionResult = {
+            if (handle.isCancelled) throw IOException("请求已取消")
             withContext(Dispatchers.IO) {
-                withRetry(options, emitted = { emitted }) {
+                withRetry(options, handle, emitted = { emitted }) {
                     attemptCompletion(
-                        settings, turns, params, options,
+                        handle, settings, turns, params, options,
                         onReasoning = { fragment ->
                             emitted = true
                             onReasoning(fragment)
@@ -228,14 +387,19 @@ class ChatClient(
                 }
             }
         }
-        return if (options.queueEnabled) {
-            RequestGate.withPermit(options.maxConcurrency, options.minIntervalMs, work)
-        } else {
-            work()
+        return withRegistered(handle) {
+            if (options.queueEnabled) {
+                RequestGate.withPermit(
+                    options.maxConcurrency, options.minIntervalMs, work,
+                )
+            } else {
+                work()
+            }
         }
     }
 
     private fun attemptCompletion(
+        handle: RequestCancellationRegistry.Handle,
         settings: ProviderSettings,
         turns: List<ChatTurn>,
         params: ModelParams,
@@ -253,7 +417,7 @@ class ChatClient(
             .apply { applyHeaders(this, settings, options, jsonBody = true) }
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
-        return executeForResult(request, settings, options) { call, bodyText, streamReader ->
+        return executeForResult(handle, request, settings, options) { call, bodyText, streamReader ->
             if (params.streaming) {
                 readStream(call, streamReader(), onReasoning, onDelta)
             } else {
@@ -343,23 +507,29 @@ class ChatClient(
     suspend fun fetchModels(
         settings: ProviderSettings,
         options: RequestOptions = RequestOptions(),
-    ): List<String> = withContext(Dispatchers.IO) {
-        val request = Request.Builder()
-            .url(modelsEndpoint(settings.baseUrl))
-            .header("Accept", "application/json")
-            .apply { applyHeaders(this, settings, options, jsonBody = false) }
-            .get()
-            .build()
-        val text = executeForText(request, settings, options)
-        val data = runCatching { JSONObject(text).optJSONArray("data") }
-            .getOrNull()
-            ?: throw ChatException("服务商返回的模型列表格式无法解析。")
-        buildList {
-            for (i in 0 until data.length()) {
-                val id = data.optJSONObject(i)?.optString("id")?.trim()
-                if (!id.isNullOrEmpty()) add(id)
+        requestId: String? = null,
+    ): List<String> {
+        val handle = register(requestId)
+        return withRegistered(handle) {
+            withContext(Dispatchers.IO) {
+                val request = Request.Builder()
+                    .url(modelsEndpoint(settings.baseUrl))
+                    .header("Accept", "application/json")
+                    .apply { applyHeaders(this, settings, options, jsonBody = false) }
+                    .get()
+                    .build()
+                val text = executeForText(handle, request, settings, options)
+                val data = runCatching { JSONObject(text).optJSONArray("data") }
+                    .getOrNull()
+                    ?: throw ChatException("服务商返回的模型列表格式无法解析。")
+                buildList {
+                    for (i in 0 until data.length()) {
+                        val id = data.optJSONObject(i)?.optString("id")?.trim()
+                        if (!id.isNullOrEmpty()) add(id)
+                    }
+                }.sorted()
             }
-        }.sorted()
+        }
     }
 
     /**
@@ -370,9 +540,10 @@ class ChatClient(
     suspend fun testConnection(
         settings: ProviderSettings,
         options: RequestOptions = RequestOptions(),
+        requestId: String? = null,
     ): ConnectionTestResult {
         val startedAt = System.currentTimeMillis()
-        val models = fetchModels(settings, options)
+        val models = fetchModels(settings, options, requestId)
         val latencyMs = System.currentTimeMillis() - startedAt
         val message = when {
             models.isEmpty() ->
@@ -397,36 +568,44 @@ class ChatClient(
     suspend fun fetchBalance(
         settings: ProviderSettings,
         options: RequestOptions = RequestOptions(),
-    ): BalanceInfo = withContext(Dispatchers.IO) {
-        val request = Request.Builder()
-            .url(balanceEndpoint(settings.baseUrl))
-            .header("Accept", "application/json")
-            .apply { applyHeaders(this, settings, options, jsonBody = false) }
-            .get()
-            .build()
-        val text = executeForText(request, settings, options, ioTarget = "DeepSeek")
-        val root = runCatching { JSONObject(text) }.getOrNull()
-            ?: throw ChatException("余额信息格式无法解析。")
-        val infos = root.optJSONArray("balance_infos")
-        var chosen: JSONObject? = null
-        if (infos != null) {
-            for (i in 0 until infos.length()) {
-                val info = infos.optJSONObject(i) ?: continue
-                if (chosen == null) chosen = info
-                if (info.optString("currency").equals("CNY", ignoreCase = true)) {
-                    chosen = info
-                    break
-                }
+        requestId: String? = null,
+    ): BalanceInfo {
+        val handle = register(requestId)
+        return withRegistered(handle) {
+            withContext(Dispatchers.IO) {
+                val request = Request.Builder()
+                    .url(balanceEndpoint(settings.baseUrl))
+                    .header("Accept", "application/json")
+                    .apply { applyHeaders(this, settings, options, jsonBody = false) }
+                    .get()
+                    .build()
+                val text = executeForText(
+                    handle, request, settings, options, ioTarget = "DeepSeek",
+                )
+                val root = runCatching { JSONObject(text) }.getOrNull()
+                    ?: throw ChatException("余额信息格式无法解析。")
+                val infos = root.optJSONArray("balance_infos")
+                var chosen: JSONObject? = null
+                if (infos != null) {
+                    for (i in 0 until infos.length()) {
+                        val info = infos.optJSONObject(i) ?: continue
+                        if (chosen == null) chosen = info
+                        if (info.optString("currency").equals("CNY", ignoreCase = true)) {
+                            chosen = info
+                            break
+                        }
+                    }
+            }
+            val info = chosen ?: throw ChatException("DeepSeek 未返回余额明细。")
+            BalanceInfo(
+                isAvailable = root.optBoolean("is_available", true),
+                currency = info.optString("currency", "CNY"),
+                totalBalance = info.optString("total_balance", "0"),
+                grantedBalance = info.optString("granted_balance", "0"),
+                toppedUpBalance = info.optString("topped_up_balance", "0"),
+            )
             }
         }
-        val info = chosen ?: throw ChatException("DeepSeek 未返回余额明细。")
-        BalanceInfo(
-            isAvailable = root.optBoolean("is_available", true),
-            currency = info.optString("currency", "CNY"),
-            totalBalance = info.optString("total_balance", "0"),
-            grantedBalance = info.optString("granted_balance", "0"),
-            toppedUpBalance = info.optString("topped_up_balance", "0"),
-        )
     }
 
     /**
@@ -439,23 +618,30 @@ class ChatClient(
         settings: ProviderSettings,
         input: String,
         options: RequestOptions = RequestOptions(),
+        requestId: String? = null,
     ): ResponsesResult {
-        cancelRequested = false
+        val handle = register(requestId)
         val work: suspend () -> ResponsesResult = {
+            if (handle.isCancelled) throw IOException("请求已取消")
             withContext(Dispatchers.IO) {
-                withRetry(options, emitted = { false }) {
-                    attemptResponsesSearch(settings, input, options)
+                withRetry(options, handle, emitted = { false }) {
+                    attemptResponsesSearch(handle, settings, input, options)
                 }
             }
         }
-        return if (options.queueEnabled) {
-            RequestGate.withPermit(options.maxConcurrency, options.minIntervalMs, work)
-        } else {
-            work()
+        return withRegistered(handle) {
+            if (options.queueEnabled) {
+                RequestGate.withPermit(
+                    options.maxConcurrency, options.minIntervalMs, work,
+                )
+            } else {
+                work()
+            }
         }
     }
 
     private fun attemptResponsesSearch(
+        handle: RequestCancellationRegistry.Handle,
         settings: ProviderSettings,
         input: String,
         options: RequestOptions,
@@ -476,7 +662,7 @@ class ChatClient(
             .apply { applyHeaders(this, settings, options, jsonBody = true) }
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
-        val text = executeForText(request, settings, options, retryableIo = true)
+        val text = executeForText(handle, request, settings, options, retryableIo = true)
         val root = runCatching { JSONObject(text) }.getOrNull()
             ?: throw ChatException("DeepSeek 联网搜索未返回内容。")
         val result = parseResponsesResult(root, settings.model)
@@ -548,6 +734,7 @@ class ChatClient(
      */
     private suspend fun <T> withRetry(
         options: RequestOptions,
+        handle: RequestCancellationRegistry.Handle,
         emitted: () -> Boolean,
         block: suspend () -> T,
     ): T {
@@ -558,13 +745,13 @@ class ChatClient(
                 return block()
             } catch (e: ChatException) {
                 val retryable = e.httpCode == 429 || e.httpCode in 500..599
-                if (!retryable || emitted() || cancelRequested ||
+                if (!retryable || emitted() || handle.isCancelled ||
                     attempt >= maxRetries
                 ) {
                     throw e
                 }
             } catch (e: IoFailure) {
-                if (emitted() || cancelRequested || attempt >= maxRetries) {
+                if (emitted() || handle.isCancelled || attempt >= maxRetries) {
                     throw ChatException(e.message ?: "网络错误：无法连接到服务商")
                 }
             }
@@ -572,7 +759,7 @@ class ChatClient(
             // are deliberately not caught: they always propagate.
             attempt++
             delay(minOf(1000L shl (attempt - 1).coerceAtMost(2), 4000L))
-            if (cancelRequested) throw IOException("请求已取消")
+            if (handle.isCancelled) throw IOException("请求已取消")
         }
     }
 
@@ -611,13 +798,15 @@ class ChatClient(
      * the raw [IOException] as before.
      */
     private fun <T> executeForResult(
+        handle: RequestCancellationRegistry.Handle,
         request: Request,
         settings: ProviderSettings,
         options: RequestOptions,
         consume: (call: Call, bodyText: () -> String, streamReader: () -> BufferedReader) -> T,
     ): T {
         val call = clientFor(options).newCall(request)
-        currentCall = call
+        val cancelAction: () -> Unit = { call.cancel() }
+        handle.attach(cancelAction)
         try {
             val response = try {
                 call.execute()
@@ -639,7 +828,7 @@ class ChatClient(
                 )
             }
         } finally {
-            if (currentCall === call) currentCall = null
+            handle.detach(cancelAction)
         }
     }
 
@@ -650,6 +839,7 @@ class ChatClient(
      * directly, as before.
      */
     private fun executeForText(
+        handle: RequestCancellationRegistry.Handle,
         request: Request,
         settings: ProviderSettings,
         options: RequestOptions,
@@ -661,7 +851,8 @@ class ChatClient(
             return if (retryableIo) IoFailure(message) else ChatException(message)
         }
         val call = clientFor(options).newCall(request)
-        currentCall = call
+        val cancelAction: () -> Unit = { call.cancel() }
+        handle.attach(cancelAction)
         try {
             val response = try {
                 call.execute()
@@ -683,7 +874,7 @@ class ChatClient(
                 return text
             }
         } finally {
-            if (currentCall === call) currentCall = null
+            handle.detach(cancelAction)
         }
     }
 

@@ -26,16 +26,18 @@ import okhttp3.Request
 import org.json.JSONObject
 
 /**
- * In-app update check against the rolling `latest` GitHub Release
- * (v0.11.0). The release title carries the version (e.g. "PLENARA
- * v0.11.0 …") and its PLENARA.apk asset is the direct-download APK, the
- * same link the README publishes.
+ * In-app update check against the rolling `cognara-branch` GitHub
+ * Release (COGNARA branch, v0.19.0). The release title carries the
+ * version (e.g. "COGNARA v0.19.0 …") and its COGNARA.apk asset is the
+ * direct-download APK, the same link the README publishes. The repo
+ * itself is still 0Sakura721/PLENARA; the branch publishes to its own
+ * tag so it never overwrites PLENARA's `latest` release.
  *
  * Everything degrades to [Result] with a Chinese message; the UI always
  * keeps the browser direct link ([FALLBACK_APK_URL]) as the last resort.
  * No new permissions beyond REQUEST_INSTALL_PACKAGES (declared in the
  * manifest); on Android 8+ the user must also grant "install unknown
- * apps" for PLENARA, checked via [canInstallPackages].
+ * apps" for COGNARA, checked via [canInstallPackages].
  */
 
 /** One published release as the update UI needs it. */
@@ -56,14 +58,14 @@ data class UpdateInfo(
 object UpdateChecker {
 
     const val RELEASE_API_URL =
-        "https://api.github.com/repos/0Sakura721/PLENARA/releases/tags/latest"
+        "https://api.github.com/repos/0Sakura721/PLENARA/releases/tags/cognara-branch"
     const val FALLBACK_APK_URL =
-        "https://github.com/0Sakura721/PLENARA/releases/download/latest/PLENARA.apk"
+        "https://github.com/0Sakura721/PLENARA/releases/download/cognara-branch/COGNARA.apk"
     const val RELEASE_PAGE_URL =
-        "https://github.com/0Sakura721/PLENARA/releases/tag/latest"
+        "https://github.com/0Sakura721/PLENARA/releases/tag/cognara-branch"
 
-    private const val APK_ASSET_NAME = "PLENARA.apk"
-    private const val USER_AGENT = "PLENARA-Android"
+    private const val APK_ASSET_NAME = "COGNARA.apk"
+    private const val USER_AGENT = "COGNARA-Android"
     private const val MAX_NOTES_CHARS = 4000
     private const val MAX_JSON_BYTES = 1024 * 1024
     private const val PROGRESS_STEP_BYTES = 128L * 1024
@@ -196,7 +198,7 @@ object UpdateChecker {
                 val notes = root.optString("body").trim()
                 return UpdateInfo(
                     versionName = version,
-                    title = title.ifEmpty { "PLENARA v$version" },
+                    title = title.ifEmpty { "COGNARA v$version" },
                     notes = if (notes.length <= MAX_NOTES_CHARS) {
                         notes
                     } else {
@@ -260,8 +262,8 @@ object UpdateChecker {
         }
         val safeVersion = info.versionName
             .replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val target = File(dir, "PLENARA-$safeVersion.apk")
-        val partial = File(dir, "PLENARA-$safeVersion.apk.part")
+        val target = File(dir, "COGNARA-$safeVersion.apk")
+        val partial = File(dir, "COGNARA-$safeVersion.apk.part")
         // A previous complete download of the same version is reusable.
         if (target.exists() && target.length() > 0 &&
             (info.apkSizeBytes <= 0 || target.length() == info.apkSizeBytes)
@@ -404,7 +406,7 @@ object UpdateChecker {
         }
     }
 
-    /** Opens the system "install unknown apps" grant page for PLENARA. */
+    /** Opens the system "install unknown apps" grant page for COGNARA. */
     fun openInstallPermissionSettings(context: Context): Result<Unit> =
         try {
             val intent = Intent(
@@ -444,7 +446,7 @@ object UpdateChecker {
     )
 
     /**
-     * First version-looking token in [text] ("PLENARA v0.11.0 闭环" ->
+     * First version-looking token in [text] ("COGNARA v0.19.0 闭环" ->
      * "0.11.0", "v1.2" -> "1.2"), or null. A leading v is not required.
      */
     fun extractVersion(text: String): String? {
