@@ -165,7 +165,10 @@ private val settingsSearchIndex = listOf(
     SettingsSearchEntry("应用锁", SettingsCategory.DATA, "应用锁 pin 锁屏 生物识别 指纹 面容 禁止截图 隐私", 22),
     SettingsSearchEntry("自动删除", SettingsCategory.DATA, "自动删除 自动过期 到期删除 硬删 数据制度 会话过期", 22),
     SettingsSearchEntry("新手引导", SettingsCategory.ABOUT, "新手 引导 教程", 11),
-    SettingsSearchEntry("关于", SettingsCategory.ABOUT, "关于 版本 plenara 介绍", 14),
+    SettingsSearchEntry("关于", SettingsCategory.ABOUT, "关于 版本 cognara plenara 介绍", 14),
+    SettingsSearchEntry("界面语言", SettingsCategory.APPEARANCE, "语言 language 中文 english 英文 界面语言", 2),
+    SettingsSearchEntry("动态定时生成", SettingsCategory.LEARN, "动态 定时生成 feed 后台生成 卡片", 5),
+    SettingsSearchEntry("语音 TTS", SettingsCategory.MODEL, "语音 tts 朗读 音色 克隆 自定义音色 同学语音", 9),
     SettingsSearchEntry("成长与徽章", SettingsCategory.ABOUT, "成长 徽章 等级 经验 xp"),
 )
 
@@ -185,6 +188,7 @@ fun SettingsScreen(
         { _, _, _ -> },
 ) {
     val prefs by viewModel.prefs.collectAsState()
+    val s = Strings.of(prefs.language)
     val growth by viewModel.growth.collectAsState()
     val usageRows by viewModel.usageRows.collectAsState()
     // v0.11.1：分类摘要显示回收站计数（四类合计）。
@@ -263,6 +267,14 @@ fun SettingsScreen(
     // v0.10.0：向量 / 生图模型名（全局偏好，输入即保存）
     var embeddingModelInput by remember { mutableStateOf(prefs.embeddingModel) }
     var imageModelInput by remember { mutableStateOf(prefs.imageModel) }
+    // v0.19.0 TTS: local input state, debounced prefs writes (same
+    // keyboard-stability pattern as the model-name fields above).
+    var ttsBaseUrlInput by remember { mutableStateOf(prefs.ttsBaseUrl) }
+    var ttsModelInput by remember { mutableStateOf(prefs.ttsModel) }
+    var ttsVoiceInput by remember { mutableStateOf(prefs.ttsVoice) }
+    var ttsCustomVoiceInput by remember {
+        mutableStateOf(prefs.ttsCustomVoiceId)
+    }
     val settingsScope = rememberCoroutineScope()
     // v0.11.0 keyboard stability: text fields keep local state as the
     // source of truth; prefs writes are debounced so per-keystroke
@@ -285,6 +297,34 @@ fun SettingsScreen(
         delay(600)
         if (imageModelInput.trim() != prefs.imageModel) {
             viewModel.updatePrefs { it.copy(imageModel = imageModelInput.trim()) }
+        }
+    }
+    LaunchedEffect(ttsBaseUrlInput) {
+        delay(600)
+        if (ttsBaseUrlInput.trim() != prefs.ttsBaseUrl) {
+            viewModel.updatePrefs {
+                it.copy(ttsBaseUrl = ttsBaseUrlInput.trim())
+            }
+        }
+    }
+    LaunchedEffect(ttsModelInput) {
+        delay(600)
+        if (ttsModelInput.trim() != prefs.ttsModel) {
+            viewModel.updatePrefs { it.copy(ttsModel = ttsModelInput.trim()) }
+        }
+    }
+    LaunchedEffect(ttsVoiceInput) {
+        delay(600)
+        if (ttsVoiceInput.trim() != prefs.ttsVoice) {
+            viewModel.updatePrefs { it.copy(ttsVoice = ttsVoiceInput.trim()) }
+        }
+    }
+    LaunchedEffect(ttsCustomVoiceInput) {
+        delay(600)
+        if (ttsCustomVoiceInput.trim() != prefs.ttsCustomVoiceId) {
+            viewModel.updatePrefs {
+                it.copy(ttsCustomVoiceId = ttsCustomVoiceInput.trim())
+            }
         }
     }
 
@@ -405,7 +445,7 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { pendingImportText = null }) {
-                    Text("取消")
+                    Text(s.cancel)
                 }
             },
         )
@@ -469,6 +509,14 @@ fun SettingsScreen(
         }
     }
 
+    fun categoryTitle(cat: SettingsCategory): String = when (cat) {
+        SettingsCategory.MODEL -> s.catModel
+        SettingsCategory.LEARN -> s.catLearn
+        SettingsCategory.APPEARANCE -> s.catAppearance
+        SettingsCategory.DATA -> s.catData
+        SettingsCategory.ABOUT -> s.catAbout
+    }
+
     @Composable
     fun categorySummary(cat: SettingsCategory): String = when (cat) {
         SettingsCategory.MODEL -> {
@@ -517,7 +565,7 @@ fun SettingsScreen(
                 "资料库 · $backup · 存储用量"
             }
         }
-        SettingsCategory.ABOUT -> "PLENARA 0.18.0 · 新手引导"
+        SettingsCategory.ABOUT -> "COGNARA 0.19.0 · 新手引导"
     }
 
     @Composable
@@ -530,7 +578,7 @@ fun SettingsScreen(
                 .padding(bottom = 24.dp + bottomBarInset),
         ) {
         PTopBar(
-            title = "我的",
+            title = s.tabMine,
             subtitle = "模型、外观、人格与数据，改动即时生效",
         )
 
@@ -555,7 +603,7 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ChatAvatar(
-                    name = "PLENARA",
+                    name = "COGNARA",
                     size = 64.dp,
                     colorArgb = prefs.accentColor,
                     badge = "Lv.$level",
@@ -563,7 +611,7 @@ fun SettingsScreen(
                 Spacer(Modifier.width(16.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        "PLENARA",
+                        s.appName,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
@@ -675,7 +723,7 @@ fun SettingsScreen(
         PillSearchField(
             value = settingsQuery,
             onValueChange = { settingsQuery = it },
-            placeholder = "搜索设置（例如：密钥 / 主题 / 动效）",
+            placeholder = s.searchSettings,
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp),
         )
 
@@ -706,7 +754,7 @@ fun SettingsScreen(
                             icon = entry.category.icon,
                             iconColor = categoryAccent(entry.category),
                             title = entry.title,
-                            subtitle = entry.category.title,
+                            subtitle = categoryTitle(entry.category),
                             onClick = {
                                 categoryName = entry.category.name
                                 settingsQuery = ""
@@ -721,7 +769,7 @@ fun SettingsScreen(
                 }
             }
         } else {
-            PSectionTitle("设置", modifier = Modifier.padding(horizontal = 12.dp))
+            PSectionTitle(s.settings, modifier = Modifier.padding(horizontal = 12.dp))
             PCard(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 contentPadding = 4.dp,
@@ -730,7 +778,7 @@ fun SettingsScreen(
                     PNavRow(
                         icon = entry.icon,
                         iconColor = categoryAccent(entry),
-                        title = entry.title,
+                        title = categoryTitle(entry),
                         subtitle = categorySummary(entry),
                         selected = wideSettings &&
                             (category ?: SettingsCategory.MODEL) == entry,
@@ -783,7 +831,7 @@ fun SettingsScreen(
         ) {
           item(key = "detail-topbar", contentType = "settings-topbar") {
             PTopBar(
-                title = cat.title,
+                title = categoryTitle(cat),
                 subtitle = categorySummary(cat),
                 onBack = if (showBack) {
                     { categoryName = null }
@@ -992,7 +1040,35 @@ fun SettingsScreen(
           ) {
         // 2. 外观
         if (cat == SettingsCategory.APPEARANCE) {
-        SettingsSection(title = "外观", icon = PIconKind.Appearance, motionLevel = prefs.motionLevel) {
+        SettingsSection(title = s.catAppearance, icon = PIconKind.Appearance, motionLevel = prefs.motionLevel) {
+            Text(s.language, style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(8.dp))
+            OptionChips(
+                options = listOf(
+                    "zh" to "中文",
+                    "en" to "English",
+                ),
+                selected = if (prefs.language == "en") "en" else "zh",
+                onSelect = { value ->
+                    viewModel.updatePrefs {
+                        it.copy(
+                            language = value,
+                            replyLanguage = if (value == "en") {
+                                "English"
+                            } else {
+                                "中文"
+                            },
+                        )
+                    }
+                },
+            )
+            Text(
+                s.languageDesc,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            Spacer(Modifier.height(16.dp))
             Text("动效强度", style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(8.dp))
             OptionChips(
@@ -1563,12 +1639,22 @@ fun SettingsScreen(
             )
             SwitchRow(
                 label = "分享内容自动发送",
-                description = "从其他应用分享文本到 PLENARA 时直接发送；" +
+                description = "从其他应用分享文本到 COGNARA 时直接发送；" +
                     "关闭则先预填到学习页输入框，确认后再点发送" +
                     "（分享图片始终先作附件）",
                 checked = prefs.shareAutoSend,
                 onCheckedChange = { checked ->
                     viewModel.updatePrefs { it.copy(shareAutoSend = checked) }
+                },
+            )
+            SwitchRow(
+                label = s.feedPeriodic,
+                description = s.feedPeriodicDesc,
+                checked = prefs.feedPeriodicEnabled,
+                onCheckedChange = { checked ->
+                    viewModel.updatePrefs {
+                        it.copy(feedPeriodicEnabled = checked)
+                    }
                 },
             )
         }
@@ -2081,6 +2167,88 @@ fun SettingsScreen(
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
+        // v0.19.0 语音（TTS）：系统语音 / 模型语音 + 同学语音开关。
+        // 与上方同属 detail-section-9，搜索锚点不移位。
+        SettingsSection(
+            title = s.ttsTitle,
+            icon = PIconKind.Spark,
+            collapsible = true,
+            initiallyExpanded = true,
+            motionLevel = prefs.motionLevel,
+        ) {
+            Text(
+                s.ttsDesc,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            OptionChips(
+                options = listOf(
+                    "system" to s.ttsModeSystem,
+                    "model" to s.ttsModeModel,
+                ),
+                selected = if (prefs.ttsMode == "model") "model" else "system",
+                onSelect = { value ->
+                    viewModel.updatePrefs { it.copy(ttsMode = value) }
+                },
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = ttsBaseUrlInput,
+                onValueChange = { ttsBaseUrlInput = it },
+                label = { Text(s.ttsBaseUrl) },
+                placeholder = { Text("https://…/v1") },
+                singleLine = true,
+                enabled = prefs.ttsMode == "model",
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = ttsModelInput,
+                onValueChange = { ttsModelInput = it },
+                label = { Text(s.ttsModel) },
+                placeholder = { Text("按服务商文档填写") },
+                singleLine = true,
+                enabled = prefs.ttsMode == "model",
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = ttsVoiceInput,
+                onValueChange = { ttsVoiceInput = it },
+                label = { Text(s.ttsVoice) },
+                placeholder = { Text("按服务商文档填写") },
+                singleLine = true,
+                enabled = prefs.ttsMode == "model",
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = ttsCustomVoiceInput,
+                onValueChange = { ttsCustomVoiceInput = it },
+                label = { Text(s.ttsCustomVoice) },
+                placeholder = { Text("留空则用上方音色") },
+                singleLine = true,
+                enabled = prefs.ttsMode == "model",
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                "模型语音未填地址/模型名时，朗读自动降级为系统语音。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            SwitchRow(
+                label = s.classmateVoice,
+                description = s.classmateVoiceDesc,
+                checked = prefs.classmateVoiceEnabled,
+                onCheckedChange = { checked ->
+                    viewModel.updatePrefs {
+                        it.copy(classmateVoiceEnabled = checked)
+                    }
+                },
+            )
+        }
 
         }
                     }
@@ -2246,7 +2414,7 @@ fun SettingsScreen(
                             includeHeaderValues = false,
                         )
                         exportToolsLauncher.launch(
-                            "plenara-custom-tools.json",
+                            "cognara-custom-tools.json",
                         )
                     },
                     enabled = customTools.isNotEmpty(),
@@ -2269,7 +2437,7 @@ fun SettingsScreen(
                         includeHeaderValues = true,
                     )
                     exportToolsLauncher.launch(
-                        "plenara-custom-tools-with-headers.json",
+                        "cognara-custom-tools-with-headers.json",
                     )
                 },
                 enabled = customTools.isNotEmpty(),
@@ -2502,7 +2670,7 @@ fun SettingsScreen(
             motionLevel = prefs.motionLevel,
         ) {
             OutlinedButton(
-                onClick = { exportLauncher.launch("plenara-backup.json") },
+                onClick = { exportLauncher.launch("cognara-backup.json") },
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("导出全部数据") }
             Spacer(Modifier.height(8.dp))
@@ -2538,25 +2706,26 @@ fun SettingsScreen(
         // 12. 关于
         if (cat == SettingsCategory.ABOUT) {
         SettingsSection(
-            title = "关于",
+            title = s.catAbout,
             icon = PIconKind.About,
             collapsible = true,
             initiallyExpanded = true,
             motionLevel = prefs.motionLevel,
         ) {
-            Text("PLENARA", style = MaterialTheme.typography.titleLarge)
+            Text("COGNARA", style = MaterialTheme.typography.titleLarge)
             Text(
-                "Personalized Learning & Exploration Native Adaptive Reasoning Agent",
+                "Cognitive Orchestrated Guidance, Navigation & " +
+                    "Adaptive Reasoning Agent",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 4.dp),
             )
             Text(
-                "版本 0.18.0",
+                "${s.version} 0.19.0",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 8.dp),
             )
             Text(
-                "一个学习者，完整的模型，真正的掌握。",
+                s.aboutTagline,
                 style = MaterialTheme.typography.bodyLarge,
                 modifier = Modifier.padding(top = 8.dp),
             )
@@ -3050,11 +3219,11 @@ fun SettingsScreen(
                         showTutorEditor = false
                     },
                     enabled = tutorName.isNotBlank(),
-                ) { Text("保存") }
+                ) { Text(s.save) }
             },
             dismissButton = {
                 TextButton(onClick = { showTutorEditor = false }) {
-                    Text("取消")
+                    Text(s.cancel)
                 }
             },
         )
@@ -3071,11 +3240,11 @@ fun SettingsScreen(
                         viewModel.deleteTutor(tutor.id)
                         deleteTutorTarget = null
                     },
-                ) { Text("删除") }
+                ) { Text(s.delete) }
             },
             dismissButton = {
                 TextButton(onClick = { deleteTutorTarget = null }) {
-                    Text("取消")
+                    Text(s.cancel)
                 }
             },
         )

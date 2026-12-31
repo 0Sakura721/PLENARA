@@ -580,7 +580,7 @@ private fun SourcesHeader(compact: Boolean) {
             Text(
                 "把课本、讲义、笔记放进来，支持 PDF、Word、PowerPoint、Excel、" +
                     "EPUB、CSV、JSON、Markdown、文本和图片。勾选的资料会在学习会话中" +
-                    "被引用，PLENARA 会结合资料内容讲解、出题和答疑。" +
+                    "被引用，COGNARA 会结合资料内容讲解、出题和答疑。" +
                     "也可以按文件夹归类，在会话输入框里输入 @资料名 引用单份资料，" +
                     "输入 @文件夹名 一次引用整组资料。",
                 style = MaterialTheme.typography.bodyMedium,
@@ -902,7 +902,7 @@ private fun SourcesEmptyState() {
         )
         Text(
             "粘贴一段文本，或导入 PDF、Word、Excel、EPUB、图片等文件，\n" +
-                "学习时就能让 PLENARA 结合你的资料来讲解；" +
+                "学习时就能让 COGNARA 结合你的资料来讲解；" +
                 "按文件夹归类后，会话里输入 @文件夹名 即可整组引用。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

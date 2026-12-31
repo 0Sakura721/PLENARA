@@ -1,16 +1,33 @@
 package com.plenara.app.ui
 
 import android.content.Context
+import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.plenara.app.agent.MemoryParser
+import com.plenara.app.net.TtsClient
+import com.plenara.app.net.TtsModelConfig
+import java.io.File
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
 
 /**
  * Thin wrapper around Android [TextToSpeech] for reading assistant replies
@@ -24,8 +41,74 @@ import java.util.Locale
  * completion fires once, after the last chunk. [stop] / [shutdown] and any
  * interrupting [speak] invalidate a pending tracked callback, so a late
  * engine callback can never advance narration after the user stopped it.
+ *
+ * v0.19 model TTS slot: when [modelConfig] is set and configured
+ * (`ttsMode == "model"`), speech is synthesized through the
+ * OpenAI-compatible endpoint (see net.TtsClient), cached as mp3 under
+ * cacheDir/tts-cache and played with [MediaPlayer]. Any synthesis or
+ * playback failure falls back to the system engine for the remaining
+ * text and discloses it via [fallbackReason] / [onModelFallback] — the
+ * fallback is never silent. The custom/cloned voice id in the config is
+ * a provider-side voice identifier; no on-device cloning happens here.
  */
 class TtsSpeaker(context: Context) {
+
+    private val appContext = context.applicationContext
+
+    /**
+     * Model-TTS configuration slot. Set by the caller from preferences
+     * (ttsMode/ttsBaseUrl/ttsModel/ttsVoice/ttsCustomVoiceId) plus the
+     * active profile's API key; null or unconfigured = system engine.
+     */
+    @Volatile
+    var modelConfig: TtsModelConfig? = null
+
+    /** Invoked (main thread) when model TTS fails and system TTS takes over. */
+    @Volatile
+    var onModelFallback: ((String) -> Unit)? = null
+
+    /** Invoked (main thread) while a model clip is being fetched. */
+    @Volatile
+    var onModelLoadingChanged: ((Boolean) -> Unit)? = null
+
+    /**
+     * Latest model-TTS fallback disclosure for UI display; null when the
+     * last model request succeeded (or none ran). Snapshot state.
+     */
+    var fallbackReason by mutableStateOf<String?>(null)
+        private set
+
+    /** True when speech can work at all: model TTS or a healthy engine. */
+    val canSpeak: Boolean
+        get() = modelActive() || !engineFailed
+
+    private fun modelActive(): Boolean =
+        modelConfig?.isModelConfigured == true
+
+    private val modelClient = TtsClient()
+    private val modelScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private data class ModelRequest(
+        val text: String,
+        val onDone: ((Boolean) -> Unit)?,
+        val generation: Int,
+    )
+
+    // Guarded by synchronized(this): pending model requests.
+    private val modelQueue = ArrayDeque<ModelRequest>()
+
+    @Volatile
+    private var modelGeneration = 0
+
+    @Volatile
+    private var modelWorker: Job? = null
+
+    @Volatile
+    private var player: MediaPlayer? = null
+
+    @Volatile
+    private var playDeferred: CompletableDeferred<Boolean>? = null
 
     @Volatile
     private var ready = false
@@ -59,6 +142,10 @@ class TtsSpeaker(context: Context) {
     fun setSpeechRate(rate: Float) {
         speechRate = rate.coerceIn(0.5f, 2f)
         if (ready) tts?.setSpeechRate(speechRate)
+        runCatching {
+            player?.playbackParams =
+                player?.playbackParams?.setSpeed(speechRate)
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -134,6 +221,11 @@ class TtsSpeaker(context: Context) {
     fun speak(text: String) {
         val clean = plainTextForSpeech(text)
         if (clean.isBlank()) return
+        if (modelActive()) {
+            enqueueModel(clean, onDone = null, flush = true)
+            return
+        }
+        cancelModel()
         val engine = tts ?: return
         val startNow = synchronized(this) {
             when {
@@ -157,6 +249,11 @@ class TtsSpeaker(context: Context) {
     fun speakQueued(text: String) {
         val clean = plainTextForSpeech(text)
         if (clean.isBlank()) return
+        if (modelActive()) {
+            enqueueModel(clean, onDone = null, flush = false)
+            return
+        }
+        cancelModel()
         val engine = tts ?: return
         val queued = synchronized(this) {
             when {
@@ -203,6 +300,11 @@ class TtsSpeaker(context: Context) {
             mainHandler.post { onDone(true) }
             return
         }
+        if (modelActive()) {
+            enqueueModel(clean, onDone = onDone, flush = true)
+            return
+        }
+        cancelModel()
         val engine = tts
         if (engine == null) {
             mainHandler.post { onDone(false) }
@@ -225,6 +327,7 @@ class TtsSpeaker(context: Context) {
     }
 
     fun stop() {
+        cancelModel()
         pending = null
         val wasSpeaking = synchronized(this) {
             val active = activeIds.isNotEmpty()
@@ -239,6 +342,10 @@ class TtsSpeaker(context: Context) {
     }
 
     fun shutdown() {
+        cancelModel()
+        modelScope.cancel()
+        onModelFallback = null
+        onModelLoadingChanged = null
         pending = null
         ready = false
         synchronized(this) {
@@ -251,6 +358,217 @@ class TtsSpeaker(context: Context) {
         tts?.stop()
         tts?.shutdown()
         tts = null
+    }
+
+    // ---- model TTS path --------------------------------------------------
+
+    /**
+     * Fetches (or reuses from cache) the narration mp3 for [text] using
+     * the current [modelConfig]; null when unconfigured or synthesis
+     * fails. Used by video export to build its narration track.
+     */
+    suspend fun fetchNarrationFile(text: String): File? {
+        val config = modelConfig?.takeIf { it.isModelConfigured }
+            ?: return null
+        val clean = plainTextForSpeech(text)
+        if (clean.isBlank()) return null
+        return try {
+            modelClient.synthesizeToFile(
+                config,
+                clean.take(MAX_MODEL_CHUNK_CHARS),
+                File(appContext.cacheDir, "tts-cache"),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun enqueueModel(
+        clean: String,
+        onDone: ((Boolean) -> Unit)?,
+        flush: Boolean,
+    ) {
+        if (flush) {
+            // Interrupting speech invalidates queued model requests, any
+            // in-flight fetch/playback, and system-engine speech alike.
+            cancelModel(notifyStopped = false)
+            synchronized(this) {
+                activeIds.clear()
+                trackedIds.clear()
+                trackedOnDone = null
+                trackedFailed = false
+            }
+            pending = null
+            tts?.stop()
+        }
+        synchronized(this) {
+            modelQueue.addLast(ModelRequest(clean, onDone, modelGeneration))
+        }
+        onSpeakingChanged?.invoke(true)
+        if (modelWorker?.isActive != true) {
+            modelWorker = modelScope.launch { runModelWorker() }
+        }
+    }
+
+    /**
+     * Stops model playback/fetch queue; stale results are discarded.
+     * [notifyStopped] reports speaking=false immediately (a fetch blocked
+     * on the network would otherwise delay the worker's own report);
+     * flush-enqueue passes false because it reports speaking=true next.
+     */
+    private fun cancelModel(notifyStopped: Boolean = true) {
+        val wasActive = modelWorker?.isActive == true || player != null
+        modelGeneration++
+        synchronized(this) { modelQueue.clear() }
+        modelWorker?.cancel()
+        modelWorker = null
+        stopPlayer()
+        onModelLoadingChanged?.invoke(false)
+        if (notifyStopped && wasActive) onSpeakingChanged?.invoke(false)
+    }
+
+    private fun stopPlayer() {
+        val current = player
+        player = null
+        playDeferred?.complete(false)
+        playDeferred = null
+        if (current != null) {
+            runCatching { current.stop() }
+            current.release()
+        }
+    }
+
+    private suspend fun runModelWorker() {
+        try {
+            while (true) {
+                val request = synchronized(this) {
+                    if (modelQueue.isEmpty()) null else modelQueue.removeFirst()
+                } ?: break
+                if (request.generation != modelGeneration) continue
+                val success = runModelRequest(request)
+                if (request.generation == modelGeneration) {
+                    request.onDone?.invoke(success)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } finally {
+            // Only the current worker may report "stopped"; a worker
+            // cancelled by a flush must not clear the new request's
+            // speaking state.
+            val self = currentCoroutineContext()[Job]
+            val drained = synchronized(this) { modelQueue.isEmpty() }
+            if (drained && (modelWorker === self || modelWorker == null)) {
+                onSpeakingChanged?.invoke(false)
+            }
+        }
+    }
+
+    /**
+     * Synthesizes and plays [request] chunk by chunk. On any failure the
+     * remaining text is spoken by the system engine and the fallback is
+     * disclosed; returns overall success for tracked callers.
+     */
+    private suspend fun runModelRequest(request: ModelRequest): Boolean {
+        val config = modelConfig?.takeIf { it.isModelConfigured }
+            ?: return speakRemainingWithSystem(request.text, request.onDone)
+        fallbackReason = null
+        val chunks = chunkForSpeech(request.text)
+        for ((index, chunk) in chunks.withIndex()) {
+            if (request.generation != modelGeneration) return false
+            try {
+                onModelLoadingChanged?.invoke(true)
+                val file = modelClient.synthesizeToFile(
+                    config,
+                    chunk.take(MAX_MODEL_CHUNK_CHARS),
+                    File(appContext.cacheDir, "tts-cache"),
+                )
+                onModelLoadingChanged?.invoke(false)
+                if (request.generation != modelGeneration) return false
+                if (!playFile(file)) {
+                    throw IllegalStateException("音频播放失败")
+                }
+            } catch (e: CancellationException) {
+                onModelLoadingChanged?.invoke(false)
+                throw e
+            } catch (e: Exception) {
+                onModelLoadingChanged?.invoke(false)
+                if (request.generation != modelGeneration) return false
+                val reason = "模型语音失败，已切换系统语音：" +
+                    (e.message ?: "未知错误")
+                fallbackReason = reason
+                onModelFallback?.invoke(reason)
+                val remaining = chunks.drop(index).joinToString(" ")
+                return speakRemainingWithSystem(remaining, request.onDone)
+            }
+        }
+        return true
+    }
+
+    /** System-engine fallback for the not-yet-spoken remainder. */
+    private suspend fun speakRemainingWithSystem(
+        text: String,
+        onDone: ((Boolean) -> Unit)?,
+    ): Boolean {
+        val engine = tts
+        if (engine == null || engineFailed) return false
+        if (onDone == null) {
+            if (ready) {
+                speakNow(engine, text)
+            } else {
+                pending = PendingSpeech(text, onDone = null)
+            }
+            return true
+        }
+        if (!ready) {
+            // Engine still initializing: queue tracked speech; its
+            // callback resolves the deferred (stop() cancels the worker
+            // awaiting it, so this cannot hang past a stop).
+            val deferred = CompletableDeferred<Boolean>()
+            pending = PendingSpeech(text) { success ->
+                deferred.complete(success)
+            }
+            return deferred.await()
+        }
+        val deferred = CompletableDeferred<Boolean>()
+        startTracked(engine, text) { success -> deferred.complete(success) }
+        return deferred.await()
+    }
+
+    /** Plays one cached mp3; false on any player error. */
+    private suspend fun playFile(file: File): Boolean {
+        stopPlayer()
+        val deferred = CompletableDeferred<Boolean>()
+        playDeferred = deferred
+        val mediaPlayer = MediaPlayer()
+        player = mediaPlayer
+        try {
+            mediaPlayer.setDataSource(file.absolutePath)
+            mediaPlayer.setOnPreparedListener { prepared ->
+                runCatching {
+                    prepared.playbackParams =
+                        prepared.playbackParams.setSpeed(speechRate)
+                }
+                prepared.start()
+            }
+            mediaPlayer.setOnCompletionListener { deferred.complete(true) }
+            mediaPlayer.setOnErrorListener { _, _, _ ->
+                deferred.complete(false)
+                true
+            }
+            mediaPlayer.prepareAsync()
+        } catch (e: Exception) {
+            deferred.complete(false)
+        }
+        val result = deferred.await()
+        if (player === mediaPlayer) {
+            player = null
+            playDeferred = null
+            mediaPlayer.release()
+        }
+        return result
     }
 
     private fun nextUtteranceIdLocked(): String =
@@ -334,6 +652,9 @@ class TtsSpeaker(context: Context) {
 
         /** Well under engine input limits; sentence packing target. */
         const val MAX_CHUNK_CHARS = 800
+
+        /** Model endpoint input cap per request (see TtsProtocol). */
+        const val MAX_MODEL_CHUNK_CHARS = 4096
     }
 
     /** Packs sentences into chunks of at most [MAX_CHUNK_CHARS] chars. */
@@ -371,11 +692,24 @@ class TtsSpeaker(context: Context) {
     }
 }
 
-/** Remembers a [TtsSpeaker] for the composition and shuts it down on dispose. */
+/**
+ * Remembers a [TtsSpeaker] for the composition and shuts it down on
+ * dispose. Pass [modelConfig] (built from the tts* preferences plus the
+ * active profile's API key) to enable the model-TTS slot; existing
+ * no-argument callers keep pure system TTS. [onModelFallback] receives
+ * the disclosure whenever model TTS fails over to the system engine.
+ */
 @Composable
-fun rememberTtsSpeaker(): TtsSpeaker {
+fun rememberTtsSpeaker(
+    modelConfig: TtsModelConfig? = null,
+    onModelFallback: ((String) -> Unit)? = null,
+): TtsSpeaker {
     val context = LocalContext.current
     val speaker = remember { TtsSpeaker(context) }
+    SideEffect {
+        speaker.modelConfig = modelConfig
+        speaker.onModelFallback = onModelFallback
+    }
     DisposableEffect(speaker) {
         onDispose { speaker.shutdown() }
     }

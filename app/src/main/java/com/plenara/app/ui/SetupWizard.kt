@@ -317,7 +317,7 @@ internal fun SetupWizardSheet(
                 .padding(bottom = 20.dp),
         ) {
             Text(
-                "开始使用 PLENARA",
+                "开始使用 COGNARA",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
             )

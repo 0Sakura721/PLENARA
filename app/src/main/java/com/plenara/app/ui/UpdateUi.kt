@@ -440,7 +440,7 @@ private fun InstallPermissionHint(onOpenInstallPermission: () -> Unit) {
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    "系统尚未允许 PLENARA 安装应用。下载可以先完成，" +
+                    "系统尚未允许 COGNARA 安装应用。下载可以先完成，" +
                         "但安装前需要到系统设置里允许「安装未知应用」。",
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.weight(1f),
