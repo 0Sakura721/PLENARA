@@ -334,7 +334,7 @@ class ExportImportRobolectricTest {
         }
 
         val root = JSONObject(exported)
-        assertEquals("PLENARA", root.getString("app"))
+        assertEquals("COGNARA", root.getString("app"))
         // v0.18 导出格式 v10（+ 目标新字段 + feedCards）。
         assertEquals(10, root.getInt("version"))
         assertEquals(listOf("活会话"), titles(root.getJSONArray("sessions")))

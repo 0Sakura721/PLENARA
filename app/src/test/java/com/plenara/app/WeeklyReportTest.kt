@@ -243,7 +243,7 @@ class WeeklyReportTest {
         val share = report.shareText()
         assertTrue(share.contains("## 导师点评"))
         assertTrue(share.contains("继续加油"))
-        assertTrue(share.endsWith("—— PLENARA 学习周报"))
+        assertTrue(share.endsWith("—— COGNARA 学习周报"))
         // 无点评时不出现点评段。
         assertFalse(WeeklyReports.buildReport(stats(messageCount = 1)).shareText().contains("导师点评"))
         // 模型点评提示词带上关键数据且声明不编造。

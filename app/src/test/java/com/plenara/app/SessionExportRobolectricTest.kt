@@ -21,7 +21,7 @@ class SessionExportRobolectricTest {
         val markdown = """
             # 会话
 
-            ## PLENARA
+            ## COGNARA
 
             开场白。
 
@@ -55,6 +55,30 @@ class SessionExportRobolectricTest {
         assertFalse(exported.contains("plenara-deck"))
         assertFalse(exported.contains("\"slides\""))
         assertFalse(exported.contains("answerIndex"))
+    }
+
+    @Test
+    fun multiQuestionQuizExportsEveryQuestion() {
+        val markdown = """
+            ```plenara-quiz
+            {"questions":[
+              {"question":"第一题？","options":["甲","乙"],"answerIndex":0,"explanation":"析一"},
+              {"question":"第二题？","type":"multiple","options":["甲","乙","丙"],"answerIndices":[0,2],"explanation":"析二"},
+              {"question":"第三题填空","type":"fill","acceptedAnswers":["42"],"explanation":"析三"}
+            ]}
+            ```
+        """.trimIndent()
+        val exported = renderPlenaraBlocksForExport(markdown)
+        assertTrue(exported.contains("### 测验（共 3 题）"))
+        assertTrue(exported.contains("#### 第 1 题"))
+        assertTrue(exported.contains("第一题？"))
+        assertTrue(exported.contains("答案：A. 甲"))
+        assertTrue(exported.contains("#### 第 2 题"))
+        assertTrue(exported.contains("题型：多选"))
+        assertTrue(exported.contains("答案：AC. 甲；丙"))
+        assertTrue(exported.contains("#### 第 3 题"))
+        assertTrue(exported.contains("答案：42"))
+        assertFalse(exported.contains("answerIndices"))
     }
 
     @Test
