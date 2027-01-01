@@ -7075,8 +7075,19 @@ body.toRequestBody("application/json".toMediaType()),
      * for the uncreated/new session.
      */
     fun onDraftChanged(sessionId: Long?, text: String) {
+        val key = composerDrafts.key(sessionId)
+        // Switching sessions inside the debounce window flushes
+        // every other pending draft immediately, so the previous
+        // session's last keystrokes reach the DB instead of
+        // waiting out (or dying with) their debounce job.
+        val pendingOthers = synchronized(draftPersistJobs) {
+            val others = draftPersistJobs.keys.filter { it != key }
+            others.forEach { draftPersistJobs.remove(it)?.cancel() }
+            others
+        }
+        pendingOthers.forEach { persistDraft(it, commit = true) }
         if (!composerDrafts.update(sessionId, text)) return
-        scheduleDraftPersist(composerDrafts.key(sessionId))
+        scheduleDraftPersist(key)
     }
 
     /** Writes the draft immediately (leaving the session / background). */
